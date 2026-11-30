@@ -23,7 +23,17 @@ class ConfigureReturnApprovalPolicy extends Command
             $this->info('Preview only. Use --apply to update the returns_approval workflow.');
             return self::SUCCESS;
         }
-        DB::transaction(function () {
+        foreach ($this->applyPolicy() as $message) {
+            $this->line($message);
+        }
+        $this->info('Return review policy applied to new and matching pending returns. Completed reviews were retained with an audited level translation. No return was approved or paid.');
+        return self::SUCCESS;
+    }
+
+    /** Upgrade the legacy policy. Migrations may only auto-upgrade a recognised configuration. */
+    public function applyPolicy(bool $knownLegacyOnly = false): array
+    {
+        return DB::transaction(function () use ($knownLegacyOnly) {
             $workflow = DB::table('approval_workflows')->where('workflow_name', 'returns_approval')->where('status', 1)->lockForUpdate()->first();
             if (!$workflow) throw new \RuntimeException('The active returns_approval workflow must exist before applying this policy.');
             $roles = DB::table('cb_roles')->whereIn('name', ['internal_auditor', 'directors', 'accountant'])->pluck('id', 'name');
@@ -38,7 +48,7 @@ class ConfigureReturnApprovalPolicy extends Command
                 (int) $row->approval_level, $row->position_type, $row->role_id ? (int) $row->role_id : null,
                 $row->approver_id ? (int) $row->approver_id : null, (int) $row->is_final,
             ])->sort()->values()->all();
-            if ($normalise($before) === $normalise(array_map(fn ($row) => (object) $row, $desired))) return;
+            if ($normalise($before) === $normalise(array_map(fn ($row) => (object) $row, $desired))) return [];
             $pending = DB::table('cb_approval_items as ai')
                 ->join('cb_returns_summary as rs', 'rs.id', '=', 'ai.item_id')
                 ->where('ai.item_type', 'return_summary')->whereColumn('ai.item_reference', 'rs.return_code')
@@ -47,12 +57,21 @@ class ConfigureReturnApprovalPolicy extends Command
                 ->orderBy('ai.id')->lockForUpdate()->get(['ai.*']);
             // Only translate the previous known policy. Never guess what a legacy level meant.
             $oldLevels = \App\Services\ReturnApprovalWorkflowService::validateLevels($before->map(fn ($r) => [(int) $r->approval_level, (int) $r->approver_id, $r->position_type, (int) $r->role_id])->all());
-            if ($pending->isNotEmpty() && (($oldLevels[1] ?? []) !== ['zone_manager'] || ($oldLevels[2] ?? []) !== ['role:' . $roles['internal_auditor']] ||
-                count($oldLevels) !== 3 || array_diff($oldLevels[3] ?? [], ['role:' . $roles['directors'], 'role:' . $roles['accountant']]) ||
-                $pending->contains(fn ($item) => (int) $item->total_levels !== 3))) {
+            $knownLegacy = count($oldLevels) === 3
+                && $oldLevels[1] === ['zone_manager']
+                && $oldLevels[2] === ['role:' . $roles['internal_auditor']]
+                && !array_diff($oldLevels[3], ['role:' . $roles['directors'], 'role:' . $roles['accountant']]);
+            if ($knownLegacyOnly && !$knownLegacy) {
+                throw new \RuntimeException('Cannot automatically upgrade this returns approval setup. Review the existing steps before changing them. Current steps: ' . json_encode($oldLevels));
+            }
+            if ($pending->isNotEmpty() && (!$knownLegacy || $pending->contains(fn ($item) => (int) $item->total_levels !== 3))) {
                 throw new \RuntimeException('Pending returns use an unrecognised historical workflow. Review their recorded levels before translating them; no changes were applied.');
             }
-            foreach ($pending as $item) $this->translatePending($workflow->id, $item);
+            $messages = [];
+            foreach ($pending as $item) {
+                $level = $this->translatePending($workflow->id, $item);
+                $messages[] = 'Updated pending return ' . $item->item_reference . ' to level ' . $level . ' of 3.';
+            }
             DB::table('workflow_approvers')->where('workflow_id', $workflow->id)->where('is_active', 1)->update(['is_active' => 0]);
             foreach ($desired as $row) {
                 DB::table('workflow_approvers')->updateOrInsert([
@@ -64,12 +83,11 @@ class ConfigureReturnApprovalPolicy extends Command
                 'workflow_id' => $workflow->id, 'action' => 'Return policy configured', 'changed_on' => now(),
                 'details' => json_encode(['previous_active_approvers' => $before, 'new_active_approvers' => $desired]),
             ]);
+            return $messages;
         });
-        $this->info('Return review policy applied to new and matching pending returns. Completed reviews were retained with an audited level translation. No return was approved or paid.');
-        return self::SUCCESS;
     }
 
-    private function translatePending(int $workflowId, object $item): void
+    private function translatePending(int $workflowId, object $item): int
     {
         $actors = DB::table('cb_item_approvers')->where('approval_item_id', $item->id)->orderBy('id')->get();
         $actions = DB::table('cb_approval_actions')->where('approval_item_id', $item->id)->orderBy('sequence_number')->get();
@@ -106,6 +124,6 @@ class ConfigureReturnApprovalPolicy extends Command
             'details' => json_encode(['previous_item' => $item, 'previous_actors' => $actors, 'previous_actions' => $actions,
                 'current_level' => $level, 'total_levels' => 3, 'note' => 'Zone review moved 1 to 2; IA review moved 2 to 3. Existing IA verification does not automatically grant final approval.']),
         ]);
-        $this->line('Updated pending return ' . $item->item_reference . ' to level ' . $level . ' of 3.');
+        return $level;
     }
 }

@@ -519,6 +519,50 @@ class ReturnPermissionsPostgresTest extends TestCase
         return $return;
     }
 
+    public function test_flexible_migration_upgrades_the_old_policy_and_preserves_pending_reviews(): void
+    {
+        $this->legacyPolicy();
+        $item = $this->item(2);
+        $workflow = app(ReturnApprovalWorkflowService::class);
+        $actor = $workflow->recordActor($item, 1, 5, 'Approved');
+        DB::table('cb_approval_actions')->insert([
+            'approval_item_id' => $item, 'item_approver_id' => $actor, 'actor_id' => 5,
+            'from_level' => 1, 'to_level' => 2, 'action' => 'Approved', 'comments' => 'Zone review',
+            'action_timestamp' => '2026-11-20 10:00:00', 'sequence_number' => 1,
+        ]);
+
+        $setup = $this->enableFlexibleReturns();
+
+        $this->assertSame([1 => ['field_officer'], 2 => ['zone_manager'], 3 => ['role:6']], $setup->current()->levels());
+        $this->assertSame(1, ReturnSummary::findOrFail(1)->return_workflow_version_id);
+        $this->assertSame(0, (int) ReturnSummary::findOrFail(1)->approved_status);
+        $this->assertSame(3, (int) DB::table('cb_approval_items')->where('id', $item)->value('current_level'));
+        $review = DB::table('cb_approval_actions')->sole();
+        $this->assertSame('Zone review', $review->comments);
+        $this->assertSame('2026-11-20 10:00:00', $review->action_timestamp);
+        $this->assertSame(2, (int) $review->from_level);
+        $this->assertSame(5, (int) $review->actor_id);
+        $this->assertSame(2, DB::table('workflow_approvers_changes_log')->count());
+    }
+
+    public function test_flexible_migration_does_not_replace_an_unknown_approval_policy(): void
+    {
+        $this->legacyPolicy();
+        DB::table('workflow_approvers')->where('id', 2)->update(['role_id' => 4]);
+        $before = DB::table('workflow_approvers')->orderBy('id')->get()->toJson();
+
+        try {
+            $this->enableFlexibleReturns();
+            $this->fail('Expected the migration to refuse the unknown approval policy.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Cannot automatically upgrade', $e->getMessage());
+        }
+
+        $this->assertSame($before, DB::table('workflow_approvers')->orderBy('id')->get()->toJson());
+        $this->assertSame(0, DB::table('workflow_approvers_changes_log')->count());
+        $this->assertFalse(app(\App\Services\ReturnApprovalSetupService::class)->available());
+    }
+
     public function test_flexible_migration_preserves_financial_fields_and_current_approval_history(): void
     {
         $id = $this->item(3);

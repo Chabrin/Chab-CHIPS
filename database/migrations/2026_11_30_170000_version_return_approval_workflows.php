@@ -1,5 +1,6 @@
 <?php
 
+use App\Console\Commands\ConfigureReturnApprovalPolicy;
 use App\Services\ReturnApprovalSetupService;
 use App\Services\ReturnApprovalWorkflowService;
 use Illuminate\Database\Migrations\Migration;
@@ -10,9 +11,17 @@ use Illuminate\Support\Facades\Schema;
 return new class extends Migration {
     public function up(): void
     {
-        // Capture the route in use before introducing publication. Never renumber or reopen an existing review.
-        $levels = app(ReturnApprovalWorkflowService::class)->legacyLevels();
-        if (($levels[1] ?? []) !== ['field_officer']) throw new RuntimeException('Configure field officer forwarding at level 1 before versioning returns approval.');
+        $page = DB::table('cb_sub_modules')->where('sub_module_url', ReturnApprovalSetupService::REVIEW_PAGE)->first(['id', 'module_id']);
+        if (!$page?->module_id) throw new RuntimeException('The Returns List module must exist before publishing returns approval.');
+
+        $workflow = app(ReturnApprovalWorkflowService::class);
+        $levels = $workflow->legacyLevels();
+        if (($levels[1] ?? []) !== [ReturnApprovalWorkflowService::SEAT_FIELD_OFFICER]) {
+            // Some installations still have the previous three-step policy.
+            // Reuse the audited translation before saving the first workflow version.
+            app(ConfigureReturnApprovalPolicy::class)->applyPolicy(knownLegacyOnly: true);
+            $levels = $workflow->legacyLevels();
+        }
         $roles = DB::table('cb_roles')->get()->keyBy('id');
         $steps = [];
         foreach ($levels as $seats) {
@@ -34,17 +43,14 @@ return new class extends Migration {
         Schema::table('cb_returns_summary', fn (Blueprint $table) => $table->foreignId('return_workflow_version_id')->nullable()->constrained('return_approval_workflow_versions'));
         DB::table('cb_returns_summary')->where(fn ($q) => $q->where('return_type', '!=', 'MASTERRETURN')->orWhereNull('return_type'))->update(['return_workflow_version_id' => $version]);
 
-        $module = DB::table('cb_sub_modules')->where('sub_module_url', ReturnApprovalSetupService::REVIEW_PAGE)->value('module_id');
-        if (!$module) throw new RuntimeException('The Returns List module must exist before publishing returns approval.');
         $permission = DB::table('cb_permissions')->where('name', ReturnApprovalSetupService::REVIEW_PERMISSION)->value('id');
         if (!$permission) $permission = DB::table('cb_permissions')->insertGetId(['name' => ReturnApprovalSetupService::REVIEW_PERMISSION,
             'display_name' => 'Review client returns', 'description' => 'Verify, approve or return only client returns assigned by their saved approval workflow.',
-            'module_id' => $module, 'created_at' => now(), 'updated_at' => now()]);
-        $page = DB::table('cb_sub_modules')->where('sub_module_url', ReturnApprovalSetupService::REVIEW_PAGE)->value('id');
+            'module_id' => $page->module_id, 'created_at' => now(), 'updated_at' => now()]);
         // Preserve access for the existing preparer and reviewers. New roles must be granted access in Roles before publication.
         foreach ($steps as $step) {
-            if ($step['role_id'] && !DB::table('cb_sub_module_permissions')->where('role_id', $step['role_id'])->where('sub_module_id', $page)->exists()) {
-                DB::table('cb_sub_module_permissions')->insert(['role_id' => $step['role_id'], 'sub_module_id' => $page, 'added_by' => 'migration', 'added_on' => now()]);
+            if ($step['role_id'] && !DB::table('cb_sub_module_permissions')->where('role_id', $step['role_id'])->where('sub_module_id', $page->id)->exists()) {
+                DB::table('cb_sub_module_permissions')->insert(['role_id' => $step['role_id'], 'sub_module_id' => $page->id, 'added_by' => 'migration', 'added_on' => now()]);
             }
         }
         foreach (array_slice($steps, 1) as $step) {
