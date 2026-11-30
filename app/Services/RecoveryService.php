@@ -728,6 +728,10 @@ class RecoveryService
             throw new ClientAccountException('The client or property of recovery ' . $recovery->ref_number . ' could not be found.');
         }
 
+        if ($reason['key'] === 'paid_owner') {
+            PaidOwnerReturnCorrectionService::lockLandlord((string) $codes->landlord_code);
+        }
+
         $tenant = (string) DB::table('sys_pm_clients')->where('id', $invoice->tenant_id)->value('names');
         $unit = (string) DB::table('sys_pm_units')->where('id', $invoice->unit_id)->value('unit_code');
         $particulars = mb_strtoupper($reason['label']) . ' ' . $recovery->ref_number . ' - ' . trim($tenant . ' ' . $unit . ' ' . $invoice->narration);

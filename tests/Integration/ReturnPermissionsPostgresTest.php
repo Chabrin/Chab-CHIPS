@@ -181,6 +181,36 @@ class ReturnPermissionsPostgresTest extends TestCase
         $this->assertSame('Approve directly', $result['data']['action_label']);
     }
 
+    public function test_a_corrected_return_exposes_direct_approval_to_the_director_and_chief_accountant(): void
+    {
+        $this->item(1);
+        DB::table('cb_returns_summary')->where('id', 1)->update([
+            'paid_owner_correction_pending' => true,
+            'net_balance' => 96000,
+        ]);
+        $currentUser = 1;
+        Auth::shouldReceive('id')->andReturnUsing(function () use (&$currentUser) { return $currentUser; });
+        $posting = Mockery::mock(ReturnPostingService::class);
+        $posting->shouldReceive('postApproval')->once()
+            ->withArgs(fn ($return, $user) => $return->paid_owner_correction_pending && $user === 2);
+        $posting->shouldReceive('finaliseMasterIfReady')->once();
+        app()->instance(ReturnPostingService::class, $posting);
+        $controller = new ReturnsApprovalController(app(ReturnApprovalWorkflowService::class), $posting);
+
+        foreach ([1, 2, 4] as $currentUser) {
+            $result = $controller->getReturnApprovals(encrypt(1))->getData(true);
+            $this->assertTrue($result['success']);
+            $this->assertSame($currentUser !== 4, $result['data']['direct_approval']);
+            $this->assertSame('96,000.00', $result['data']['payout']);
+        }
+
+        $currentUser = 2;
+        $response = $controller->approveReturn(encrypt(1), Request::create('/approve', 'POST'));
+        $this->assertTrue($response->getData(true)['success']);
+        $this->assertSame(2, (int) DB::table('cb_approval_items')->value('approved_by'));
+        $this->assertStringContainsString('Direct final approval', DB::table('cb_approval_actions')->value('comments'));
+    }
+
     public function test_direct_approval_timeline_marks_untouched_reviews_as_skipped_and_keeps_the_audit_note(): void
     {
         $this->directService()->approve(1, 1, 'Checked directly', null);

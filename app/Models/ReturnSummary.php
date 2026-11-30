@@ -11,6 +11,7 @@ class ReturnSummary extends Model
 
     protected $fillable = [
         'return_workflow_version_id',
+        'paid_owner_correction_pending',
         'return_code',
         'landlord_code',
         'property_code',
@@ -64,6 +65,7 @@ class ReturnSummary extends Model
 
     protected $casts = [
         'return_workflow_version_id' => 'integer',
+        'paid_owner_correction_pending' => 'boolean',
         'commission_rate' => 'decimal:2',
         'total_credit' => 'decimal:2',
         'total_debit' => 'decimal:2',

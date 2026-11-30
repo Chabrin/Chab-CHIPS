@@ -1,13 +1,16 @@
 @extends('layouts.main')
+@section('styles')
+<link rel="stylesheet" href="{{ asset('assets/css/return-workflow.css') }}?v={{ filemtime(public_path('assets/css/return-workflow.css')) }}">
+@endsection
 @section('content')
 <div class="page-body" style="padding-top:10px;">
     <div class="container-fluid">
         <div class="row">
             <div class="col-sm-12">
                 <div class="card">
-                    <div class="card-header card-no-border d-flex align-items-center">
+                    <div class="card-header card-no-border recovery-toolbar">
                         <h4 class="mb-0">Recovery Details <span class="text-muted">- {{ $recovery->ref_number }}</span></h4>
-                        <div class="ms-auto d-flex gap-2">
+                        <div class="recovery-toolbar-actions">
                             @if($isInvoiceRecovery && (int) $recovery->current_status_id === 1)
                             {{-- Always shown while the recovery is Pending; greyed out, with the reason on hover, when this user cannot act --}}
                             @php($canAct = $refusal === null)
@@ -25,7 +28,7 @@
                             </span>
                             @endif
                             @if((int) $recovery->current_status_id === 1)
-                            <a href="{{ route('property.recoveries.edit', Crypt::encrypt($recovery->id)) }}" class="btn btn-warning btn-sm d-flex align-items-center">
+                            <a href="{{ route('property.recoveries.edit', Crypt::encrypt($recovery->id)) }}" class="btn recovery-quiet btn-sm d-flex align-items-center">
                                 <span class="material-symbols-outlined me-1" style="font-size:18px;">edit</span>
                                 <span>Edit</span>
                             </a>
@@ -37,6 +40,22 @@
                         </div>
                     </div>
                     <div class="card-body">
+                        @if(!empty($relatedReturn))
+                        @php($returnRoute = (int) $relatedReturn->paid_status === 1 ? 'processed.returns.details' : 'returns.details')
+                        <section class="return-workflow-panel mb-3" aria-labelledby="related-return-heading">
+                            <div class="return-workflow-heading">
+                                <div>
+                                    <h2 id="related-return-heading">Landlord return {{ $relatedReturn->return_code }}</h2>
+                                    <p class="return-workflow-description">{{ $relatedReturn->paid_owner_correction_pending
+                                        ? 'This recovery is confirmed. The revised landlord payout is awaiting approval on the return.'
+                                        : 'This recovery is confirmed. Open the linked return to see its payout and approval status.' }}</p>
+                                </div>
+                                <a class="btn btn-primary btn-sm" href="{{ route($returnRoute, encrypt($relatedReturn->id)) }}{{ $relatedReturn->paid_owner_correction_pending ? '#approvals' : '' }}">Open landlord return</a>
+                            </div>
+                        </section>
+                        @elseif($isInvoiceRecovery && (int) $recovery->current_status_id === 1 && $refusal)
+                        <p class="return-workflow-panel">{{ $refusal }}</p>
+                        @endif
                         <!-- Recovery Information -->
                         <div class="row mb-4">
                             <div class="col-md-12">
@@ -61,8 +80,8 @@
                             <div class="col-md-3 mb-3">
                                 <label class="form-label text-muted">Status</label>
                                 <p class="fw-bold">
-                                    @php($badge = match((int) $recovery->current_status_id) { 5 => 'bg-success', 41 => 'bg-danger', default => 'bg-warning text-dark' })
-                                    <span class="badge {{ $badge }}">{{ $statusLabel }}</span>
+                                    @php($badge = match((int) $recovery->current_status_id) { 5 => 'is-confirmed', 41 => 'is-rejected', default => '' })
+                                    <span class="recovery-status {{ $badge }}">{{ $statusLabel }}</span>
                                 </p>
                             </div>
                         </div>

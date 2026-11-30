@@ -409,7 +409,9 @@ class ClientReturnsController extends Controller
 
             $headerInfo = $this->buildReturnHeaderInfo($return);
 
-            return view('property.returns.unprocessed-details', compact('return', 'lineTotals', 'allReturns', 'headerInfo'));
+            $paidOwnerCorrection = $this->paidOwnerCorrectionData($return);
+
+            return view('property.returns.unprocessed-details', compact('return', 'lineTotals', 'allReturns', 'headerInfo', 'paidOwnerCorrection'));
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error loading unprocessed return details: ' . $e->getMessage());
@@ -465,6 +467,7 @@ class ClientReturnsController extends Controller
                     'total_dr' => number_format($lineTotals->total_dr ?? 0, 2),
                     'net_amount' => number_format(($lineTotals->total_cr ?? 0) - ($lineTotals->total_dr ?? 0), 2),
                 ],
+                'paidOwnerCorrection' => $this->paidOwnerCorrectionData($return),
                 'unitsUrl' => route('ajax.returns.units', encrypt($return->id)),
                 'pdfUrl' => route('returns.pdf', encrypt($return->id)),
                 'excelUrl' => route('returns.excel', encrypt($return->id)),
@@ -1276,9 +1279,40 @@ class ClientReturnsController extends Controller
         return app(\App\Services\ReturnAccessService::class)->generationRefusal((int) Auth::id(), $propertyId);
     }
 
+    public function sendBackForPaidOwnerCorrection(Request $request, string $encryptedId, \App\Services\PaidOwnerReturnCorrectionService $corrections)
+    {
+        $validated = $request->validate(['reason' => 'required|string|min:5|max:500']);
+
+        try {
+            $corrections->sendBack((int) decrypt($encryptedId), (int) auth()->id(), $validated['reason'], $request->ip());
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Paid Owner deduction applied. Forward the corrected return for approval.',
+                'details_url' => route('returns.details', $encryptedId).'#approvals',
+            ]);
+        } catch (\App\Exceptions\ReturnApprovalException | \App\Exceptions\ClientAccountException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
+        }
+    }
+
+    private function paidOwnerCorrectionData(ReturnSummary $return): array
+    {
+        $previews = app(\App\Services\PaidOwnerReturnCorrectionService::class)->preview($return);
+
+        return [
+            'previews' => $previews,
+            'pending' => (bool) $return->paid_owner_correction_pending,
+            'payout' => number_format((float) $return->net_balance, 2),
+            'can_correct' => $previews !== [] && $return->return_type !== 'MASTERRETURN'
+                && app(\App\Services\ReturnAccessService::class)->canApproveDirectly((int) auth()->id()),
+            'action_url' => route('ajax.returns.paid-owner-correction', encrypt($return->id)),
+            'merged' => $return->return_type === 'MASTERRETURN',
+        ];
+    }
+
     /**
-     * Forward one return to the manager (AJAX): it goes under approval, at level 1, only now. Needs the Generate Returns
-     * menu, and a user limited to a zone can forward only their own zone's returns.
+     * Forward one return to the manager (AJAX). The assigned field officer completes level 1.
      */
     public function forwardReturn($encryptedId)
     {

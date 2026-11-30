@@ -80,7 +80,8 @@ class ReturnPostingService
     public function postApproval(ReturnSummary $return, int $userId): void {
         $code = (string) $return->return_code;
 
-        if (DB::table('cb_landlord_account')->where('entry_type_code', self::RETURNS_CODE)->where('return_code', $code)->exists()) {
+        $credit = DB::table('cb_landlord_account')->where('entry_type_code', self::RETURNS_CODE)->where('return_code', $code)->first(['credit_amount']);
+        if ($credit && !$return->paid_owner_correction_pending) {
             return;
         }
 
@@ -89,6 +90,22 @@ class ReturnPostingService
 
         if (abs($figures['net'] - round((float) $return->net_balance, 2)) > 0.01) {
             throw new ClientAccountException('Return ' . $code . ' no longer adds up: its lines give ' . number_format($figures['net'], 2) . ' but the return says ' . number_format((float) $return->net_balance, 2) . '. Generate the returns again.');
+        }
+
+        if ($return->paid_owner_correction_pending) {
+            // The new debit was posted at recovery confirmation. The original return credit and
+            // its original deductions have already been accounted for. Settle only the new debit.
+            if (!$credit || abs((float) $credit->credit_amount - $figures['ledger_credit']) > 0.01) {
+                throw new ClientAccountException('The corrected return does not match its original accounting credit.');
+            }
+            $alreadyRecovered = DB::table('cb_landlord_account')->where('return_code', $code)
+                ->where('debit_amount', '>', 0)->where('is_recovered', 1)->sum('debit_amount');
+            $newDebits = $this->recoverReservedRows($return, round($totals['ledger_deductions'] - (float) $alreadyRecovered, 2));
+            if ($newDebits->isEmpty() || $newDebits->contains(fn ($row) => $row->entry_type_code !== '0007')) {
+                throw new ClientAccountException('The correction must settle only the newly reserved Paid Owner recoveries.');
+            }
+            $return->update(['paid_owner_correction_pending' => false]);
+            return;
         }
 
         $client = $this->client($return);
@@ -143,14 +160,19 @@ class ReturnPostingService
             throw new ClientAccountException('Merged return ' . $masterCode . ' no longer adds up: its property returns give ' . number_format($childNets, 2) . ' less ' . number_format($totals['ledger_deductions'], 2) . ' of deductions, but it says ' . number_format((float) $master->net_balance, 2) . '. Generate the returns again.');
         }
 
-        $recovered = $this->recoverReservedRows($master, $totals['ledger_deductions']);
-        $this->advances->recoverFromReturn($recovered, $masterCode, $userId);
+        if (!$master->paid_owner_correction_pending) {
+            $recovered = $this->recoverReservedRows($master, $totals['ledger_deductions']);
+            $this->advances->recoverFromReturn($recovered, $masterCode, $userId);
+        }
 
-        ReturnSummary::where('id', $master->id)->update([
+        $master->update([
             'approved_status' => 1,
             'approved_by' => 'System (all properties approved)',
             'approved_date' => now(),
         ]);
+        if ($master->paid_owner_correction_pending) {
+            $master->update(['paid_owner_correction_pending' => false]);
+        }
 
         return true;
     }
@@ -189,6 +211,8 @@ class ReturnPostingService
         if ($this->poster->exists($details)) {
             return;
         }
+
+        app(PaidOwnerReturnCorrectionService::class)->assertPayoutReady($return);
 
         $lines = PaymentVoucherLine::where('entry_id', $voucher->id)->get();
         $amount = round((float) $lines->sum('amount'), 2);

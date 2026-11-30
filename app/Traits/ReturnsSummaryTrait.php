@@ -304,7 +304,7 @@ trait ReturnsSummaryTrait
                 FROM cb_returns_summary rs
                 JOIN sys_pm_properties p ON p.reference_number = rs.property_code
                 WHERE rs.return_period = ?
-                  AND (rs.approved_status = 1 OR rs.paid_status = 1 OR COALESCE(rs.is_merged, FALSE) = TRUE
+                  AND (rs.approved_status = 1 OR rs.paid_status = 1 OR rs.paid_owner_correction_pending OR COALESCE(rs.is_merged, FALSE) = TRUE
                     OR COALESCE(rs.parent_return_code, '') <> '' OR EXISTS (
                       SELECT 1 FROM cb_returns_summary parent
                       WHERE parent.return_code = rs.parent_return_code
@@ -317,7 +317,7 @@ trait ReturnsSummaryTrait
                 SELECT COUNT(*) AS cnt
                 FROM cb_returns_summary
                 WHERE return_period = ?
-                  AND (approved_status = 1 OR paid_status = 1)
+                  AND (approved_status = 1 OR paid_status = 1 OR paid_owner_correction_pending)
             ", [$returnPeriod]);
         }
 

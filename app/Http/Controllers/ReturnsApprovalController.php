@@ -486,7 +486,7 @@ class ReturnsApprovalController extends Controller
                 if (app(\App\Services\ReturnAccessService::class)->canApproveDirectly((int) auth()->id())
                     && $returnSummary->return_type !== 'MASTERRETURN' && (int) $returnSummary->approved_status !== 1 && (int) $returnSummary->paid_status !== 1 && (int) $returnSummary->voucher_generated !== 1) {
                     return response()->json(['success' => true, 'data' => [
-                        'timeline' => [], 'action_label' => 'Approve directly', 'direct_approval' => true,
+                        'timeline' => [], 'payout' => number_format((float) $returnSummary->net_balance, 2), 'action_label' => 'Approve directly', 'direct_approval' => true,
                         'can_approve' => true, 'can_reject' => false, 'available_reject_levels' => [],
                         'waiting_for_previous' => false, 'waiting_message' => null,
                     ]]);
@@ -529,11 +529,12 @@ class ReturnsApprovalController extends Controller
                 ->get()
                 ->groupBy('approver_level')
                 ->map(fn ($rows) => $rows->first());
-            $actionsByLevel = DB::table('cb_approval_actions')
-                ->where('approval_item_id', $approvalItem->id)
-                ->where(fn ($q) => $q->where('from_level', '>=', 1)->orWhere('comments', 'like', 'Direct final approval%'))
-                ->orderBy('sequence_number', 'asc')
-                ->get()
+            $actionsByLevel = DB::table('cb_approval_actions as action')
+                ->leftJoin('josya_users as author', 'author.id', '=', 'action.actor_id')
+                ->where('action.approval_item_id', $approvalItem->id)
+                ->where(fn ($q) => $q->where('action.from_level', '>=', 1)->orWhere('action.comments', 'like', 'Direct final approval%'))
+                ->orderBy('action.sequence_number', 'asc')
+                ->get(['action.*', 'author.name as actor_name'])
                 ->groupBy(fn ($action) => str_starts_with((string) $action->comments, 'Direct final approval') ? $action->to_level : $action->from_level);
             $wasDirectlyApproved = $approvalItem->status === 'Approved' && $actionsByLevel->flatten(1)
                 ->contains(fn ($action) => str_starts_with((string) $action->comments, 'Direct final approval'));
@@ -572,6 +573,7 @@ class ReturnsApprovalController extends Controller
                     $actions[] = [
                         'action' => $action->action,
                         'comments' => $action->comments ?? '',
+                        'actor_name' => $action->actor_name,
                         'action_timestamp' => $action->action_timestamp,
                         'sequence_number' => $action->sequence_number,
                         'returned_to_level' => $action->returned_to_level ?? null
@@ -581,6 +583,7 @@ class ReturnsApprovalController extends Controller
                 $timeline[] = [
                     'level' => $level,
                     'approver_name' => $actor->approver_name ?? $label,
+                    'assigned_to' => $label,
                     'approver_email' => $actor->approver_email ?? '',
                     'status' => $isOpen && $level === $currentLevel ? 'Pending' : ($actor->approval_status ?? ($wasDirectlyApproved ? 'Skipped' : 'Pending')),
                     'assigned_at' => $approvalItem->initiated_at,
@@ -620,6 +623,9 @@ class ReturnsApprovalController extends Controller
                 'data' => [
                     'approval_item' => $approvalItem,
                     'timeline' => $timeline,
+                    'correction_pending' => (bool) $returnSummary->paid_owner_correction_pending,
+                    'payout' => number_format((float) $returnSummary->net_balance, 2),
+                    'approved' => (int) $returnSummary->approved_status === 1,
                     'action_label' => $directApproval ? 'Approve directly' : $this->returnApprovals->actionLabel($currentLevel, $approvalItem),
                     'forward_label' => $this->returnApprovals->actionLabel(1, $approvalItem),
                     'direct_approval' => $directApproval,

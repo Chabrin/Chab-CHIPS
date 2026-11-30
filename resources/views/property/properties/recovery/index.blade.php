@@ -1,26 +1,29 @@
 @extends('layouts.main')
+@section('styles')
+<link rel="stylesheet" href="{{ asset('assets/css/return-workflow.css') }}?v={{ filemtime(public_path('assets/css/return-workflow.css')) }}">
+@endsection
 @section('content')
 <div class="page-body" style="padding-top:10px;">
     <div class="container-fluid">
         <div class="row">
             <div class="col-sm-12">
                 <div class="card">
-                    <div class="card-header card-no-border d-flex align-items-center">
-                        <h5 class="mb-0">Recoveries Management</h5>
-                        <div class="ms-auto d-flex gap-2">
+                    <div class="card-header card-no-border recovery-toolbar">
+                        <h5 class="mb-0">Recoveries</h5>
+                        <div class="recovery-toolbar-actions">
                             @permission('update_recoveries')
-                            <a href="{{ route('property.recoveries.landlord-posting.index') }}" class="btn btn-outline-secondary btn-sm d-flex align-items-center">
+                            <a href="{{ route('property.recoveries.landlord-posting.index') }}" class="btn recovery-quiet btn-sm d-flex align-items-center">
                                 <span class="material-symbols-outlined">account_balance</span>
                                 <span class="ms-1">Post to Landlord Account</span>
                             </a>
                             @endpermission
-                            <button type="button" id="confirmer-setting-btn" class="btn btn-outline-secondary btn-sm d-flex align-items-center" data-bs-toggle="modal" data-bs-target="#confirmer-modal">
+                            <button type="button" id="confirmer-setting-btn" class="btn recovery-quiet btn-sm d-flex align-items-center" data-bs-toggle="modal" data-bs-target="#confirmer-modal">
                                 <span class="material-symbols-outlined">manage_accounts</span>
-                                <span class="ms-1">Who confirms</span>
+                                <span class="ms-1">Confirmation settings</span>
                             </button>
-                            <button type="button" id="pending-confirmation-btn" class="btn btn-outline-warning btn-sm d-flex align-items-center">
+                            <button type="button" id="pending-confirmation-btn" aria-pressed="false" class="btn recovery-quiet btn-sm d-flex align-items-center">
                                 <span class="material-symbols-outlined">pending_actions</span>
-                                <span class="ms-1">Pending confirmation <span class="badge bg-warning text-dark" id="pending-confirmation-count">0</span></span>
+                                <span class="ms-1">Pending confirmation <span class="badge text-bg-light" id="pending-confirmation-count">0</span></span>
                             </button>
                             <a href="{{ route('property.recovery.create') }}" class="btn btn-primary btn-sm d-flex align-items-center">
                                 <span class="material-symbols-outlined">add_circle</span>
@@ -38,20 +41,14 @@
                         </div>
 
                         <div class="table-responsive custom-scrollbar">
-                            <table class="display" id="recoveries-table" style="visibility: hidden;">
+                            <table class="display recovery-table w-100" id="recoveries-table" style="visibility: hidden;">
                                 <thead>
                                     <tr>
-                                        <th>#</th>
-                                        <th>Ref Number</th>
-                                        <th>Type</th>
+                                        <th>Recovery</th>
+                                        <th>Property and landlord</th>
                                         <th>Status</th>
-                                        <th>Recovery Date</th>
+                                        <th>Date</th>
                                         <th>Amount</th>
-                                        <th>Client</th>
-                                        <th>Property</th>
-                                        <th>Zone</th>
-                                        <th>Commissionable</th>
-                                        <th>Created By</th>
                                         <th>Action</th>
                                     </tr>
                                 </thead>
@@ -95,6 +92,14 @@
 <script src="{{ asset('assets/js/datatable/datatables/jquery.dataTables.min.js') }}"></script>
 <script>
     $(document).ready(function() {
+        var detailBase = @json(url('/property/recovery'));
+        function escapeText(value) {
+            return $('<span>').text(value == null ? '' : value).html();
+        }
+        function recoveryUrl(row) {
+            return detailBase + '/' + encodeURIComponent(row.encrypted_id);
+        }
+
         // Initialize DataTable
         var table = $('#recoveries-table').DataTable({
             ajax: {
@@ -102,67 +107,51 @@
                 dataSrc: 'data'
             },
             columns: [
-                { 
-                    data: null,
-                    render: function(data, type, row, meta) {
-                        return meta.row + 1;
-                    }
-                },
-                { 
+                {
                     data: 'ref_number',
                     render: function(data, type, row) {
-                        return `<a class="recovery-link" style="color:#3598db" href="/property/recovery/${row.encrypted_id}">${data}</a>`;
+                        if (type !== 'display') return type === 'filter' ? data + ' ' + row.type : data;
+                        return '<a class="recovery-reference" href="' + recoveryUrl(row) + '">' + escapeText(data) + '</a>'
+                            + '<span class="recovery-secondary">' + escapeText(row.type) + '</span>';
                     }
                 },
-                { data: 'type' },
+                {
+                    data: 'property',
+                    render: function(data, type, row) {
+                        if (type === 'filter') return [data, row.client, row.zone, row.created_by, row.commisionable].join(' ');
+                        if (type !== 'display') return data;
+                        return '<strong>' + escapeText(data) + '</strong><span class="recovery-secondary">' + escapeText(row.client) + '</span>';
+                    }
+                },
                 {
                     data: 'status',
                     render: function(data, type, row) {
-                        var cls = row.status_id == 5 ? 'bg-success' : (row.status_id == 41 ? 'bg-danger' : 'bg-warning text-dark');
-                        return '<span class="badge ' + cls + '">' + data + '</span>';
+                        if (type !== 'display') return data;
+                        var tone = row.status_id == 5 ? ' is-confirmed' : (row.status_id == 41 ? ' is-rejected' : '');
+                        return '<span class="recovery-status' + tone + '">' + escapeText(data) + '</span>';
                     }
                 },
-                { data: 'recovery_date' },
-                { 
+                {
+                    data: 'recovery_date',
+                    className: 'recovery-nowrap',
+                    render: function(data, type, row) { return type === 'sort' ? row.recovery_date_sort : escapeText(data); }
+                },
+                {
                     data: 'amount',
-                    render: function(data) {
-                        return `KES ${data}`;
-                    }
+                    className: 'recovery-nowrap',
+                    render: function(data, type, row) { return type === 'sort' ? row.amount_raw : 'KES ' + escapeText(data); }
                 },
-                { data: 'client' },
-                { data: 'property' },
-                { data: 'zone' },
-                { 
-                    data: 'commisionable',
-                    render: function(data) {
-                        if (data === 'Yes') {
-                            return '<span class="badge bg-success">Yes</span>';
-                        } else {
-                            return '<span class="badge bg-secondary">No</span>';
-                        }
-                    }
-                },
-                { data: 'created_by' },
                 {
                     data: null,
                     orderable: false,
+                    searchable: false,
                     render: function(data, type, row) {
-                        return `
-                            <div class="d-flex flex-row gap-1">
-                                <a class="recovery-link" href="/property/recovery/${row.encrypted_id}" title="View">
-                                    <span class="material-symbols-outlined view-icon" style="font-size:18px;">visibility</span>
-                                </a>
-                                <div class="spinner-border spinner-border-sm text-primary row-spinner" role="status" style="display: none;">
-                                    <span class="visually-hidden">Loading...</span>
-                                </div>
-                                ${row.status_id == 1 ? `<a href="/property/recovery/${row.encrypted_id}/edit" title="Edit">
-                                    <span class="material-symbols-outlined" style="font-size:18px;">edit_document</span>
-                                </a>` : ''}
-                                ${row.can_confirm ? `<a class="recovery-link" href="/property/recovery/${row.encrypted_id}" title="Confirm or reject">
-                                    <span class="material-symbols-outlined" style="font-size:18px;color:#198754;">task_alt</span>
-                                </a>` : ''}
-                            </div>
-                        `;
+                        var link = recoveryUrl(row);
+                        return '<div class="d-flex flex-wrap gap-2">'
+                            + '<a class="btn recovery-quiet btn-sm text-primary" href="' + link + '">'
+                            + (row.can_confirm ? 'Review recovery' : 'View details') + '</a>'
+                            + (row.status_id == 1 ? '<a class="btn btn-light btn-sm" href="' + link + '/edit">Edit</a>' : '')
+                            + '</div>';
                     }
                 }
             ],
@@ -171,7 +160,7 @@
             lengthChange: true,
             searching: true,
             ordering: true,
-            order: [[4, 'desc']], // Sort by recovery date descending
+            order: [[3, 'desc']],
             pageLength: 25,
             lengthMenu: [[10, 25, 50, 100, -1], [10, 25, 50, 100, "All"]],
             initComplete: function() {
@@ -184,7 +173,7 @@
         // "Pending confirmation": the recoveries this user can confirm now
         var onlyPending = false;
         $.fn.dataTable.ext.search.push(function(settings, data, dataIndex) {
-            if (!onlyPending) { return true; }
+            if (settings.nTable.id !== 'recoveries-table' || !onlyPending) { return true; }
             var row = table.row(dataIndex).data();
             return row && row.can_confirm;
         });
@@ -194,7 +183,7 @@
         });
         $('#pending-confirmation-btn').on('click', function() {
             onlyPending = !onlyPending;
-            $(this).toggleClass('active', onlyPending);
+            $(this).toggleClass('active', onlyPending).attr('aria-pressed', onlyPending);
             table.draw();
         });
 
@@ -247,22 +236,6 @@
             }).always(function() { button.prop('disabled', false); });
         });
 
-        // Handle row-level spinner on recovery link click
-        $(document).on('click', '.recovery-link', function(e) {
-            e.preventDefault();
-            var row = $(this).closest('tr');
-            var url = $(this).attr('href');
-
-            // Hide view icon and show spinner
-            row.find('.view-icon').hide();
-            row.find('.row-spinner').show();
-
-            // Disable all links in the row
-            row.find('a').css('pointer-events', 'none').css('opacity', '0.6');
-
-            // Navigate to the details page
-            window.location.href = url;
-        });
     });
 </script>
 @endsection

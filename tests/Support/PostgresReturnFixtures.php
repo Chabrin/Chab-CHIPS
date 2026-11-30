@@ -47,7 +47,7 @@ trait PostgresReturnFixtures
                 $numeric = preg_match('/amount|balance|percentage|^commission_rate$|^vat_per$|^comm_per$|_total$|^total_credit$|^total_debit$|payable_units|total_units/', $field);
                 $integer = str_ends_with($field, '_id') || in_array($field, ['client_d', 'created_by', 'return_period', 'year', 'month', 'approved_status', 'paid_status', 'payable_status']);
                 $type = $integer ? 'bigint' : ($numeric ? 'numeric(18,2)' : 'text');
-                if ($field === 'is_merged') {
+                if (in_array($field, ['is_merged', 'paid_owner_correction_pending'], true)) {
                     $type = 'boolean DEFAULT FALSE';
                 }
                 if (in_array($field, ['returns_period', 'date_start', 'date_end'])) {
@@ -60,6 +60,8 @@ trait PostgresReturnFixtures
             }
             DB::statement('CREATE TEMP TABLE '.$model->getTable().' ('.implode(', ', $columns).') ON COMMIT DROP');
         }
+        DB::statement('CREATE TEMP TABLE sys_pm_recoveries (ref_number text, current_status_id int, offset_invoice_id bigint, property_id bigint,
+            tenant_id bigint, unit_id bigint) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE property_ownership_transfers (id bigint, property_id bigint, from_client_id bigint, status text, effective_date date, old_sla_id bigint, new_sla_id bigint) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE property_transfer_invoice_assignments (id bigint, invoice_id bigint, effective_date date, sla_id bigint) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE sys_pm_clients (id bigint, reference_number text, utility_returns text) ON COMMIT DROP');

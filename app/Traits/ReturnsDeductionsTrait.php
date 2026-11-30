@@ -47,6 +47,7 @@ trait ReturnsDeductionsTrait
         $propertyFilter = $propertyId ? "WHERE property_id = ?" : "";
         $codeFilter = $returnCode !== null ? "return_code = ?" : "return_code LIKE 'R1%'";
         $advanceFilter = $returnCode !== null ? "AND la.advance_id IS NULL" : $this->advancePaidSql('la');
+        $paidOwnerHold = \App\Services\PaidOwnerReturnCorrectionService::reservedForUnpaidPayoutSql();
 
         // Bindings in the order the placeholders appear: return period, optional return code, optional property, month,
         // month, month index, return period (integer column), transaction date, user
@@ -92,6 +93,7 @@ trait ReturnsDeductionsTrait
                 WHERE la.debit_amount > 0
                   AND COALESCE(la.is_recovered, 0) != 1
                   AND la.return_code IS NULL
+                  AND NOT ({$paidOwnerHold})
                   {$advanceFilter}
                   AND la.entry_type_code IN ('0007','0008','0009','0010','0012','0013','0014','0015','0016','0019','0020','0023','0024','0026','0030','0036')
                   AND (

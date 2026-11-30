@@ -145,6 +145,16 @@ class ApprovalService
         }
 
         return DB::transaction(function () use ($request, $approverId, $comment) {
+            if ($request->request_type === 'voucher') {
+                $request = ApprovalRequest::whereKey($request->id)->lockForUpdate()->firstOrFail();
+                if ($request->isComplete() || !$request->canUserApprove($approverId)) {
+                    return ['success' => false, 'message' => 'This voucher is no longer waiting for your approval.'];
+                }
+                $voucher = PaymentVoucherHeader::whereKey($request->request_id)->lockForUpdate()->first();
+                if (!$voucher || in_array($voucher->voucher_status, ['Cancelled', 'Rejected'], true)) {
+                    return ['success' => false, 'message' => 'This voucher is no longer available for approval.'];
+                }
+            }
             $currentLevel = $request->current_level;
             $maxLevel = $request->getMaxLevel();
 

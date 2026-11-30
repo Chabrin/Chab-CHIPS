@@ -139,7 +139,9 @@ class RecoveryController extends Controller
                         'ref_number' => $recovery->ref_number ?? '-',
                         'type' => $recovery->transactionType->type_name ?? '-',
                         'recovery_date' => $recovery->recovery_date ? \Carbon\Carbon::parse($recovery->recovery_date)->format('d-m-Y') : '-',
+                        'recovery_date_sort' => $recovery->recovery_date ? \Carbon\Carbon::parse($recovery->recovery_date)->format('Y-m-d') : '',
                         'amount' => number_format($recovery->amount ?? 0, 2),
+                        'amount_raw' => (float) $recovery->amount,
                         'client' => $recovery->client->names ?? '-',
                         'property' => $recovery->property->property_name ?? '-',
                         'zone' => $recovery->zone->zone_name ?? '-',
@@ -285,7 +287,11 @@ class RecoveryController extends Controller
             $canViewProof = $recovery->proof_path && $this->recoveries->canViewProof($recovery, (int) Auth::id(), (bool) Auth::user()->isAbleTo('read_recoveries'));
             $proofBy = $recovery->proof_uploaded_by ? DB::table('josya_users')->where('id', $recovery->proof_uploaded_by)->value('name') : null;
 
-            return view('property.properties.recovery.details', compact('recovery', 'reason', 'isInvoiceRecovery', 'refusal', 'confirmer', 'statusLabel', 'invoice', 'actionedBy', 'canViewProof', 'proofBy'));
+            $relatedReturn = ($reason['key'] ?? null) === 'paid_owner' && (int) $recovery->current_status_id === RecoveryService::CONFIRMED
+                ? app(\App\Services\PaidOwnerReturnCorrectionService::class)->returnForRecovery($recovery->id)
+                : null;
+
+            return view('property.properties.recovery.details', compact('recovery', 'reason', 'isInvoiceRecovery', 'refusal', 'confirmer', 'statusLabel', 'invoice', 'actionedBy', 'canViewProof', 'proofBy', 'relatedReturn'));
         } catch (\Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error loading recovery details: ' . $e->getMessage());
@@ -478,7 +484,11 @@ class RecoveryController extends Controller
             $recovery = Recovery::findOrFail(Crypt::decrypt($encryptedId));
             $result = $this->recoveries->confirm($recovery, (int) Auth::id());
 
-            return response()->json(['success' => true, 'message' => 'Confirmed. The invoice now has ' . number_format($result['invoice_balance'], 2) . ' left to pay, the tenant has receipt ' . $result['receipt'] . ', the client ledger is debited ' . number_format($result['amount'], 2) . ' and the next return will deduct it.']);
+            $returnMessage = $this->recoveries->isPaidOwner($recovery)
+                ? ' Review any approved, unpaid return that includes this invoice for a Paid Owner correction.'
+                : ' The next eligible return can deduct it.';
+
+            return response()->json(['success' => true, 'message' => 'Confirmed. The invoice now has ' . number_format($result['invoice_balance'], 2) . ' left to pay, the tenant has receipt ' . $result['receipt'] . ' and the client ledger is debited ' . number_format($result['amount'], 2) . '.' . $returnMessage]);
         } catch (ClientAccountException $e) {
             return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
         } catch (\Exception $e) {
