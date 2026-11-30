@@ -2,6 +2,7 @@
 
 @section('styles')
 <link rel="stylesheet" href="{{ asset('assets/css/return-statement.css') }}?v={{ filemtime(public_path('assets/css/return-statement.css')) }}">
+<link rel="stylesheet" href="{{ asset('assets/css/return-workflow.css') }}?v={{ filemtime(public_path('assets/css/return-workflow.css')) }}">
 @endsection
 
 @section('content')
@@ -88,6 +89,24 @@
                         </div>
                         @endif
 
+
+                        <section class="return-workflow-panel mb-3" id="paid-owner-correction" hidden aria-labelledby="paid-owner-correction-title">
+                            <div class="return-workflow-heading">
+                                <div>
+                                    <h2 id="paid-owner-correction-title"></h2>
+                                    <p class="return-workflow-description" id="paid-owner-correction-description"></p>
+                                </div>
+                                <button type="button" class="btn btn-outline-primary btn-sm" id="review-corrected-approval" hidden>View approval steps</button>
+                            </div>
+                            <div id="paid-owner-correction-items"></div>
+                            <form id="paid-owner-correction-form" class="return-workflow-form" hidden>
+                                <label for="paid-owner-correction-reason" class="form-label">Reason for sending back</label>
+                                <textarea class="form-control form-control-sm mb-2" id="paid-owner-correction-reason" rows="2" minlength="5" maxlength="500" required placeholder="Explain why the payout needs to change"></textarea>
+                                <button class="btn btn-primary btn-sm" type="submit">Send Back for Correction</button>
+                                <p class="return-workflow-description mt-2">The revised return goes back to the field officer. Any pending voucher for the old amount is cancelled.</p>
+                            </form>
+                            <p class="text-danger mt-2 mb-0" id="paid-owner-correction-error" role="alert" hidden></p>
+                        </section>
 
                         <!-- Content Tabs: Detail Lines / Approvals -->
                         <style>
@@ -292,50 +311,34 @@
                                     <p class="mt-2 text-muted">Loading approval workflow...</p>
                                 </div>
 
-                                <div id="approvals-main-content" class="row" style="display: none;">
-                                    <!-- Left Column: Conversation Trail -->
-                                    <div class="col-md-8">
-                                        <div class="card">
-                                            <div class="card-header py-2" style="background: #3598db; color: white;">
-                                                <h6 class="mb-0" style="font-size:0.8rem;"><i class="fa fa-comments me-2"></i>Approval Comments Trail</h6>
-                                            </div>
-                                            <div class="card-body" style="max-height: 600px; overflow-y: auto;">
-                                                <div id="comments-trail"></div>
-
-                                                <div id="action-buttons-section" style="display: none;" class="mt-3 pt-2 border-top">
-                                                    <div class="d-flex gap-2">
-                                                        <button class="btn btn-primary btn-sm" id="approve-btn" data-bs-toggle="modal" data-bs-target="#approveModal">
-                                                            <i class="fa fa-check me-1"></i> <span class="js-action-label">Approve</span>
-                                                        </button>
-                                                        <button class="btn btn-danger btn-sm" id="reject-btn" data-bs-toggle="modal" data-bs-target="#rejectModal" style="display: none;">
-                                                            <i class="fa fa-times me-1"></i> Reject
-                                                        </button>
-                                                    </div>
-                                                </div>
-                                            </div>
+                                <p id="approval-feedback" class="return-workflow-description my-2" role="status" hidden></p>
+                                <section class="return-workflow-panel mb-3" id="approval-next-step" hidden aria-labelledby="approval-stage">
+                                    <div class="return-workflow-heading">
+                                        <div>
+                                            <h2 id="approval-stage"></h2>
+                                            <p class="return-workflow-description" id="approval-instructions"></p>
+                                        </div>
+                                        <div class="return-workflow-amount" id="approval-payout" hidden>
+                                            <small>Landlord payout</small>
+                                            <strong id="approval-payout-value"></strong>
                                         </div>
                                     </div>
-                                    <!-- Right Column: Compact Timeline -->
-                                    <div class="col-md-4">
-                                        <div class="card">
-                                            <div class="card-header py-2" style="background: #3598db; color: white;">
-                                                <h6 class="mb-0" style="font-size:0.8rem;"><i class="fa fa-list-ul me-2"></i>Approval Timeline</h6>
-                                            </div>
-                                            <div class="card-body" style="max-height: 600px; overflow-y: auto;">
-                                                <div id="compact-timeline"></div>
-                                            </div>
-                                        </div>
+                                    <div class="return-workflow-actions" id="action-buttons-section" hidden>
+                                        <button type="button" class="btn btn-primary btn-sm" id="forward-btn" hidden><span class="js-forward-label">Forward for approval</span></button>
+                                        <button type="button" class="btn btn-primary btn-sm" id="approve-btn" data-bs-toggle="modal" data-bs-target="#approveModal" hidden><span class="js-action-label">Approve</span></button>
+                                        <button type="button" class="btn btn-outline-secondary btn-sm" id="reject-btn" data-bs-toggle="modal" data-bs-target="#rejectModal" hidden>Send back</button>
                                     </div>
+                                </section>
+                                <div class="return-workflow-grid" id="approvals-main-content" hidden>
+                                    <section class="return-workflow-box" aria-labelledby="approval-steps-title">
+                                        <h2 id="approval-steps-title">Approval steps</h2>
+                                        <div id="compact-timeline"></div>
+                                    </section>
+                                    <section class="return-workflow-box" aria-labelledby="approval-history-title">
+                                        <h2 id="approval-history-title">Approval history</h2>
+                                        <div id="comments-trail"></div>
+                                    </section>
                                 </div>
-
-                                <div id="approvals-no-workflow" style="display: none;">
-                                    <div class="alert alert-warning">
-                                        <i class="fa fa-info-circle me-2"></i><span id="approvals-no-workflow-msg">No approval workflow found</span>
-                                    </div>
-                                </div>
-                                <button type="button" class="btn btn-primary btn-sm" id="forward-btn" style="display: none;">
-                                    <i class="fa fa-share me-1"></i> Forward to zone manager
-                                </button>
                             </div><!-- /approvals-content -->
                         </div><!-- /tab-content -->
 
@@ -393,7 +396,7 @@
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
             <div class="modal-body">
-                <p>Are you sure you want to <span class="js-action-label-lower">approve</span> this return?</p>
+                <p id="approval-confirm-description"></p>
                 <div class="mb-3">
                     <label class="form-label">Comments (Optional)</label>
                     <textarea class="form-control" id="approve-comments" rows="3" placeholder="Add any comments..."></textarea>
@@ -414,11 +417,11 @@
     <div class="modal-dialog">
         <div class="modal-content">
             <div class="modal-header">
-                <h6 class="modal-title"><i class="fa fa-times-circle me-2 text-danger"></i>Reject Return</h6>
+                <h6 class="modal-title">Send return back</h6>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
             <div class="modal-body">
-                <p>Please provide a reason for rejecting this return and select which level to return it to.</p>
+                <p>Choose the step that should review this return again and enter your reason.</p>
                 <div class="mb-3">
                     <label class="form-label">Return to Level <span class="text-danger">*</span></label>
                     <select class="form-select" id="return-to-level" required>
@@ -433,7 +436,7 @@
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
                 <button type="button" class="btn btn-danger" id="confirm-reject-btn">
-                    <i class="fa fa-times me-1"></i> Confirm Rejection
+                    <i class="fa fa-times me-1"></i> Send back
                 </button>
             </div>
         </div>
@@ -575,6 +578,57 @@
             });
         }
 
+        var currentCorrection;
+        function renderPaidOwnerCorrection(correction) {
+            currentCorrection = correction;
+            var previews = correction.previews;
+            $('#paid-owner-correction').prop('hidden', !correction.pending && previews.length === 0);
+            $('#paid-owner-correction-title').text(correction.pending ? 'Corrected return awaiting approval' : 'Payout on hold');
+            $('#paid-owner-correction-description').text(correction.pending
+                ? 'The Paid Owner deduction is included. The revised landlord payout needs approval again.'
+                : (correction.merged ? 'Open the affected property return to apply the confirmed deduction.'
+                    : (correction.can_correct ? 'The landlord received part of this payout directly. Send the return back to apply the confirmed deduction.'
+                        : 'The Chief Accountant or a director can send this return back to apply the confirmed deduction.')));
+            $('#review-corrected-approval').prop('hidden', !correction.pending || $('#approvals-content-tab').hasClass('active'));
+
+            var $items = $('#paid-owner-correction-items').empty();
+            previews.forEach(function(preview) {
+                var $row = $('<div>').addClass('return-workflow-amount-row').appendTo($items);
+                $('<span>').addClass('return-workflow-reference').text(preview.recoveries.join(', ')).appendTo($row);
+                approvalAmount('Paid Owner deduction', preview.amount).appendTo($row);
+                approvalAmount('Revised payout', preview.revised_payout).appendTo($row);
+                if (correction.merged) $('<a>').attr('href', preview.details_url).text('Open ' + preview.property_code).appendTo($row);
+            });
+            if (correction.pending) approvalAmount('Revised payout', correction.payout).appendTo($items);
+            $('#paid-owner-correction-form').attr('action', correction.action_url).prop('hidden', !correction.can_correct);
+            $('#paid-owner-correction-reason').val('');
+            $('#paid-owner-correction-error').prop('hidden', true);
+        }
+
+        function approvalAmount(label, amount) {
+            return $('<div>').addClass('return-workflow-amount').append($('<small>').text(label), $('<strong>').text('KES ' + amount));
+        }
+
+        renderPaidOwnerCorrection(@json($paidOwnerCorrection));
+
+        $('#review-corrected-approval').on('click', function() {
+            document.getElementById('approvals-content-tab').click();
+            document.getElementById('contentTabs').scrollIntoView({ block: 'start' });
+        });
+
+        $('#paid-owner-correction-form').on('submit', function(event) {
+            event.preventDefault();
+            var $form = $(this);
+            var $button = $form.find('button').prop('disabled', true);
+            var $error = $('#paid-owner-correction-error').prop('hidden', true);
+            $.post($form.attr('action'), { _token: csrfToken, reason: $('#paid-owner-correction-reason').val() })
+                .done(function(response) { window.location.assign(response.details_url); })
+                .fail(function(xhr) {
+                    $error.text((xhr.responseJSON && xhr.responseJSON.message) || 'Could not send the return back for correction.').prop('hidden', false);
+                })
+                .always(function() { $button.prop('disabled', false); });
+        });
+
         function updatePage(r, lt) {
 
             $('#header-title').text(r.heading);
@@ -699,7 +753,9 @@
                         response.return.pdf_url = response.pdfUrl;
                         response.return.excel_url = response.excelUrl;
                         updatePage(response.return, response.lineTotals);
+                        renderPaidOwnerCorrection(response.paidOwnerCorrection);
                         loadDetailLines(response.unitsUrl);
+                        $('#approval-feedback').prop('hidden', true);
                         // Reload approvals if that tab is active
                         if ($('#approvals-content-tab').hasClass('active')) {
                             approvalsLoaded = false;
@@ -724,155 +780,147 @@
 
         // Load approvals when tab is clicked
         $('#approvals-content-tab').on('shown.bs.tab', function() {
+            $('#review-corrected-approval').prop('hidden', true);
             if (!approvalsLoaded) loadApprovals();
+        });
+        $('#details-content-tab').on('shown.bs.tab', function() {
+            $('#review-corrected-approval').prop('hidden', !currentCorrection.pending);
         });
 
         var actionLabel = 'Approve';
+        if (window.location.hash === '#approvals') document.getElementById('approvals-content-tab').click();
+
+        function showApprovalFeedback(message, failed) {
+            $('#approval-feedback').text(message).toggleClass('text-danger', !!failed).prop('hidden', false);
+        }
+
+        function roleLabel(label) {
+            return (label || '').replace(/([a-z]+(?:_[a-z]+)+)(?: \(role\))?/gi, function(_, role) {
+                return role.split('_').map(function(word) {
+                    return word.charAt(0).toUpperCase() + word.slice(1);
+                }).join(' ');
+            });
+        }
+
+        function showApprovalStep(title, instructions, payout, canForward, canApprove, canReject) {
+            $('#approval-stage').text(title);
+            $('#approval-instructions').text(instructions);
+            $('#approval-payout').prop('hidden', !payout);
+            $('#approval-payout-value').text(payout ? 'KES ' + payout : '');
+            $('#forward-btn').prop('hidden', !canForward).prop('disabled', false);
+            $('#approve-btn').prop('hidden', !canApprove);
+            $('#reject-btn').prop('hidden', !canReject);
+            $('#action-buttons-section').prop('hidden', !canForward && !canApprove && !canReject);
+            $('#approval-next-step').prop('hidden', false);
+        }
 
         function loadApprovals() {
+            var returnId = currentEncId;
             $('#approvals-loader').show();
-            $('#approvals-main-content').hide();
-            $('#approvals-no-workflow').hide();
-            $('#forward-btn').hide();
+            $('#approvals-main-content, #approval-next-step').prop('hidden', true);
 
             $.ajax({
-                url: summaryBaseUrl + '/' + encodeURIComponent(currentEncId) + '/approvals',
+                url: summaryBaseUrl + '/' + encodeURIComponent(returnId) + '/approvals',
                 method: 'GET',
                 success: function(response) {
+                    if (returnId !== currentEncId) return;
                     $('#approvals-loader').hide();
-                    if (response.success) {
-                        var data = response.data;
-                        $('#forward-btn').hide();
-                        $('#direct-approval-notice').remove();
-                        if (data.direct_approval) {
-                            $('#comments-trail').before('<div id="direct-approval-notice" class="alert alert-info py-2">You can give final approval directly. This skips the remaining review levels and is recorded as a direct approval.</div>');
-                        }
-                        renderCompactTimeline(data.timeline);
-                        renderCommentsTrail(data.timeline);
-
-                        // The levels before the last one verify; the last one approves
-                        actionLabel = data.action_label || 'Approve';
-                        $('.js-action-label').text(actionLabel);
-                        $('#confirm-approve-btn .js-action-label').text(actionLabel === 'Verify' ? 'Verification' : 'Approval');
-                        $('.js-action-label-lower').text(actionLabel.toLowerCase());
-
-                        if (data.can_approve) {
-                            $('#action-buttons-section').show();
-                            $('#waiting-message').remove();
-                            if (data.can_reject) {
-                                $('#reject-btn').show();
-                                var $sel = $('#return-to-level');
-                                $sel.empty().append('<option value="">-- Select Level --</option>');
-                                (data.available_reject_levels || []).forEach(function(lv) {
-                                    $sel.append('<option value="' + lv.level + '">Level ' + lv.level + ' - ' + escapeHtml(lv.approver_name) + '</option>');
-                                });
-                            } else {
-                                $('#reject-btn').hide();
-                            }
-                        } else {
-                            $('#action-buttons-section').hide();
-                            $('#waiting-message').remove();
-                            if (data.waiting_for_previous && data.waiting_message) {
-                                $('#comments-trail').after('<div id="waiting-message" class="alert alert-info mt-2 py-2" style="font-size:0.78rem;"><i class="fa fa-hourglass-half me-2"></i>' + escapeHtml(data.waiting_message) + '</div>');
-                            }
-                        }
-                        $('#approvals-main-content').show();
-                        $('#forward-btn').toggle(!!data.can_forward);
+                    if (!response.success) {
+                        $('.js-forward-label').text(response.forward_label || 'Forward for approval');
+                        showApprovalStep(response.draft ? 'Ready to forward' : 'Approval status',
+                            response.message || 'Approval details are unavailable.', null, response.can_forward);
                         approvalsLoaded = true;
-                    } else {
-                        $('#approvals-no-workflow-msg').text(response.message || 'No approval workflow found');
-                        $('#forward-btn').toggle(!!(response.draft && response.can_forward));
-                        $('#approvals-no-workflow').show();
+                        return;
                     }
+
+                    var data = response.data;
+                    var timeline = data.timeline || [];
+                    var current = timeline.find(function(step) { return step.is_current; });
+                    var assigned = current ? roleLabel(current.assigned_to || current.approver_name) : '';
+                    var title = 'Approval status';
+                    var instructions = 'Review the approval steps below.';
+                    actionLabel = data.action_label || 'Approve';
+
+                    if (data.approved) {
+                        var payoutOnHold = currentCorrection.previews.length > 0;
+                        title = payoutOnHold ? 'Payout on hold' : 'Return approved';
+                        instructions = payoutOnHold ? 'Apply the confirmed Paid Owner deduction before preparing the payment voucher.'
+                            : 'Finance can prepare the payment voucher for this payout.';
+                    } else if (data.direct_approval) {
+                        title = 'Direct approval available';
+                        instructions = 'You can give final approval for this payout. The decision appears in the approval history.';
+                    } else if (current && current.level === 1) {
+                        title = data.can_forward ? 'Your turn to forward' : 'Waiting for the field officer';
+                        instructions = data.can_forward ? 'Forward this return to the next reviewer.'
+                            : assigned + ' must forward this return before the next reviewer can act.';
+                    } else if (current) {
+                        var action = actionLabel === 'Verify' ? 'verify' : 'approve';
+                        title = data.can_approve ? 'Your turn to ' + action : 'Waiting for ' + assigned;
+                        instructions = data.can_approve
+                            ? (action === 'verify' ? 'Verify this payout to send it to the next reviewer.' : 'Approve this payout so Finance can prepare the voucher.')
+                            : (data.waiting_message || 'The assigned reviewer acts at this step.');
+                    }
+
+                    if (currentCorrection.pending && data.approved) {
+                        renderPaidOwnerCorrection(Object.assign({}, currentCorrection, { pending: false, previews: [] }));
+                    }
+
+                    $('.js-action-label').text(actionLabel);
+                    $('.js-forward-label').text(data.forward_label || 'Forward for approval');
+                    $('#confirm-approve-btn').text(actionLabel);
+                    $('#approval-confirm-description').text(
+                        actionLabel + ' the landlord payout of KES ' + data.payout + '.'
+                        + (data.correction_pending ? ' This includes the Paid Owner deduction.' : '')
+                    );
+                    var $levels = $('#return-to-level').empty().append($('<option>').val('').text('Select a step'));
+                    (data.available_reject_levels || []).forEach(function(step) {
+                        $levels.append($('<option>').val(step.level).text('Step ' + step.level + ' - ' + roleLabel(step.approver_name)));
+                    });
+                    showApprovalStep(title, instructions, data.payout, data.can_forward, data.can_approve, data.can_reject);
+                    renderCompactTimeline(timeline);
+                    renderCommentsTrail(timeline);
+                    $('#approvals-main-content').prop('hidden', timeline.length === 0);
+                    approvalsLoaded = true;
                 },
-                error: function() {
+                error: function(xhr) {
+                    if (returnId !== currentEncId) return;
                     $('#approvals-loader').hide();
-                    $('#approvals-no-workflow-msg').text('Failed to load approval workflow.');
-                    $('#approvals-no-workflow').show();
+                    showApprovalStep('Could not load approvals',
+                        (xhr.responseJSON && xhr.responseJSON.message) || 'Reload the return to try again.');
                 }
             });
         }
 
         function renderCompactTimeline(timeline) {
-            var html = '<div class="timeline-steps">';
-            timeline.forEach(function(item, idx) {
-                var hasApproved = item.status === 'Approved';
-                var hasReturned = item.status === 'Rejected';
-                var icon = '';
-                if (hasApproved) icon = '<i class="fa fa-check-circle" style="color:#28a745;font-size:1.1rem;"></i>';
-                else if (hasReturned) icon = '<i class="fa fa-times-circle" style="color:#dc3545;font-size:1.1rem;"></i>';
-                else if (item.status === 'Pending') icon = '<i class="fa fa-clock" style="color:#ffc107;font-size:1.1rem;"></i>';
-                else icon = '<i class="fa fa-circle" style="color:#dee2e6;font-size:1.1rem;"></i>';
-
-                html += '<div class="d-flex align-items-start mb-3">';
-                html += '<div class="me-3" style="min-width:28px;text-align:center;">' + icon;
-                if (idx < timeline.length - 1) html += '<div style="width:2px;height:35px;background:#dee2e6;margin:4px auto 0;"></div>';
-                html += '</div>';
-                html += '<div class="flex-grow-1">';
-                html += '<div style="font-size:0.8rem;font-weight:600;color:#495057;">Level ' + item.level + ' - ' + escapeHtml(item.approver_name) + '</div>';
-                if (item.status === 'Skipped') html += '<div class="text-muted" style="font-size:0.7rem;">Skipped by direct final approval</div>';
-                if (item.actions) {
-                    item.actions.forEach(function(a) {
-                        html += '<div style="font-size:0.7rem;color:#6c757d;">' + escapeHtml(a.action) + ' - ' + formatDate(a.action_timestamp);
-                        if (a.returned_to_level) html += ' → Level ' + a.returned_to_level;
-                        html += '</div>';
-                    });
-                }
-                html += '</div></div>';
+            var $steps = $('<ol>').addClass('return-workflow-steps');
+            timeline.forEach(function(step) {
+                var state = step.is_current ? 'Current step'
+                    : ({ Approved: 'Completed', Rejected: 'Sent back', Skipped: 'Skipped' }[step.status] || 'Upcoming');
+                var $item = $('<li>').toggleClass('is-current', step.is_current);
+                if (step.is_current) $item.attr('aria-current', 'step');
+                $('<span>').addClass('return-workflow-step-number').text(step.level).appendTo($item);
+                $('<strong>').text(roleLabel(step.assigned_to || step.approver_name)).appendTo($item);
+                $('<span>').addClass('return-workflow-step-status').text(state).appendTo($item);
+                $steps.append($item);
             });
-            html += '</div>';
-            $('#compact-timeline').html(html);
+            $('#compact-timeline').empty().append($steps);
         }
 
         function renderCommentsTrail(timeline) {
-            var allActions = [];
-            timeline.forEach(function(item) {
-                if (item.actions) {
-                    item.actions.forEach(function(a) {
-                        allActions.push({
-                            level: item.level,
-                            approver_name: item.approver_name,
-                            action: a.action,
-                            comments: a.comments,
-                            action_timestamp: a.action_timestamp,
-                            returned_to_level: a.returned_to_level
-                        });
-                    });
-                }
-            });
-            allActions.sort(function(a, b) {
-                return new Date(a.action_timestamp) - new Date(b.action_timestamp);
-            });
-
-            var html = '';
-            if (allActions.length === 0) {
-                html = '<div class="text-center text-muted py-3"><i class="fa fa-info-circle fa-2x mb-2"></i><p>No actions yet</p></div>';
-            } else {
-                allActions.forEach(function(a, idx) {
-                    if (idx > 0) html += '<hr style="margin:10px 0;border:0;border-top:1px solid #e9ecef;">';
-                    var actionIcon = '';
-                    if (a.action === 'Approved' || a.action === 'Forwarded') actionIcon = '<i class="fa fa-check-circle" style="color:#28a745;font-size:0.75rem;"></i> ';
-                    else if (a.action === 'Returned' || a.action === 'Rejected') actionIcon = '<i class="fa fa-times-circle" style="color:#dc3545;font-size:0.75rem;"></i> ';
-                    else if (a.action === 'Initiated') actionIcon = '<i class="fa fa-play-circle" style="color:#3598db;font-size:0.75rem;"></i> ';
-
-                    html += '<div class="row">';
-                    html += '<div class="col-3"><div class="d-flex align-items-start">';
-                    html += '<div class="me-2" style="min-width:24px;"><div style="width:24px;height:24px;border-radius:50%;background:#d6ebf7;display:flex;align-items:center;justify-content:center;"><i class="fa fa-user" style="color:#3598db;font-size:0.7rem;"></i></div></div>';
-                    html += '<span style="font-size:0.78rem;font-weight:600;color:#212529;">' + escapeHtml(a.approver_name).toUpperCase() + '</span>';
-                    html += '</div></div>';
-                    html += '<div class="col-9">';
-                    html += '<div style="margin-bottom:4px;">' + actionIcon + '<span style="font-size:0.65rem;color:#3598db;font-style:italic;">' + formatDate(a.action_timestamp) + ' • L' + a.level + '</span></div>';
-                    if (a.comments) {
-                        html += '<div style="font-size:0.85rem;color:#495057;">' + escapeHtml(a.comments) + '</div>';
-                    } else {
-                        html += '<div style="font-size:0.85rem;color:#6c757d;font-style:italic;">' + a.action;
-                        if (a.returned_to_level) html += ' to Level ' + a.returned_to_level;
-                        html += '</div>';
-                    }
-                    html += '</div></div>';
-                });
+            var actions = timeline.flatMap(function(step) { return step.actions || []; })
+                .sort(function(a, b) { return b.sequence_number - a.sequence_number; });
+            var $history = $('#comments-trail').empty();
+            if (actions.length === 0) {
+                $('<p>').addClass('return-workflow-description').text('No approval actions yet.').appendTo($history);
+                return;
             }
-            $('#comments-trail').html(html);
+            actions.forEach(function(action) {
+                var label = action.returned_to_level ? 'Sent back to step ' + action.returned_to_level : action.action;
+                var $entry = $('<div>').addClass('return-workflow-history-entry').appendTo($history);
+                $('<strong>').text(label + (action.actor_name ? ' · ' + action.actor_name : '')).appendTo($entry);
+                $('<small>').text(formatDate(action.action_timestamp)).appendTo($entry);
+                if (action.comments) $('<p>').text(action.comments).appendTo($entry);
+            });
         }
 
         // Forward a draft return to the manager: only then does it go under approval
@@ -883,7 +931,7 @@
                 method: 'POST',
                 data: { _token: csrfToken },
                 success: function(response) {
-                    $('#approvals-content').prepend('<div class="alert alert-success alert-dismissible fade show" role="alert"><i class="fa fa-check-circle me-2"></i>' + $('<div>').text(response.message).html() + '<button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>');
+                    showApprovalFeedback(response.message);
                     approvalsLoaded = false;
                     loadApprovals();
                 },
@@ -911,22 +959,19 @@
                     if (response.success) {
                         $('#approveModal').modal('hide');
                         $('#approve-comments').val('');
-                        $('#approvals-content').prepend('<div class="alert alert-success alert-dismissible fade show" role="alert"><i class="fa fa-check-circle me-2"></i>' + response.message + '<button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>');
+                        showApprovalFeedback(response.message);
                         approvalsLoaded = false;
                         loadApprovals();
-                        setTimeout(function() {
-                            $('.alert-success').fadeOut();
-                        }, 5000);
                     } else {
                         alert(response.message || 'Failed to approve return');
                     }
-                    $btn.prop('disabled', false).html('<i class="fa fa-check me-1"></i> Confirm <span class="js-action-label">' + (actionLabel === 'Verify' ? 'Verification' : 'Approval') + '</span>');
+                    $btn.prop('disabled', false).text(actionLabel);
                 },
                 error: function(xhr) {
                     var msg = 'Failed to approve return.';
                     if (xhr.responseJSON && xhr.responseJSON.message) msg = xhr.responseJSON.message;
                     alert(msg);
-                    $btn.prop('disabled', false).html('<i class="fa fa-check me-1"></i> Confirm <span class="js-action-label">' + (actionLabel === 'Verify' ? 'Verification' : 'Approval') + '</span>');
+                    $btn.prop('disabled', false).text(actionLabel);
                 }
             });
         });
@@ -961,22 +1006,19 @@
                         $('#rejectModal').modal('hide');
                         $('#reject-reason').val('');
                         $('#return-to-level').val('');
-                        $('#approvals-content').prepend('<div class="alert alert-warning alert-dismissible fade show" role="alert"><i class="fa fa-info-circle me-2"></i>' + response.message + '<button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>');
+                        showApprovalFeedback(response.message);
                         approvalsLoaded = false;
                         loadApprovals();
-                        setTimeout(function() {
-                            $('.alert-warning').fadeOut();
-                        }, 5000);
                     } else {
                         alert(response.message || 'Failed to reject return');
                     }
-                    $btn.prop('disabled', false).html('<i class="fa fa-times me-1"></i> Confirm Rejection');
+                    $btn.prop('disabled', false).html('<i class="fa fa-times me-1"></i> Send back');
                 },
                 error: function(xhr) {
                     var msg = 'Failed to reject return.';
                     if (xhr.responseJSON && xhr.responseJSON.message) msg = xhr.responseJSON.message;
                     alert(msg);
-                    $btn.prop('disabled', false).html('<i class="fa fa-times me-1"></i> Confirm Rejection');
+                    $btn.prop('disabled', false).html('<i class="fa fa-times me-1"></i> Send back');
                 }
             });
         });

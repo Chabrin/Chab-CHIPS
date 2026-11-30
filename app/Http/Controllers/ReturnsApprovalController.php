@@ -486,7 +486,7 @@ class ReturnsApprovalController extends Controller
                 if (app(\App\Services\ReturnAccessService::class)->canApproveDirectly((int) auth()->id())
                     && $returnSummary->return_type !== 'MASTERRETURN' && (int) $returnSummary->approved_status !== 1 && (int) $returnSummary->paid_status !== 1 && (int) $returnSummary->voucher_generated !== 1) {
                     return response()->json(['success' => true, 'data' => [
-                        'timeline' => [], 'action_label' => 'Approve directly', 'direct_approval' => true,
+                        'timeline' => [], 'payout' => number_format((float) $returnSummary->net_balance, 2), 'action_label' => 'Approve directly', 'direct_approval' => true,
                         'can_approve' => true, 'can_reject' => false, 'available_reject_levels' => [],
                         'waiting_for_previous' => false, 'waiting_message' => null,
                     ]]);
@@ -503,8 +503,9 @@ class ReturnsApprovalController extends Controller
                     'success' => false,
                     'draft' => $draft,
                     'can_forward' => (bool) $canForward,
+                    'forward_label' => $this->returnApprovals->actionLabel(1, (object) ['item_id' => $returnSummary->id, 'item_reference' => $returnSummary->return_code]),
                     'message' => $draft
-                        ? 'Level 1 of 3: the assigned field officer must forward this return to the zone manager.'
+                        ? 'Level 1: the assigned field officer must forward this return for approval.'
                         : 'No approval workflow found for this return'
                 ]);
             }
@@ -513,7 +514,7 @@ class ReturnsApprovalController extends Controller
                 return response()->json(['success' => false, 'message' => 'Historical approval records do not match this return. Review the records before forwarding or approving.'], 422);
             }
             $currentUserId = (int) auth()->id();
-            $levels = array_keys($this->returnApprovals->levels());
+            $levels = array_keys($this->returnApprovals->levels($approvalItem));
             $currentLevel = $this->returnApprovals->effectiveLevel($approvalItem);
             $isOpen = in_array($approvalItem->status, ['Pending', 'InProgress']);
 
@@ -528,11 +529,12 @@ class ReturnsApprovalController extends Controller
                 ->get()
                 ->groupBy('approver_level')
                 ->map(fn ($rows) => $rows->first());
-            $actionsByLevel = DB::table('cb_approval_actions')
-                ->where('approval_item_id', $approvalItem->id)
-                ->where(fn ($q) => $q->where('from_level', '>=', 1)->orWhere('comments', 'like', 'Direct final approval%'))
-                ->orderBy('sequence_number', 'asc')
-                ->get()
+            $actionsByLevel = DB::table('cb_approval_actions as action')
+                ->leftJoin('josya_users as author', 'author.id', '=', 'action.actor_id')
+                ->where('action.approval_item_id', $approvalItem->id)
+                ->where(fn ($q) => $q->where('action.from_level', '>=', 1)->orWhere('action.comments', 'like', 'Direct final approval%'))
+                ->orderBy('action.sequence_number', 'asc')
+                ->get(['action.*', 'author.name as actor_name'])
                 ->groupBy(fn ($action) => str_starts_with((string) $action->comments, 'Direct final approval') ? $action->to_level : $action->from_level);
             $wasDirectlyApproved = $approvalItem->status === 'Approved' && $actionsByLevel->flatten(1)
                 ->contains(fn ($action) => str_starts_with((string) $action->comments, 'Direct final approval'));
@@ -571,6 +573,7 @@ class ReturnsApprovalController extends Controller
                     $actions[] = [
                         'action' => $action->action,
                         'comments' => $action->comments ?? '',
+                        'actor_name' => $action->actor_name,
                         'action_timestamp' => $action->action_timestamp,
                         'sequence_number' => $action->sequence_number,
                         'returned_to_level' => $action->returned_to_level ?? null
@@ -580,6 +583,7 @@ class ReturnsApprovalController extends Controller
                 $timeline[] = [
                     'level' => $level,
                     'approver_name' => $actor->approver_name ?? $label,
+                    'assigned_to' => $label,
                     'approver_email' => $actor->approver_email ?? '',
                     'status' => $isOpen && $level === $currentLevel ? 'Pending' : ($actor->approval_status ?? ($wasDirectlyApproved ? 'Skipped' : 'Pending')),
                     'assigned_at' => $approvalItem->initiated_at,
@@ -619,7 +623,11 @@ class ReturnsApprovalController extends Controller
                 'data' => [
                     'approval_item' => $approvalItem,
                     'timeline' => $timeline,
-                    'action_label' => $directApproval ? 'Approve directly' : $this->returnApprovals->actionLabel($currentLevel),
+                    'correction_pending' => (bool) $returnSummary->paid_owner_correction_pending,
+                    'payout' => number_format((float) $returnSummary->net_balance, 2),
+                    'approved' => (int) $returnSummary->approved_status === 1,
+                    'action_label' => $directApproval ? 'Approve directly' : $this->returnApprovals->actionLabel($currentLevel, $approvalItem),
+                    'forward_label' => $this->returnApprovals->actionLabel(1, $approvalItem),
                     'direct_approval' => $directApproval,
                     'can_forward' => (bool) $canForward,
                     'can_approve' => $canApprove,
@@ -706,7 +714,7 @@ class ReturnsApprovalController extends Controller
                     'approval_item_id' => $approvalItem->id,
                     'actor_id' => auth()->id(),
                     'from_level' => $level,
-                    'to_level' => min($level + 1, $this->returnApprovals->totalLevels()),
+                    'to_level' => min($level + 1, $this->returnApprovals->totalLevels($approvalItem)),
                     'action' => 'Approved',
                     'comments' => $request->comments,
                     'action_timestamp' => now(),
@@ -719,7 +727,7 @@ class ReturnsApprovalController extends Controller
                 ]);
 
                 // The last level of the returns approval workflow, as it is now, is the final approval
-                $totalLevels = $this->returnApprovals->totalLevels();
+                $totalLevels = $this->returnApprovals->totalLevels($approvalItem);
                 $isFinal = $level >= $totalLevels;
 
                 if ($isFinal) {
@@ -821,6 +829,12 @@ class ReturnsApprovalController extends Controller
 
             DB::beginTransaction();
             try {
+                $returnSummary = ReturnSummary::whereKey($id)->lockForUpdate()->firstOrFail();
+                $approvalItem = DB::table('cb_approval_items')->where('id', $approvalItem->id)->lockForUpdate()->first();
+                if (!in_array($approvalItem->status, ['Pending', 'InProgress']) || (int) $returnSummary->approved_status === 1 || (int) $returnSummary->paid_status === 1) throw new ReturnApprovalException('This return has already been processed.');
+                $level = $this->returnApprovals->effectiveLevel($approvalItem);
+                if ($refusal = $this->returnApprovals->actorRefusal($approvalItem, $level, (int) auth()->id())) throw new ReturnApprovalException($refusal);
+                if ((int) $request->return_to_level >= $level) throw new ReturnApprovalException('Can only return to a lower level.');
                 $returnToApproverId = DB::table('cb_item_approvers')
                     ->where('approval_item_id', $approvalItem->id)
                     ->where('approver_level', $request->return_to_level)
@@ -859,6 +873,8 @@ class ReturnsApprovalController extends Controller
                 DB::rollBack();
                 throw $e;
             }
+        } catch (ReturnApprovalException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error rejecting return: ' . $e->getMessage());

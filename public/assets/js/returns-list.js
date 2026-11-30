@@ -135,7 +135,7 @@ window.ReturnsList = (function () {
             property.val((response.properties || []).some(p => p.code === previous) ? previous : '').trigger('change.select2');
             const levels = response.approval_levels || [], level = $('#level_filter'), oldLevel = Number(level.val());
             level.empty().append($('<option>').val('').text('All levels'));
-            levels.forEach(number => level.append($('<option>').val(String(number)).text('Level ' + number + (number === levels[levels.length - 1] ? ' (final)' : ''))));
+            levels.forEach(number => level.append($('<option>').val(String(number)).text('Level ' + number)));
             level.val(levels.includes(oldLevel) ? String(oldLevel) : '');
             $('#workflow_notice').prop('hidden', response.workflow_configured !== false);
         }
@@ -163,7 +163,7 @@ window.ReturnsList = (function () {
         }
         $('#forward_btn').on('click', function () {
             const selected = filter(), rows = drafts(shownRows(), selected.property, selected.status, selected.level);
-            if (!rows.length || !window.confirm('Forward ' + rows.length + ' draft return(s) to the zone manager for verification?')) return;
+            if (!rows.length || !window.confirm('Forward ' + rows.length + ' draft return(s) to the next configured approver?')) return;
             const button = $(this).prop('disabled', true);
             $.ajax({ url: config.forwardUrl, type: 'POST', data: { _token: $('meta[name="csrf-token"]').attr('content'), ids: rows.map(r => r.encrypted_id) },
                 success(response) { window.alert(response.message); loadData(); }, error(xhr) { $('#returns_error').text(xhr.responseJSON?.message || 'Could not forward the returns.').prop('hidden', false); }, complete() { button.prop('disabled', false); }

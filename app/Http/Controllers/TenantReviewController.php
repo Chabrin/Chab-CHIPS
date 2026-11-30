@@ -98,7 +98,10 @@ class TenantReviewController extends Controller
         $version = $this->workflows->current();
         $roles = DB::table('cb_roles')->orderBy('display_name')->get(['id', 'name', 'display_name']);
         $history = \App\Models\TenantReviewWorkflowVersion::with('author')->orderByDesc('number')->get();
-        return view('property.tenant-reviews.setup', compact('version', 'roles', 'history'));
+        $returnSetup = app(\App\Services\ReturnApprovalSetupService::class);
+        $returnVersion = $returnSetup->available() ? $returnSetup->current() : null;
+        $returnHistory = $returnVersion ? \App\Models\ReturnApprovalWorkflowVersion::with('author')->orderByDesc('number')->get() : collect();
+        return view('property.tenant-reviews.setup', compact('version', 'roles', 'history', 'returnVersion', 'returnHistory'));
     }
 
     public function publish(Request $request)

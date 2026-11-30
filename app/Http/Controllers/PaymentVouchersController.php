@@ -25,6 +25,8 @@ use App\Models\ApprovalRequestLog;
 use App\Services\ClientLedgerService;
 use App\Services\ReturnVoucherBreakdownService;
 use App\Services\VoucherCancellationService;
+use App\Services\PaidOwnerReturnCorrectionService;
+use App\Exceptions\ClientAccountException;
 use Illuminate\Support\Facades\Crypt;
 use RuntimeException;
 
@@ -780,6 +782,8 @@ class PaymentVouchersController extends Controller
                 return response()->json(['success' => false, 'message' => 'This property return must be paid through its merged return. Generate the merged return after all batch members are approved.'], 422);
             }
 
+            app(PaidOwnerReturnCorrectionService::class)->assertPayoutReady($return);
+
             $splitTotal = round((float) collect($validated['split_entries'] ?? [])->sum('amount'), 2);
 
             if ($netBalance <= 0 || abs((float) $validated['net_balance'] - $netBalance) > 0.005 || ($splitTotal > 0 && abs($splitTotal - $netBalance) > 0.005)) {
@@ -898,6 +902,9 @@ class PaymentVouchersController extends Controller
                 'line_items_count' => $entryCount,
             ]);
 
+        } catch (ClientAccountException $e) {
+            DB::rollBack();
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
         } catch (\Illuminate\Validation\ValidationException $e) {
             DB::rollBack();
             return response()->json([

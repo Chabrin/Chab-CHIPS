@@ -13,6 +13,10 @@ class ConfigureReturnApprovalPolicy extends Command
 
     public function handle(): int
     {
+        if (app(\App\Services\ReturnApprovalSetupService::class)->available()) {
+            $this->warn('Returns now use saved workflow versions. Manage and publish changes under Approval Control > Approval Setup.');
+            return $this->option('apply') ? self::FAILURE : self::SUCCESS;
+        }
         $this->table(['Level', 'Approver'], [[1, 'Assigned field officer (forwarding)'], [2, 'Property zone manager'], [3, 'Internal auditor (final)']]);
         $this->line('Directors and accountants retain separate direct approval access.');
         if (!$this->option('apply')) {

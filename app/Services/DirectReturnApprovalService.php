@@ -22,11 +22,17 @@ class DirectReturnApprovalService
             if ((int) $return->approved_status === 1 || (int) $return->paid_status === 1 || (int) $return->voucher_generated === 1) {
                 throw new ReturnApprovalException('This return is already approved, paid or committed to a payment voucher.');
             }
+            $setup = app(ReturnApprovalSetupService::class);
+            if ($setup->available() && !$return->return_workflow_version_id) {
+                $return->update(['return_workflow_version_id' => $setup->current()->id]);
+            }
             $item = DB::table('cb_approval_items')->where('item_type', ReturnApprovalWorkflowService::ITEM_TYPE)
                 ->where('item_id', $returnId)->lockForUpdate()->first();
             try {
-                $total = $this->workflow->totalLevels();
+                $route = $item ?: (object) ['item_id' => $return->id, 'item_reference' => $return->return_code];
+                $total = $this->workflow->totalLevels($route);
             } catch (ReturnApprovalException $e) {
+                if ($setup->available()) throw $e;
                 $total = max(1, (int) ($item->total_levels ?? 1));
             }
             $fromLevel = (int) ($item->current_level ?? 0);

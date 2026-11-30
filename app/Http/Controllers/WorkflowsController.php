@@ -247,6 +247,7 @@ class WorkflowsController extends Controller
             $roles = $workflow->workflow_name === ReturnApprovalWorkflowService::WORKFLOW_NAME
                 ? DB::table('cb_roles')->orderBy('name')->get(['id', 'name'])
                 : collect();
+            if ($this->usesPublishedReturns($workflow->id)) return redirect(route('tenant-reviews.setup') . '#returns-approval');
 
             return view('accounting.approvals.details', compact('workflow', 'roles'));
         } catch (Exception $e) {
@@ -307,6 +308,12 @@ class WorkflowsController extends Controller
     {
         $labels = [1 => 'Checker', 2 => 'Verifier', 3 => 'Approver'];
         return $labels[$level] ?? 'Level ' . $level;
+    }
+
+    private function usesPublishedReturns(int $workflowId): bool
+    {
+        return app(\App\Services\ReturnApprovalSetupService::class)->available()
+            && DB::table('approval_workflows')->where('id', $workflowId)->where('workflow_name', ReturnApprovalWorkflowService::WORKFLOW_NAME)->exists();
     }
 
     /**
@@ -383,6 +390,10 @@ class WorkflowsController extends Controller
                 ], 404);
             }
 
+            if ($this->usesPublishedReturns($workflowId)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Publish returns approval changes under Approval Control > Approval Setup. Existing versions cannot be edited.'], 422);
+            }
             if ($request->filled('position')) {
                 $response = $this->addPositionApprover($request, $workflow);
                 DB::commit();
@@ -495,6 +506,10 @@ class WorkflowsController extends Controller
         try {
             $id = Crypt::decrypt($encryptedId);
             $approver = WorkflowApprover::with('approver')->find($id);
+            if ($approver && $this->usesPublishedReturns($approver->workflow_id)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Publish a new returns version in Approval Setup instead of editing an existing route.'], 422);
+            }
 
             if (!$approver) {
                 return response()->json([
@@ -589,6 +604,10 @@ class WorkflowsController extends Controller
         try {
             $id = Crypt::decrypt($encryptedId);
             $approver = WorkflowApprover::with('approver')->find($id);
+            if ($approver && $this->usesPublishedReturns($approver->workflow_id)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Publish a new returns version in Approval Setup instead of removing an existing route.'], 422);
+            }
 
             if (!$approver) {
                 return response()->json([

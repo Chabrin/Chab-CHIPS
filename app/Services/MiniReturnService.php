@@ -227,13 +227,15 @@ class MiniReturnService
      * @param string $propertyCode reference number of the property
      */
     protected function deleteUnapprovedMinis(string $period, string $propertyCode): void {
-        $codes = DB::table('cb_returns_summary')
+        $drafts = DB::table('cb_returns_summary')
             ->where('return_period', $period)
             ->where('property_code', $propertyCode)
             ->where('return_type', 'MINIRETURN')
-            ->where('approved_status', '!=', 1)
-            ->pluck('return_code')
-            ->all();
+            ->where('approved_status', '!=', 1);
+        if ((clone $drafts)->where('paid_owner_correction_pending', true)->exists()) {
+            throw new MiniReturnException('A corrected mini return is awaiting approval. Finish its approval before generating another mini return.');
+        }
+        $codes = $drafts->pluck('return_code')->all();
 
         if (empty($codes)) {
             return;

@@ -80,6 +80,8 @@ class VoucherCancellationService
         }
 
         return DB::transaction(function () use ($voucher, $userId, $userName, $reason) {
+            ApprovalRequest::where('request_type', 'voucher')->where('request_id', $voucher->id)
+                ->orderBy('id')->lockForUpdate()->get();
             $locked = PaymentVoucherHeader::whereKey($voucher->id)->lockForUpdate()->firstOrFail();
 
             if ($message = $this->refusal($locked)) {

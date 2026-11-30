@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 /** Read-only presentation of the returns the controller has authorised the user to see. */
 class ReturnListService
 {
+    private array $versionTotals = [];
     public static function approvalState(object $return, ?object $item, ?object $lastAction, ?int $configuredLevels): array
     {
         $total = $configuredLevels ?: max(1, (int) ($item->total_levels ?? 1), (int) ($item->current_level ?? 1));
@@ -43,8 +44,9 @@ class ReturnListService
         return $state;
     }
 
-    public function present(Collection $returns, ?array $allowedPropertyCodes, ?int $configuredLevels): array
+    public function present(Collection $returns, ?array $allowedPropertyCodes, ?int $configuredLevels, array $allowedReturnIds = []): array
     {
+        $mayView = fn ($r) => $allowedPropertyCodes === null || in_array($r->property_code, $allowedPropertyCodes, true) || in_array((int) $r->id, $allowedReturnIds, true);
         $masters = $returns->where('return_type', 'MASTERRETURN');
         $peerMasters = collect();
         $pool = $returns->where('return_type', '!=', 'MASTERRETURN')->keyBy('id');
@@ -101,13 +103,15 @@ class ReturnListService
             }
         }
 
-        $visiblePool = $pool->filter(fn ($r) => $allowedPropertyCodes === null || in_array($r->property_code, $allowedPropertyCodes, true));
+        $visiblePool = $pool->filter($mayView);
         $visible = $returns->keyBy('id')->union($visiblePool);
         $propertyNames = DB::table('sys_pm_properties')->whereIn('reference_number', $visiblePool->pluck('property_code'))
             ->pluck('property_name', 'reference_number');
         $clientNames = DB::table('sys_pm_clients')->whereIn('reference_number', $visible->pluck('landlord_code'))
             ->pluck('names', 'reference_number');
         $all = $returns->keyBy('id')->union($pool);
+        $this->versionTotals = app(ReturnApprovalSetupService::class)->available()
+            ? \App\Models\ReturnApprovalWorkflowVersion::whereIn('id', $all->pluck('return_workflow_version_id')->filter())->get()->mapWithKeys(fn ($v) => [$v->id => count($v->steps)])->all() : [];
         $items = DB::table('cb_approval_items')->where('item_type', 'return_summary')->whereIn('item_id', $all->keys())
             ->get(['id', 'item_id', 'item_reference', 'status', 'current_level', 'total_levels'])->keyBy('item_id');
         $actions = DB::table('cb_approval_actions')->whereIn('approval_item_id', $items->pluck('id'))
@@ -118,7 +122,7 @@ class ReturnListService
         $rows = [];
         foreach ($returns as $return) {
             if ($return->return_type !== 'MASTERRETURN') {
-                if ($allowedPropertyCodes !== null && !in_array($return->property_code, $allowedPropertyCodes, true)) continue;
+                if (!$mayView($return)) continue;
                 if (isset($parents[$return->id])) continue;
                 $row = $this->row($return, $items, $actions, $configuredLevels, $propertyNames, $clientNames, $reasons);
                 if (isset($ambiguous[$return->id])) {
@@ -159,6 +163,7 @@ class ReturnListService
     private function row($return, $items, $actions, ?int $levels, $propertyNames, $clientNames, array $reasons): array
     {
         $item = $items->get($return->id);
+        if ($return->return_workflow_version_id) $levels = $this->versionTotals[$return->return_workflow_version_id] ?? null;
         $state = self::approvalState($return, $item, $item ? $actions->get($item->id) : null, $levels);
         if ($item && (string) $item->item_reference !== (string) $return->return_code &&
             (int) $return->approved_status !== 1 && (int) $return->paid_status !== 1) {

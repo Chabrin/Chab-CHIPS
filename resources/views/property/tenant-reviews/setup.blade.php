@@ -2,7 +2,11 @@
 @section('content')
 <div class="page-body container-fluid">
     <h1>Approval Setup</h1>
-    <h2>New Tenant Onboarding</h2>
+    <nav class="d-flex gap-2 mb-3" aria-label="Approval setup sections">
+        <a href="#tenant-approval" class="btn btn-outline-primary">Tenant onboarding</a>
+        <a href="#returns-approval" class="btn btn-outline-primary">Client returns</a>
+    </nav>
+    <h2 id="tenant-approval">New Tenant Onboarding</h2>
     @if(session('success'))<div class="alert alert-success" role="status">{{ session('success') }}</div>@endif
     @if($errors->any())<div class="alert alert-danger" role="alert">{{ $errors->first() }}</div>@endif
     <p>The preparing Field Officer signs when saving the tenant. Choose the approval roles that follow. The last step gives final approval to the tenant and lease.</p>
@@ -30,19 +34,61 @@
         <button type="button" class="btn btn-outline-primary" id="tenant-workflow-add">Add step</button>
         <button class="btn btn-primary">Publish New Version</button>
     </form>
-    <h2 class="mt-4">Published versions</h2>
+    <h2 class="mt-4">Published tenant versions</h2>
     <div class="table-responsive"><table class="table">
         <thead><tr><th>Version</th><th>Sequence</th><th>Published by</th><th>Published on</th></tr></thead>
         <tbody>@foreach($history as $published)
             <tr><td>{{ $published->number }}</td><td>{{ implode(' → ', array_column($published->steps, 'label')) }}</td><td>{{ $published->author->name ?? 'Initial setup' }}</td><td>{{ $published->created_at }}</td></tr>
         @endforeach</tbody>
     </table></div>
+
+    <section id="returns-approval" class="mt-5 pt-3 border-top" aria-labelledby="returns-approval-heading">
+        <h2 id="returns-approval-heading">Client Returns Approval</h2>
+        @if($returnVersion ?? null)
+        <p>The assigned Field Officer completes Level 1 by forwarding the return. Choose the approval roles that follow. The last configured step gives final return approval.</p>
+        <p>Before selecting a role, grant it the <strong>Returns List</strong> module and <strong>review_client_returns</strong> permission in Roles. Selecting a role here does not grant access to generate returns.</p>
+        <p>Publishing applies to newly generated returns. Existing returns, including drafts and returned corrections, keep their saved version. Directors and accountants can still give direct final approval at any pending stage.</p>
+        <form id="return-workflow-form" action="{{ route('return-approval-setup.publish') }}" method="POST">
+            @csrf
+            <input type="hidden" name="version" value="{{ $returnVersion->id }}">
+            <p><strong>Level 1</strong> &middot; Assigned Field Officer &middot; Forward for approval</p>
+            <div id="return-workflow-steps">
+                @foreach(array_slice($returnVersion->steps, 1) as $index => $step)
+                <div class="workflow-step border rounded p-3 mb-2 d-flex align-items-end flex-wrap gap-2">
+                    <label class="flex-grow-1">Approver role
+                        <select name="steps[{{ $index }}][role_id]" class="form-select" required>
+                        @foreach($roles as $role)<option value="{{ $role->id }}" @selected($role->id == $step['role_id'])>{{ $role->display_name ?: $role->name }}</option>@endforeach
+                        </select>
+                    </label>
+                    <button type="button" class="btn btn-outline-secondary" data-move="up" aria-label="Move return step up">Move up</button>
+                    <button type="button" class="btn btn-outline-secondary" data-move="down" aria-label="Move return step down">Move down</button>
+                    <button type="button" class="btn btn-outline-danger" data-remove>Remove step</button>
+                </div>
+                @endforeach
+            </div>
+            <p>Zone Manager steps use the manager assigned to the property's zone. Other steps use the selected role. Normal approvals require different people; the preparer cannot approve a later step.</p>
+            <button type="button" class="btn btn-outline-primary" id="return-workflow-add">Add step</button>
+            <button class="btn btn-primary">Publish New Version</button>
+        </form>
+        <h3 class="mt-4">Published returns versions</h3>
+        <div class="table-responsive"><table class="table">
+            <thead><tr><th>Version</th><th>Sequence</th><th>Published by</th><th>Published on</th></tr></thead>
+            <tbody>@foreach($returnHistory as $published)
+                <tr><td>{{ $published->number }}</td><td>{{ implode(' → ', array_column($published->steps, 'label')) }}</td><td>{{ $published->author->name ?? 'Initial setup' }}</td><td>{{ $published->created_at }}</td></tr>
+            @endforeach</tbody>
+        </table></div>
+        @else
+        <p>Apply the flexible returns approval migration to enable returns setup. Tenant onboarding setup remains available.</p>
+        @endif
+    </section>
 </div>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
-    const form = document.getElementById('tenant-workflow-form');
-    const list = document.getElementById('tenant-workflow-steps');
-    const add = document.getElementById('tenant-workflow-add');
+    function initialiseWorkflow(formId, listId, addId) {
+    const form = document.getElementById(formId);
+    const list = document.getElementById(listId);
+    const add = document.getElementById(addId);
+    if (!form || !list || !list.firstElementChild) return;
     const template = list.firstElementChild.cloneNode(true);
 
     function refreshSteps() {
@@ -71,6 +117,9 @@ document.addEventListener('DOMContentLoaded', function () {
         refreshSteps();
     });
     refreshSteps();
+    }
+    initialiseWorkflow('tenant-workflow-form', 'tenant-workflow-steps', 'tenant-workflow-add');
+    initialiseWorkflow('return-workflow-form', 'return-workflow-steps', 'return-workflow-add');
 });
 </script>
 @endsection

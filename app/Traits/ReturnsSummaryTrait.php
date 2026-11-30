@@ -44,6 +44,10 @@ trait ReturnsSummaryTrait
         $netAmount = "SUM(CASE WHEN rc.dr_cr = 'CR' THEN rc.net_amount ELSE 0 END)
                     - SUM(rc.commission_amount) - SUM(rc.vat_amount)
                     - SUM(CASE WHEN rc.dr_cr = 'DR' THEN rc.net_amount ELSE 0 END)";
+        $setup = app(\App\Services\ReturnApprovalSetupService::class);
+        $version = $setup->available() ? (int) $setup->current()->id : null;
+        $versionColumn = $version ? ', return_workflow_version_id' : '';
+        $versionValue = $version ? ', ' . $version : '';
 
         $q3 = "
             INSERT INTO cb_returns_summary (
@@ -54,7 +58,7 @@ trait ReturnsSummaryTrait
                 transaction_amount, net_balance,
                 prepared_by, prepared_status, prepared_date,
                 approved_status, paid_status, return_id,
-                payable_amount, non_payable_amount, payable_units, total_units
+                payable_amount, non_payable_amount, payable_units, total_units {$versionColumn}
             )
             SELECT
                 rc.return_code,
@@ -101,7 +105,7 @@ trait ReturnsSummaryTrait
                 SUM(CASE WHEN rc.entry_type = 'RENT CURRENT' AND rc.payable_status IN (1, 2, 3) THEN rc.net_amount ELSE 0 END) AS payable_amount,
                 SUM(CASE WHEN rc.entry_type = 'RENT CURRENT' AND (rc.payable_status = 0 OR rc.payable_status IS NULL) THEN rc.amount_payable_landlord ELSE 0 END) AS non_payable_amount,
                 COUNT(DISTINCT CASE WHEN rc.entry_type = 'RENT CURRENT' AND rc.payable_status IN (1, 2, 3) THEN rc.unit_id END) AS payable_units,
-                COUNT(DISTINCT CASE WHEN rc.entry_type = 'RENT CURRENT' THEN rc.unit_id END) AS total_units
+                COUNT(DISTINCT CASE WHEN rc.entry_type = 'RENT CURRENT' THEN rc.unit_id END) AS total_units {$versionValue}
             FROM cb_returns_clients rc
             WHERE rc.return_period = ?
               AND COALESCE(rc.entry_type, '') <> 'COMMISSION'
@@ -300,7 +304,7 @@ trait ReturnsSummaryTrait
                 FROM cb_returns_summary rs
                 JOIN sys_pm_properties p ON p.reference_number = rs.property_code
                 WHERE rs.return_period = ?
-                  AND (rs.approved_status = 1 OR rs.paid_status = 1 OR COALESCE(rs.is_merged, FALSE) = TRUE
+                  AND (rs.approved_status = 1 OR rs.paid_status = 1 OR rs.paid_owner_correction_pending OR COALESCE(rs.is_merged, FALSE) = TRUE
                     OR COALESCE(rs.parent_return_code, '') <> '' OR EXISTS (
                       SELECT 1 FROM cb_returns_summary parent
                       WHERE parent.return_code = rs.parent_return_code
@@ -313,7 +317,7 @@ trait ReturnsSummaryTrait
                 SELECT COUNT(*) AS cnt
                 FROM cb_returns_summary
                 WHERE return_period = ?
-                  AND (approved_status = 1 OR paid_status = 1)
+                  AND (approved_status = 1 OR paid_status = 1 OR paid_owner_correction_pending)
             ", [$returnPeriod]);
         }
 
