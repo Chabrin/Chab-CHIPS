@@ -111,6 +111,7 @@
                         <label for="positionSelect" class="form-label">Position</label>
                         <select class="form-select form-select-sm" id="positionSelect">
                             <option value="">A named person (choose below)</option>
+                            <option value="field_officer">Field Officer assigned to the property</option>
                             <option value="zone_manager">Zone Manager of the return's zone</option>
                             @foreach($roles as $role)
                             <option value="role:{{ $role->id }}">{{ $role->name }} (everyone with this role)</option>
@@ -128,15 +129,16 @@
                         <label for="approvalLevel" class="form-label">Approval Role <span class="text-danger">*</span></label>
                         <select class="form-select form-select-sm" id="approvalLevel">
                             @if($workflow->workflow_name === 'returns_approval')
-                            <option value="1">Verifier</option>
-                            <option value="2">Approver (Final)</option>
+                            <option value="1">Level 1 - Field Officer (Forward)</option>
+                            <option value="2">Level 2 - Zone Manager (Verify)</option>
+                            <option value="3">Level 3 - Internal Auditor (Final)</option>
                             @else
                             <option value="1">Checker</option>
                             <option value="2">Verifier</option>
                             <option value="3">Approver (Final)</option>
                             @endif
                         </select>
-                        <small class="text-muted">{{ $workflow->workflow_name === 'returns_approval' ? 'Level 1 verifies the return, level 2 gives the final approval' : 'Only the Approver role is marked as final' }}</small>
+                        <small class="text-muted">{{ $workflow->workflow_name === 'returns_approval' ? 'Field officer forwards, zone manager verifies, internal auditor gives final approval. Directors and accountants have separate direct approval access.' : 'Only the Approver role is marked as final' }}</small>
                     </div>
                     <div class="mb-3" id="isActiveWrap" style="display:none;">
                         <label class="form-label">Status</label>
@@ -189,12 +191,12 @@
 $(document).ready(function() {
     var workflowEncryptedId = '{{ Crypt::encrypt($workflow->id) }}';
 
-    // Level to role name mapping; the returns workflow has two stages: verify, then approve
+    // Return review stages follow the agreed business roles.
     var isReturnsWorkflow = {{ $workflow->workflow_name === 'returns_approval' ? 'true' : 'false' }};
-    var finalLevel = isReturnsWorkflow ? 2 : 3;
+    var finalLevel = 3;
 
     function getLevelLabel(level) {
-        var labels = isReturnsWorkflow ? { 1: 'Verifier', 2: 'Approver' } : { 1: 'Checker', 2: 'Verifier', 3: 'Approver' };
+        var labels = isReturnsWorkflow ? { 1: 'Field Officer', 2: 'Zone Manager', 3: 'Internal Auditor' } : { 1: 'Checker', 2: 'Verifier', 3: 'Approver' };
         return labels[level] || 'Level ' + level;
     }
 

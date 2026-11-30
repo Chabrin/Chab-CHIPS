@@ -22,7 +22,7 @@ class ReturnListContextService
         }
         $labels = $this->approverLabels($returns, $levels);
         $decorate = function (array $row) use ($labels): array {
-            $row['next_approver'] = in_array($row['status_key'], ['awaiting', 'returned'], true) && $row['current_level']
+            $row['next_approver'] = in_array($row['status_key'], ['draft', 'awaiting', 'returned'], true) && $row['current_level']
                 ? ($labels[$row['return_code']][$row['current_level']] ?? 'Approver configuration needs review') : null;
             return $row;
         };
@@ -50,6 +50,12 @@ class ReturnListContextService
         $roleIds = $seats->filter(fn ($seat) => is_string($seat) && str_starts_with($seat, 'role:'))->map(fn ($seat) => (int) substr($seat, 5));
         $roles = DB::table('cb_roles')->whereIn('id', $roleIds)->pluck('name', 'id');
         $managers = collect();
+        $officers = collect();
+        if ($seats->contains('field_officer')) {
+            $officers = DB::table('sys_pm_properties as p')->join('sys_user_staff_links as l', 'l.staff_id', '=', 'p.field_officer_id')
+                ->join('josya_users as u', 'u.id', '=', 'l.user_id')->whereIn('p.reference_number', $returns->pluck('property_code'))
+                ->get(['p.reference_number', 'u.name'])->groupBy('reference_number')->map(fn ($rows) => $rows->pluck('name')->unique()->implode(', '));
+        }
         if ($seats->contains('zone_manager')) {
             $zones = DB::table('cb_returns_clients')->whereIn('return_code', $returns->pluck('return_code'))->whereNotNull('zone_id')->get(['return_code', 'zone_id']);
             $properties = DB::table('sys_pm_properties')->whereIn('reference_number', $returns->pluck('property_code'))->pluck('zone_id', 'reference_number');
@@ -63,8 +69,9 @@ class ReturnListContextService
         $labels = [];
         foreach ($returns as $return) {
             foreach ($levels as $level => $levelSeats) {
-                $labels[$return->return_code][$level] = collect($levelSeats)->map(function ($seat) use ($names, $roles, $managers, $return) {
+                $labels[$return->return_code][$level] = collect($levelSeats)->map(function ($seat) use ($names, $roles, $managers, $officers, $return) {
                     if (is_int($seat)) return $names->get($seat, 'Assigned approver');
+                    if ($seat === 'field_officer') return 'Field Officer' . ($officers->get($return->property_code) ? ' - ' . $officers->get($return->property_code) : ' (none set)');
                     if ($seat === 'zone_manager') return 'Zone Manager' . ($managers->get($return->return_code) ? ' - ' . $managers->get($return->return_code) : ' (none set)');
                     return $roles->get((int) substr($seat, 5), 'Assigned role') . ' (role)';
                 })->implode(' / ');

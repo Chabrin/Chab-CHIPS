@@ -27,7 +27,8 @@ class ReturnListService
         }
         if (!$item && (int) $return->approved_status === 0) {
             return array_replace($state, ['status_key' => 'draft', 'stage' => 'Draft', 'is_draft' => true,
-                'status_note' => 'Not forwarded to the manager']);
+                'current_level' => 1, 'total_levels' => $configuredLevels,
+                'status_note' => 'Level 1' . ($configuredLevels ? ' of ' . $configuredLevels : '') . ' - field officer forwarding required']);
         }
         if ($item && in_array($item->status, ['Pending', 'InProgress'], true)) {
             $returned = ($lastAction->action ?? '') === 'Returned';
@@ -108,7 +109,7 @@ class ReturnListService
             ->pluck('names', 'reference_number');
         $all = $returns->keyBy('id')->union($pool);
         $items = DB::table('cb_approval_items')->where('item_type', 'return_summary')->whereIn('item_id', $all->keys())
-            ->get(['id', 'item_id', 'status', 'current_level', 'total_levels'])->keyBy('item_id');
+            ->get(['id', 'item_id', 'item_reference', 'status', 'current_level', 'total_levels'])->keyBy('item_id');
         $actions = DB::table('cb_approval_actions')->whereIn('approval_item_id', $items->pluck('id'))
             ->whereIn('action', ['Approved', 'Returned', 'Rejected', 'Initiated', 'Forwarded'])
             ->orderByDesc('sequence_number')->orderByDesc('id')->get(['approval_item_id', 'action', 'comments'])
@@ -159,6 +160,11 @@ class ReturnListService
     {
         $item = $items->get($return->id);
         $state = self::approvalState($return, $item, $item ? $actions->get($item->id) : null, $levels);
+        if ($item && (string) $item->item_reference !== (string) $return->return_code &&
+            (int) $return->approved_status !== 1 && (int) $return->paid_status !== 1) {
+            $state = ['status_key' => 'review', 'stage' => 'Needs review', 'current_level' => null, 'total_levels' => null,
+                'is_draft' => false, 'status_note' => 'Historical approval records do not match this return. Review the records before forwarding or approving.'];
+        }
         $component = !empty($return->parent_return_code) || (bool) $return->is_merged;
         return $state + ['id' => $return->id, 'encrypted_id' => encrypt($return->id), 'return_code' => $return->return_code,
             'client_name' => ($clientNames[$return->landlord_code] ?? '-') . ' (' . preg_replace('/^LAN-?/i', '', $return->landlord_code ?? '') . ')',

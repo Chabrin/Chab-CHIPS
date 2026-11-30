@@ -18,6 +18,8 @@ class ReturnListApprovalStateTest extends TestCase
     {
         $this->assertTrue($this->state()['is_draft']);
         $this->assertSame('Draft', $this->state()['stage']);
+        $this->assertSame(1, $this->state()['current_level']);
+        $this->assertSame(3, $this->state()['total_levels']);
         $this->assertSame('Approved', $this->state(['approved_status' => 1])['stage']);
         $this->assertSame('Paid', $this->state(['approved_status' => 1, 'paid_status' => 1])['stage']);
         $this->assertFalse($this->state(['approved_status' => 1])['is_draft']);

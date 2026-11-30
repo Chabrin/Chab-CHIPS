@@ -13,6 +13,13 @@ const merged = { id: 10, group: 'merged', return_code: 'MASTER-1', stage: 'Await
     property_codes: ['P1', 'P2'], net_amount_raw: 175, include_in_total: true,
     children: [child(1, 'P1', 'draft'), child(2, 'P2', 'awaiting', 2)] };
 
+test('field officer drafts are discoverable at level one while keeping the separate draft status', () => {
+    const draft = child(1, 'P1', 'draft', 1);
+    assert.equal(list.matchesRow(draft, '', 'draft', '1'), true);
+    assert.equal(list.matchesRow(draft, '', 'draft', '2'), false);
+    assert.equal(list.drafts([draft], '', 'draft', '1').length, 1);
+});
+
 test('approval filters target real levels rather than broad verification badges', () => {
     assert.equal(list.matchesStatus(child(1, 'P1', 'awaiting', 2), 'level:2'), true);
     assert.equal(list.matchesStatus(child(1, 'P1', 'awaiting', 2), 'level:1'), false);

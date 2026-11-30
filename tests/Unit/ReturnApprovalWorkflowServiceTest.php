@@ -67,6 +67,7 @@ class ReturnApprovalWorkflowServiceTest extends TestCase
     {
         $this->assertSame(1597, ReturnApprovalWorkflowService::seatOf(1597, null, 0));
         $this->assertSame('zone_manager', ReturnApprovalWorkflowService::seatOf(0, 'zone_manager', 0));
+        $this->assertSame('field_officer', ReturnApprovalWorkflowService::seatOf(0, 'field_officer', 0));
         $this->assertSame('role:44', ReturnApprovalWorkflowService::seatOf(0, 'role', 44));
         $this->assertNull(ReturnApprovalWorkflowService::seatOf(0, null, 0));
     }

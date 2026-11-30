@@ -311,7 +311,7 @@ class WorkflowsController extends Controller
 
     /**
      * Add a position to a level of the returns approval workflow instead of named users: the manager of the return's zone,
-     * or everyone holding a role. Level 1 verifies, level 2 gives the final approval.
+     * the assigned field officer, or everyone holding a role. Level 3 is final.
      */
     private function addPositionApprover(Request $request, ApprovalWorkflow $workflow) {
         if ($workflow->workflow_name !== ReturnApprovalWorkflowService::WORKFLOW_NAME) {
@@ -319,13 +319,13 @@ class WorkflowsController extends Controller
         }
 
         $validated = $request->validate([
-            'position' => ['required', 'regex:/^(zone_manager|role:\d+)$/'],
-            'approval_level' => 'required|integer|min:1|max:2',
+            'position' => ['required', 'regex:/^(field_officer|zone_manager|role:\d+)$/'],
+            'approval_level' => 'required|integer|min:1|max:3',
         ]);
 
-        $positionType = 'zone_manager';
+        $positionType = $validated['position'];
         $roleId = null;
-        if ($validated['position'] !== 'zone_manager') {
+        if (str_starts_with($validated['position'], 'role:')) {
             $positionType = 'role';
             $roleId = (int) substr($validated['position'], 5);
             if (!DB::table('cb_roles')->where('id', $roleId)->exists()) {
@@ -334,7 +334,7 @@ class WorkflowsController extends Controller
         }
 
         $level = (int) $validated['approval_level'];
-        $labels = [1 => 'Verifier', 2 => 'Approver'];
+        $labels = [1 => 'Field Officer', 2 => 'Zone Manager', 3 => 'Internal Auditor'];
         $exists = WorkflowApprover::where('workflow_id', $workflow->id)
             ->where('position_type', $positionType)
             ->when($roleId, fn ($query) => $query->where('role_id', $roleId))
@@ -344,7 +344,7 @@ class WorkflowsController extends Controller
             return response()->json(['success' => false, 'message' => 'That position is already on the workflow (' . ($labels[$exists->approval_level] ?? 'Level ' . $exists->approval_level) . ')'], 422);
         }
 
-        $isFinal = $level === 2 ? 1 : 0;
+        $isFinal = $level === 3 ? 1 : 0;
         if ($isFinal === 1) {
             WorkflowApprover::where('workflow_id', $workflow->id)->where('is_final', 1)->update(['is_final' => 0]);
         }

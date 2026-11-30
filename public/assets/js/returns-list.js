@@ -11,7 +11,7 @@ window.ReturnsList = (function () {
         return row.status_key === selected;
     }
     function matchesLevel(row, level) {
-        return !level || (['awaiting', 'returned'].includes(row.status_key) && row.current_level === Number(level));
+        return !level || (['draft', 'awaiting', 'returned'].includes(row.status_key) && row.current_level === Number(level));
     }
     function matchesRow(row, property, status, level = '') {
         const children = row.children || [];

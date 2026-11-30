@@ -504,11 +504,14 @@ class ReturnsApprovalController extends Controller
                     'draft' => $draft,
                     'can_forward' => (bool) $canForward,
                     'message' => $draft
-                        ? 'This return has not been forwarded to the manager yet, so it is not under approval.'
+                        ? 'Level 1 of 3: the assigned field officer must forward this return to the zone manager.'
                         : 'No approval workflow found for this return'
                 ]);
             }
 
+            if ($approvalItem->item_reference !== $returnSummary->return_code) {
+                return response()->json(['success' => false, 'message' => 'Historical approval records do not match this return. Review the records before forwarding or approving.'], 422);
+            }
             $currentUserId = (int) auth()->id();
             $levels = array_keys($this->returnApprovals->levels());
             $currentLevel = $this->returnApprovals->effectiveLevel($approvalItem);
@@ -578,7 +581,7 @@ class ReturnsApprovalController extends Controller
                     'level' => $level,
                     'approver_name' => $actor->approver_name ?? $label,
                     'approver_email' => $actor->approver_email ?? '',
-                    'status' => $actor->approval_status ?? ($wasDirectlyApproved ? 'Skipped' : 'Pending'),
+                    'status' => $isOpen && $level === $currentLevel ? 'Pending' : ($actor->approval_status ?? ($wasDirectlyApproved ? 'Skipped' : 'Pending')),
                     'assigned_at' => $approvalItem->initiated_at,
                     'actioned_at' => $actor->actioned_at ?? null,
                     'actions' => $actions,
@@ -594,6 +597,11 @@ class ReturnsApprovalController extends Controller
                 $canApprove = true;
                 $waitingForPrevious = false;
                 $waitingMessage = null;
+            }
+            $canForward = false;
+            if ($isOpen && $currentLevel === 1 && $this->returnApprovals->forwardRefusal($returnSummary) === null) {
+                $propertyId = (int) DB::table('sys_pm_properties')->where('reference_number', $returnSummary->property_code)->value('id');
+                $canForward = $propertyId && $this->returnApprovals->zoneRefusal($propertyId) === null && $this->canForwardMenu();
             }
 
             if ($canApprove && $currentLevel >= 2 && (!$directApproval || $this->returnApprovals->actorRefusal($approvalItem, $currentLevel, $currentUserId) === null)) {
@@ -613,6 +621,7 @@ class ReturnsApprovalController extends Controller
                     'timeline' => $timeline,
                     'action_label' => $directApproval ? 'Approve directly' : $this->returnApprovals->actionLabel($currentLevel),
                     'direct_approval' => $directApproval,
+                    'can_forward' => (bool) $canForward,
                     'can_approve' => $canApprove,
                     'can_reject' => $canReject,
                     'available_reject_levels' => $availableRejectLevels,
@@ -697,7 +706,7 @@ class ReturnsApprovalController extends Controller
                     'approval_item_id' => $approvalItem->id,
                     'actor_id' => auth()->id(),
                     'from_level' => $level,
-                    'to_level' => $level + 1,
+                    'to_level' => min($level + 1, $this->returnApprovals->totalLevels()),
                     'action' => 'Approved',
                     'comments' => $request->comments,
                     'action_timestamp' => now(),
