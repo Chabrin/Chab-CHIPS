@@ -340,6 +340,29 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::post('/hr/employee/termination/{id}', [StaffController::class, 'employeeTerminationUpdate'])->name('employee.termination.update');
     Route::delete('/ajax/hr/employee/termination/document/{id}/delete', [StaffController::class, 'employeeTerminationDocumentDelete']);
 
+    // Probation reviews (UAT A4): the open tasks, the review meeting and the outcome (confirm, extend, terminate)
+    Route::get('/hr/probation-reviews', [App\Http\Controllers\ProbationReviewsController::class, 'index'])->name('probation.index');
+    Route::get('/hr/probation-reviews/{encryptedId}', [App\Http\Controllers\ProbationReviewsController::class, 'show'])->name('probation.show');
+    Route::post('/hr/probation-reviews/{encryptedId}/meeting', [App\Http\Controllers\ProbationReviewsController::class, 'meeting'])->name('probation.meeting');
+    Route::post('/hr/probation-reviews/{encryptedId}/confirm', [App\Http\Controllers\ProbationReviewsController::class, 'confirm'])->name('probation.confirm');
+    Route::post('/hr/probation-reviews/{encryptedId}/extend', [App\Http\Controllers\ProbationReviewsController::class, 'extend'])->name('probation.extend');
+    Route::post('/hr/probation-reviews/{encryptedId}/terminate', [App\Http\Controllers\ProbationReviewsController::class, 'terminate'])->name('probation.terminate');
+    Route::get('/hr/probation-reviews/{encryptedId}/letter', [App\Http\Controllers\ProbationReviewsController::class, 'letter'])->name('probation.letter');
+
+    // Risk and Compliance (HR METRICS document): the scorecard, the compliance checklist, the targets, the finance figures and the exit dates
+    Route::get('/hr/risk-compliance', [App\Http\Controllers\RiskComplianceController::class, 'scorecard'])->name('risk.scorecard');
+    Route::get('/hr/risk-compliance/metric/{key}', [App\Http\Controllers\RiskComplianceController::class, 'metric'])->name('risk.metric');
+    Route::get('/hr/risk-compliance/checklist', [App\Http\Controllers\RiskComplianceController::class, 'checklist'])->name('risk.checklist');
+    Route::get('/hr/risk-compliance/targets', [App\Http\Controllers\RiskComplianceController::class, 'targets'])->name('risk.targets');
+    Route::post('/hr/risk-compliance/targets', [App\Http\Controllers\RiskComplianceController::class, 'saveTarget'])->name('risk.targets.save');
+    Route::post('/hr/risk-compliance/targets/{key}/reset', [App\Http\Controllers\RiskComplianceController::class, 'resetTarget'])->name('risk.targets.reset');
+    Route::get('/hr/risk-compliance/finance', [App\Http\Controllers\RiskComplianceController::class, 'finance'])->name('risk.finance');
+    Route::post('/hr/risk-compliance/finance', [App\Http\Controllers\RiskComplianceController::class, 'saveFinance'])->name('risk.finance.save');
+    Route::get('/hr/risk-compliance/exits', [App\Http\Controllers\RiskComplianceController::class, 'exits'])->name('risk.exits');
+    Route::post('/hr/risk-compliance/exits', [App\Http\Controllers\RiskComplianceController::class, 'saveExits'])->name('risk.exits.save');
+    Route::get('/hr/risk-compliance/export/pdf', [App\Http\Controllers\RiskComplianceController::class, 'exportPdf'])->name('risk.export.pdf');
+    Route::get('/hr/risk-compliance/export/excel', [App\Http\Controllers\RiskComplianceController::class, 'exportExcel'])->name('risk.export.excel');
+
     // HR Settings - Workdays
     Route::get('/hrsettings/workdays', [HrSettingsController::class, 'workdaysIndex'])->name('settings.hr.workdays');
     Route::get('/ajax/hr/workdays/list', [HrSettingsController::class, 'workDaysList'])->name('ajax.workDays.list');
@@ -400,6 +423,10 @@ Route::middleware('throttle:5,1')->group(function () {
 
     // Deductions - HELB Loans
     Route::get('/payroll/helbloans', [App\Http\Controllers\DeductionsController::class, 'helbIndex'])->name('deductions.helb');
+    // Add a HELB loan (before {id}, so "create" is not read as a loan)
+    Route::get('/payroll/helbloans/create', [App\Http\Controllers\DeductionsController::class, 'helbCreate'])->name('deductions.helb.create');
+    Route::post('/payroll/helbloans/preview', [App\Http\Controllers\DeductionsController::class, 'helbPreview'])->name('deductions.helb.preview');
+    Route::post('/payroll/helbloans', [App\Http\Controllers\DeductionsController::class, 'helbStorePlanned'])->name('deductions.helb.store');
     Route::get('/payroll/helbloans/{id}', [App\Http\Controllers\DeductionsController::class, 'helbShow'])->name('deductions.helb.show');
     Route::get('/ajax/deductions/helb/list', [App\Http\Controllers\DeductionsController::class, 'helbList'])->name('ajax.helb.list');
     Route::get('/ajax/deductions/helb/{id}/repeats', [App\Http\Controllers\DeductionsController::class, 'helbRepeatsList'])->name('ajax.helb.repeats');
@@ -426,8 +453,10 @@ Route::middleware('throttle:5,1')->group(function () {
     // Deductions - Scheduled Deductions (a set amount a month until paid off, with a signed consent form)
     Route::get('/payroll/scheduled-deductions', [App\Http\Controllers\ScheduledDeductionsController::class, 'index'])->name('scheduled-deductions.index');
     Route::get('/payroll/scheduled-deductions/create', [App\Http\Controllers\ScheduledDeductionsController::class, 'create'])->name('scheduled-deductions.create');
+    Route::get('/payroll/scheduled-deductions/staff/{staffToken}', [App\Http\Controllers\ScheduledDeductionsController::class, 'person'])->name('scheduled-deductions.staff');
     Route::post('/payroll/scheduled-deductions/preview', [App\Http\Controllers\ScheduledDeductionsController::class, 'preview'])->name('scheduled-deductions.preview');
     Route::post('/payroll/scheduled-deductions', [App\Http\Controllers\ScheduledDeductionsController::class, 'store'])->name('scheduled-deductions.store');
+    Route::get('/payroll/scheduled-deductions/{encryptedId}/pdf', [App\Http\Controllers\ScheduledDeductionsController::class, 'downloadPdf'])->name('scheduled-deductions.pdf');
     Route::get('/payroll/scheduled-deductions/{encryptedId}', [App\Http\Controllers\ScheduledDeductionsController::class, 'show'])->name('scheduled-deductions.show');
     Route::post('/payroll/scheduled-deductions/{encryptedId}/consent', [App\Http\Controllers\ScheduledDeductionsController::class, 'storeConsent'])->name('scheduled-deductions.consent.store');
     Route::get('/payroll/scheduled-deductions/{encryptedId}/consent', [App\Http\Controllers\ScheduledDeductionsController::class, 'downloadConsent'])->name('scheduled-deductions.consent.download');
@@ -438,6 +467,16 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::post('/payroll/scheduled-deduction-types', [App\Http\Controllers\ScheduledDeductionsController::class, 'storeType'])->name('scheduled-deductions.types.store');
     Route::post('/payroll/scheduled-deduction-types/{type}/toggle', [App\Http\Controllers\ScheduledDeductionsController::class, 'toggleType'])->name('scheduled-deductions.types.toggle');
 
+    // Akiba Deductions Upload (the monthly Akiba schedule, checked and confirmed before payroll takes it)
+    Route::get('/payroll/akiba-uploads', [App\Http\Controllers\AkibaUploadsController::class, 'index'])->name('akiba.index');
+    Route::get('/payroll/akiba-uploads/template', [App\Http\Controllers\AkibaUploadsController::class, 'template'])->name('akiba.template');
+    Route::post('/payroll/akiba-uploads', [App\Http\Controllers\AkibaUploadsController::class, 'store'])->name('akiba.store');
+    Route::get('/payroll/akiba-uploads/{encryptedId}', [App\Http\Controllers\AkibaUploadsController::class, 'show'])->name('akiba.show');
+    Route::post('/payroll/akiba-uploads/{encryptedId}/confirm', [App\Http\Controllers\AkibaUploadsController::class, 'confirm'])->name('akiba.confirm');
+    Route::post('/payroll/akiba-uploads/{encryptedId}/discard', [App\Http\Controllers\AkibaUploadsController::class, 'discard'])->name('akiba.discard');
+    Route::get('/payroll/akiba-uploads/{encryptedId}/file', [App\Http\Controllers\AkibaUploadsController::class, 'file'])->name('akiba.file');
+    Route::get('/payroll/akiba-uploads/{encryptedId}/report', [App\Http\Controllers\AkibaUploadsController::class, 'report'])->name('akiba.report');
+    Route::post('/payroll/akiba-uploads/{encryptedId}/consent', [App\Http\Controllers\AkibaUploadsController::class, 'attachConsent'])->name('akiba.consent');
     // HR Settings - Income Tax Settings
     Route::get('/hrsettings/incometax/settings', [PayrollController::class, 'incomeTaxSettingsIndex'])->name('settings.hr.incometax.settings');
 

@@ -94,7 +94,7 @@ class StaffDraftSavingTest extends TestCase
         DB::table('sys_set_staff_positions')->insert(['id' => 4, 'position_name' => 'Accountant', 'role_id' => 1]);
         config(['staff_documents.exception_roles' => ['hr']]);
         DB::table('cb_role_user')->insert(['user_id' => self::ME, 'role_id' => 1]);
-        foreach (['National ID / Passport', 'KRA PIN Certificate', 'Signed Employment Contract', 'Curriculum Vitae (CV)', 'Academic Certificates & Transcripts', 'HELB Compliance Certificate'] as $i => $name) {
+        foreach (['National ID / Passport', 'KRA PIN Certificate', 'Signed Employment Contract', 'Curriculum Vitae (CV)', 'Academic Certificates & Transcripts', 'HELB Compliance Certificate', 'Akiba Consent'] as $i => $name) {
             DB::table('document_types')->insert(['id' => $i + 1, 'name' => $name]);
         }
 
@@ -897,5 +897,123 @@ class StaffDraftSavingTest extends TestCase
 
         $this->assertSame('122',Staff::where('national_id', '12345678')->firstOrFail()->staff_number);
         $this->assertSame('121', $draft->fresh()->staff_number);
+    }
+
+    // ── the optional Akiba consent on Add Staff ───────────────────────────
+
+    private function akibaFile(string $name = 'akiba-consent.pdf'): UploadedFile
+    {
+        return UploadedFile::fake()->createWithContent($name, "%PDF-1.4\nsigned akiba consent");
+    }
+
+    public function test_an_akiba_consent_chosen_on_the_form_is_filed_with_the_new_staff_member(): void
+    {
+        $draft = $this->draftWith($this->twoDocuments());
+
+        $this->store($this->form(['draft_id' => $draft->id]), ['documents' => ['akiba' => $this->akibaFile()]])->assertOk();
+
+        $staff = Staff::where('national_id', '12345678')->firstOrFail();
+        $docs = $this->docs($staff);
+        $this->assertSame('akiba-consent.pdf', $docs['Akiba Consent']->file_name);
+        $this->assertStringStartsWith("employee_documents/{$staff->id}/", $docs['Akiba Consent']->file_path);
+        Storage::disk('local')->assertExists($docs['Akiba Consent']->file_path);
+        $this->assertSame(3, $docs->count(), 'the two the draft held and the consent');
+    }
+
+    public function test_the_akiba_consent_is_optional(): void
+    {
+        $draft = $this->draftWith($this->twoDocuments());
+
+        $this->store($this->form(['draft_id' => $draft->id]))->assertOk();
+
+        $this->assertArrayNotHasKey('Akiba Consent', $this->docs(Staff::where('national_id', '12345678')->firstOrFail()));
+    }
+
+    public function test_a_wrong_kind_of_akiba_file_is_refused_and_the_staff_member_is_not_saved(): void
+    {
+        $draft = $this->draftWith($this->twoDocuments());
+
+        $response = $this->store($this->form(['draft_id' => $draft->id]), ['documents' => ['akiba' => UploadedFile::fake()->create('consent.exe', 10, 'application/x-msdownload')]]);
+
+        $response->assertStatus(422)->assertJsonValidationErrors('documents.akiba');
+        $this->assertStringContainsString('Akiba consent', $response->json('errors')['documents.akiba'][0]);
+        $this->assertSame(0, Staff::count());
+    }
+
+    public function test_the_same_file_in_the_akiba_box_and_another_box_is_refused(): void
+    {
+        $this->store($this->form(), ['documents' => [
+            'national_id' => UploadedFile::fake()->createWithContent('a.pdf', "%PDF-1.4\nsame"),
+            'kra_pin' => UploadedFile::fake()->createWithContent('b.pdf', "%PDF-1.4\nb"),
+            'akiba' => UploadedFile::fake()->createWithContent('c.pdf', "%PDF-1.4\nsame"),
+        ]])->assertStatus(422)->assertJsonValidationErrors('documents.akiba');
+
+        $this->assertSame(0, Staff::count());
+    }
+
+    public function test_an_akiba_consent_saved_in_the_draft_is_filed_when_the_staff_member_is_saved(): void
+    {
+        $draft = $this->draftWith($this->twoDocuments() + ['documents.akiba' => ['akiba.pdf', "%PDF-1.4\ndraft akiba", ['type' => 'Akiba Consent']]]);
+
+        $this->store($this->form(['draft_id' => $draft->id]))->assertOk();
+
+        $docs = $this->docs(Staff::where('national_id', '12345678')->firstOrFail());
+        $this->assertSame('akiba.pdf', $docs['Akiba Consent']->file_name);
+        $this->assertSame("%PDF-1.4\ndraft akiba", Storage::disk('local')->get($docs['Akiba Consent']->file_path));
+        $this->assertSame([], Storage::disk('local')->files($draft->directory()), 'the draft\'s own copy is gone');
+    }
+
+    public function test_saving_a_draft_keeps_the_akiba_consent_with_its_document_type(): void
+    {
+        $response = $this->call('POST', route('staff.drafts.save'), ['full_names' => 'Draft Person', 'employment_type' => 'Permanent'], [], ['documents' => ['akiba' => $this->akibaFile()]], ['HTTP_ACCEPT' => 'application/json']);
+
+        $response->assertOk();
+        $files = StaffDraft::findOrFail($response->json('draft_id'))->files();
+        $this->assertSame('Akiba Consent', $files['documents.akiba']['type_name']);
+        $this->assertSame('akiba-consent.pdf', $files['documents.akiba']['name']);
+        Storage::disk('local')->assertExists($files['documents.akiba']['path']);
+    }
+
+    public function test_a_draft_with_only_the_akiba_consent_attached_is_worth_saving(): void
+    {
+        $this->call('POST', route('staff.drafts.save'), [], [], ['documents' => ['akiba' => $this->akibaFile()]], ['HTTP_ACCEPT' => 'application/json'])->assertOk();
+    }
+
+    public function test_a_wrong_kind_of_file_is_not_kept_in_a_draft(): void
+    {
+        $this->call('POST', route('staff.drafts.save'), ['full_names' => 'Draft Person'], [], ['documents' => ['akiba' => UploadedFile::fake()->create('consent.exe', 10, 'application/x-msdownload')]], ['HTTP_ACCEPT' => 'application/json'])
+            ->assertStatus(422)->assertJsonValidationErrors('documents.akiba');
+    }
+
+    private function addStaffPage(array $files = [], ?StaffDraft $draft = null): string
+    {
+        return view('staff.create', [
+            'departments' => collect(), 'banks' => collect(), 'positions' => collect(), 'zones' => collect(),
+            'zoneAreas' => collect(), 'roles' => collect(), 'nextStaffNumber' => 'E-001',
+            'onboarding' => null, 'prefill' => [], 'onboardingFiles' => $files, 'draft' => $draft,
+            'categories' => \App\Models\EmploymentCategory::active()->ordered()->get(), 'defaultCategory' => 'Permanent',
+        ])->render();
+    }
+
+    public function test_the_add_staff_page_has_an_optional_box_for_the_akiba_consent(): void
+    {
+        $page = $this->addStaffPage();
+
+        $this->assertSame(1, substr_count($page, 'name="documents[akiba]"'));
+        $this->assertStringContainsString('Akiba Consent', $page);
+        preg_match('#<input type="file" name="documents\[akiba\]"[^>]*>#', $page, $input);
+        $this->assertNotEmpty($input);
+        $this->assertStringNotContainsString('required', $input[0], 'it is optional');
+        $this->assertStringContainsString('accept=".pdf,.png,.jpg,.jpeg"', $input[0]);
+        $this->assertStringContainsString('It can also be attached later.', $page);
+    }
+
+    public function test_the_add_staff_page_names_the_akiba_consent_saved_with_a_draft(): void
+    {
+        $draft = (new StaffDraft())->forceFill(['id' => 5, 'updated_at' => now()]);
+        $page = $this->addStaffPage(['documents.akiba' => ['path' => 'staff_drafts/5/akiba.pdf', 'name' => 'akiba.pdf', 'source' => 'draft']], $draft);
+
+        $this->assertStringContainsString('Saved with your draft: akiba.pdf', $page);
+        $this->assertStringContainsString(route('staff.drafts.file', [5, hash('sha256', 'staff_drafts/5/akiba.pdf')]), $page);
     }
 }

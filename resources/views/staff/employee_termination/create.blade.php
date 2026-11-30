@@ -95,6 +95,10 @@
 </div>
 <script>
 $(document).ready(function() {
+    // Passed on from a probation review: choose the staff member and contract, and the reason Termination
+    const prefill = @json($prefill ?? ['staff_id' => null, 'contract_id' => null]);
+    let pendingContract = prefill.contract_id;
+
     // Staff select
     $.ajax({
         url: "{{ url('/ajax/hr/staff/list') }}",
@@ -113,6 +117,10 @@ $(document).ready(function() {
             }
             if ($staff_id.hasClass("select2-hidden-accessible")) $staff_id.select2('destroy');
             $staff_id.select2({ placeholder: 'Select Staff', allowClear: true });
+            if (prefill.staff_id) {
+                $('#termination_reason_id').val('3');
+                $staff_id.val(String(prefill.staff_id)).trigger('change');
+            }
         },
         error: function(xhr) {
             toastr.error((xhr.responseJSON && xhr.responseJSON.error) || 'Failed to load staff list.');
@@ -144,6 +152,10 @@ $(document).ready(function() {
                 }
                 if ($contract_id.hasClass("select2-hidden-accessible")) $contract_id.select2('destroy');
                 $contract_id.select2({ placeholder: 'Select Contract', allowClear: true });
+                if (pendingContract) {
+                    $contract_id.val(String(pendingContract)).trigger('change');
+                    pendingContract = null;
+                }
             },
             error: function(xhr) {
                 toastr.error((xhr.responseJSON && xhr.responseJSON.error) || 'Failed to load contracts for this staff member.');

@@ -85,6 +85,7 @@ class PayrollCalculationTest extends TestCase
             $t->decimal('pay_rate', 5, 2)->nullable();
         });
         (require database_path('migrations/2026_11_20_100000_create_scheduled_deduction_tables.php'))->up(); // payroll now asks for the scheduled deductions due
+        (require database_path('migrations/2026_11_24_100000_create_akiba_upload_tables.php'))->up(); // payroll now asks for the month's confirmed Akiba upload
         Schema::create('sys_helb_deductions', function (Blueprint $t) {
             $t->id();
             $t->integer('staff_id');
@@ -687,7 +688,7 @@ class PayrollCalculationTest extends TestCase
         $result = $this->calculate();
 
         $this->assertEquals(2000, $this->entries($result, 'Salary advance')[0]['amount']);
-        $this->assertEquals(700, $this->entries($result, 'Sacco / Akiba loan')[0]['amount']);
+        $this->assertEquals(700, $this->entries($result, 'Sacco loan (not Akiba)')[0]['amount']);
         $this->assertCount(2, $result['scheduled_deductions_info']);
     }
 
@@ -699,7 +700,7 @@ class PayrollCalculationTest extends TestCase
         $result = $this->calculate();
 
         $this->assertEquals(self::CONTRACT_HELB_AMOUNT, $result['helb_loans']);
-        $this->assertEquals(1500, $this->entries($result, 'Sacco / Akiba loan')[0]['amount']);
+        $this->assertEquals(1500, $this->entries($result, 'Sacco loan (not Akiba)')[0]['amount']);
     }
 
     // ── HELB: the payslip says what is still owed to HELB ───────────────────────────────────

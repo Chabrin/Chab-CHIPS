@@ -27,6 +27,7 @@ use App\Services\PasswordSetupLink;
 use App\Services\PositionRoles;
 use App\Services\StaffDocumentAccess;
 use App\Services\StaffResidency;
+use App\Services\StaffDisability;
 use App\Models\User;
 use App\Models\Contract;
 use App\Models\ContractChange;
@@ -78,6 +79,7 @@ class StaffController extends Controller
         'nssf_number' => 'NSSF number',
         'kins_names' => 'next of kin name',
         'kins_relationship' => 'next of kin relationship',
+        'kins_mobile_number' => 'next of kin mobile number',
         'login_email' => 'login email',
         'email_address' => 'official email',
         'mobile_number' => 'mobile number',
@@ -88,6 +90,7 @@ class StaffController extends Controller
         'documents.cv' => 'CV',
         'documents.academic' => 'academic certificates',
         'documents.helb' => 'HELB compliance certificate',
+        'documents.akiba' => 'Akiba consent',
         'nationality' => 'country of citizenship',
         'residency_status' => 'residency',
         'work_permit_number' => 'work permit or Alien ID number',
@@ -95,13 +98,13 @@ class StaffController extends Controller
         'passport' => 'passport number',
         'is_helb_beneficiary' => 'HELB beneficiary answer',
         'helb_exception_reason' => 'reason for the exception',
-    ];
+    ] + StaffDisability::ATTRIBUTES;
 
     private const UPLOAD_MESSAGES = [
         'documents.helb.required' => 'The HELB compliance certificate is required. Upload it, or ask the HR Manager to record an exception with a reason.',
         'photo.uploaded' => 'The :attribute could not be received. Check the upload limit shown beside the field and choose a smaller file.',
         'documents.*.uploaded' => 'The :attribute could not be received. Check the upload limit shown beside the field and choose a smaller file.',
-    ];
+    ] + StaffDisability::MESSAGES;
 
     private const DOCUMENT_MAP = [
         'national_id' => 'National ID / Passport',
@@ -110,6 +113,10 @@ class StaffController extends Controller
         'cv'          => 'Curriculum Vitae (CV)',
         'academic'    => 'Academic Certificates & Transcripts',
         'helb'        => 'HELB Compliance Certificate',
+        // Optional: the signed agreement to Akiba deductions, attached once (the monthly Akiba upload flags staff who have none)
+        'akiba'       => 'Akiba Consent',
+        // Only for a staff member whose Disability is YES: asked for beside that answer on Add Staff and Edit Staff, with the expiry date
+        'disability'  => StaffDisability::DOCUMENT_TYPE,
     ];
     /**
      * Display staff list page
@@ -626,6 +633,13 @@ class StaffController extends Controller
             $carriedFiles = array_filter($submittedFiles, fn ($file, $field) => !$request->hasFile($field), ARRAY_FILTER_USE_BOTH);
             $requiredUpload = fn (string $field) => isset($carriedFiles[$field]) ? 'nullable' : 'required';
 
+            // The tax exemption certificate and its expiry date are for staff with a disability only: a certificate that came with
+            // onboarding is dropped when HR has changed the answer to NO, and counts as the upload when it is YES
+            if (!StaffDisability::isYes($request->input('disability'))) {
+                unset($carriedFiles['documents.disability']);
+            }
+            $disabilityRules = app(StaffDisability::class)->rules($request->input('disability'), true, false, false, isset($carriedFiles['documents.disability']));
+
             // The HELB compliance certificate is mandatory. The only way round it is an exception recorded by the HR Manager, with a written reason.
             $helbException = $request->boolean('helb_exception');
             if ($helbException && !app(StaffDocumentAccess::class)->canWaiveHelbCertificate(auth()->user())) {
@@ -651,7 +665,7 @@ class StaffController extends Controller
             $request->merge(app(StaffResidency::class)->defaults($request->all()));
             $residencyRules = app(StaffResidency::class)->rules($request->input('nationality'));
 
-            $validated = $request->validate($this->signatureRules() + $residencyRules + [
+            $validated = $request->validate($this->signatureRules() + $residencyRules + $disabilityRules + [
                 'full_names' => 'required|string|max:255',
                 'employment_type' => ['required', 'string', Rule::in(EmploymentCategory::activeCodes())],
                 'mobile_number' => array_merge(['nullable', 'string', 'max:255'], $contact['mobile_number'] ?? []),
@@ -680,6 +694,7 @@ class StaffController extends Controller
                 'spouse_name' => 'nullable|string|max:255',
                 'kins_names' => 'nullable|string|max:255',
                 'kins_relationship' => 'required_with:kins_names|nullable|in:' . implode(',', Staff::KIN_RELATIONSHIPS),
+                'kins_mobile_number' => array_merge(['nullable', 'string', 'max:30'], $contact['kins_mobile_number'] ?? []),
                 'district' => 'nullable|string|max:255',
                 'location' => 'nullable|string|max:255',
                 'sub_location' => 'nullable|string|max:255',
@@ -702,6 +717,8 @@ class StaffController extends Controller
                 'documents.contract'    => 'nullable|file|mimes:pdf|max:5120',
                 'documents.cv'          => 'nullable|file|mimes:pdf,doc,docx|max:5120',
                 'documents.academic'    => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:5120',
+                // Optional: the signed agreement to Akiba deductions, for a staff member who is on Akiba
+                'documents.akiba'       => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:5120',
                 'onboarding_invitation_id' => 'nullable|integer',
                 // Login details are needed unless the category's staff get no system login (casual workers)
                 'login_email' => array_merge([$loginRule, 'nullable', 'email', 'max:255'], $contact['login_email'] ?? []),
@@ -732,6 +749,8 @@ class StaffController extends Controller
             unset($validated['photo'], $validated['documents'], $validated['login_email'], $validated['role_id'], $validated['password'], $validated['onboarding_invitation_id'], $validated['draft_id'], $validated['signature_file'], $validated['signature_data']);
 
             $validated = $this->applyPositionDepartment($validated);
+            // An expiry date only means something while Disability is YES
+            $validated = app(StaffDisability::class)->clearIfNotYes($validated);
 
             // Uppercase names
             if (isset($validated['full_names'])) {
@@ -994,6 +1013,10 @@ class StaffController extends Controller
         $types = DocumentType::pluck('id', 'name');
 
         foreach (self::DOCUMENT_MAP as $key => $typeName) {
+            // The tax exemption certificate is kept only for someone whose Disability is YES
+            if ($key === 'disability' && !StaffDisability::isYes($staff->disability)) {
+                continue;
+            }
             $file = $request->file("documents.$key");
             if (!$file || !$file->isValid()) {
                 continue;
@@ -1105,6 +1128,10 @@ private function syncStaffFiles(Request $request, Staff $staff): array
     $remove   = $request->input('remove_documents', []);
 
     foreach (self::DOCUMENT_MAP as $key => $typeName) {
+        // The tax exemption certificate is kept only for someone whose Disability is YES (an earlier one stays in their documents)
+        if ($key === 'disability' && !StaffDisability::isYes($staff->disability)) {
+            continue;
+        }
         $typeId     = $types[$typeName] ?? null;
         $file       = $request->file("documents.$key");
         $hasNewFile = $file && $file->isValid();
@@ -1127,6 +1154,16 @@ private function syncStaffFiles(Request $request, Staff $staff): array
 
     return $obsolete;
 }
+
+    /** The tax exemption certificate on file for a staff member (the newest one), or null. */
+    private function disabilityCertificate(Staff $staff): ?EmployeeDocument
+    {
+        $typeId = DocumentType::where('name', StaffDisability::DOCUMENT_TYPE)->value('id');
+
+        return $typeId
+            ? EmployeeDocument::where('employee_id', $staff->id)->where('document_type_id', $typeId)->latest('id')->first()
+            : null;
+    }
 
     /**
      * A zone can't have the same staff member as both manager and supervisor.
@@ -1177,7 +1214,8 @@ private function syncStaffFiles(Request $request, Staff $staff): array
         $zoneAreas = ZoneArea::orderBy('area_name')->get();
 
         $types = DocumentType::pluck('id', 'name');
-        $documentSlots = collect(self::DOCUMENT_MAP)->map(function ($typeName, $key) use ($types, $staff) {
+        // The tax exemption certificate is on the Personal tab beside the Disability answer, so it is not one of these slots
+        $documentSlots = collect(self::DOCUMENT_MAP)->except('disability')->map(function ($typeName, $key) use ($types, $staff) {
             $typeId = $types[$typeName] ?? null;
             return [
                 'key'   => $key,
@@ -1185,8 +1223,9 @@ private function syncStaffFiles(Request $request, Staff $staff): array
                 'doc'   => $typeId ? $staff->employeeDocuments->firstWhere('document_type_id', $typeId) : null,
             ];
         })->values();
+        $disabilityDocument = $this->disabilityCertificate($staff);
 
-        return view('staff.edit', compact('staff', 'departments', 'banks', 'positions', 'zones', 'zoneAreas', 'documentSlots'));
+        return view('staff.edit', compact('staff', 'departments', 'banks', 'positions', 'zones', 'zoneAreas', 'documentSlots', 'disabilityDocument'));
     } catch (\Exception $e) {
         try {
             ErrorDispatcher::dispatch($e);
@@ -1211,7 +1250,18 @@ private function syncStaffFiles(Request $request, Staff $staff): array
         $request->merge(app(StaffResidency::class)->defaults($request->all()));
         $residencyRules = app(StaffResidency::class)->rules($request->input('nationality'), (int) $id, false);
 
-        $validated = $request->validate($this->signatureRules() + $residencyRules + [
+        // The tax exemption certificate and its expiry date: asked for when Disability is YES, and a staff member who is already YES
+        // without them (made before they were asked for) can still be saved until HR adds them
+        $current = Staff::find($id);
+        $disabilityRules = app(StaffDisability::class)->rules(
+            $request->input('disability'),
+            false,
+            StaffDisability::isYes($current?->disability),
+            filled($current?->disability_exemption_expiry),
+            $current && StaffDisability::isYes($request->input('disability')) && $this->disabilityCertificate($current) !== null
+        );
+
+        $validated = $request->validate($this->signatureRules() + $residencyRules + $disabilityRules + [
             'remove_signature' => 'nullable|boolean',
             'staff_number' => 'required|string|max:255|unique:sys_staff,staff_number,' . $id,
             'full_names' => 'required|string|max:255',
@@ -1240,6 +1290,7 @@ private function syncStaffFiles(Request $request, Staff $staff): array
             'spouse_name' => 'nullable|string|max:255',
             'kins_names' => 'nullable|string|max:255',
             'kins_relationship' => 'nullable|in:' . implode(',', Staff::KIN_RELATIONSHIPS),
+            'kins_mobile_number' => array_merge(['nullable', 'string', 'max:30'], $contact['kins_mobile_number'] ?? []),
             'district' => 'nullable|string|max:255',
             'location' => 'nullable|string|max:255',
             'sub_location' => 'nullable|string|max:255',
@@ -1255,6 +1306,7 @@ private function syncStaffFiles(Request $request, Staff $staff): array
             'documents.cv'          => 'nullable|file|mimes:pdf,doc,docx|max:5120',
             'documents.academic'    => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:5120',
             'documents.helb'        => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:5120',
+            'documents.akiba'       => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:5120',
             'is_helb_beneficiary'   => 'nullable|in:YES,NO',
             'remove_documents'      => 'nullable|array',
             'remove_documents.*'    => 'in:' . implode(',', array_keys(self::DOCUMENT_MAP)),
@@ -1272,6 +1324,8 @@ private function syncStaffFiles(Request $request, Staff $staff): array
 
         $validated = $this->applyPositionDepartment($validated);
         $validated['citizenship'] = StaffResidency::legacyCitizenship($validated['residency_status']);
+        // The expiry date is cleared when the answer is NO
+        $validated = app(StaffDisability::class)->clearIfNotYes($validated);
 
         // The HELB beneficiary answer is only changed when the form sends one
         if (isset($validated['is_helb_beneficiary'])) {
@@ -1663,7 +1717,12 @@ private function syncStaffFiles(Request $request, Staff $staff): array
             // Update contract fields
             $contract->staff_id = $validated['staff_id'];
             $contract->position_id = $validated['staff_positions'];
+            // Once a probation decision is recorded (or probation was extended) its period belongs to that record, not to this form
+            $lockedProbation = app(\App\Services\ProbationReviews::class)->lockedProbation($contract);
             $contract->fill($this->contractDates($validated, $openEnded));
+            if ($lockedProbation) {
+                $contract->fill($lockedProbation);
+            }
             $contract->basic_salary = $validated['basic_salary'];
             $contract->current_status_id = 5; // Active
             $contract->created_by = Auth::id();
@@ -1958,9 +2017,15 @@ private function syncStaffFiles(Request $request, Staff $staff): array
         return view('staff.employee_termination.index');
     }
 
-    public function employeeTerminationCreate()
+    public function employeeTerminationCreate(Request $request)
     {
-        return view('staff.employee_termination.create');
+        // Passed on from a probation review (UAT A4): the staff member and contract are chosen, and the reason is Termination
+        $prefill = [
+            'staff_id' => $request->filled('staff') ? (int) $request->query('staff') : null,
+            'contract_id' => $request->filled('contract') ? (int) $request->query('contract') : null,
+        ];
+
+        return view('staff.employee_termination.create', ['prefill' => $prefill]);
     }
 
     public function employeeTerminationShow($encryptedTerminationID)

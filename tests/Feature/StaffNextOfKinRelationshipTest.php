@@ -231,4 +231,70 @@ class StaffNextOfKinRelationshipTest extends TestCase
         $migration->down();
         $this->assertFalse(Schema::hasColumn('sys_staff', 'kins_relationship'));
     }
+
+
+    public function test_the_next_of_kin_number_is_kept_apart_from_the_staff_members_own(): void
+    {
+        $this->invitation('sent');
+
+        $this->submit(['mobile_number' => '0700 000 001', 'kins_names' => 'Jane Example', 'kins_relationship' => 'Sibling', 'kins_mobile_number' => '0722 111 222'])->assertOk()->assertSee('Thank you');
+
+        $submission = StaffOnboardingInvitation::sole()->submission;
+        $this->assertSame('+254700000001', $submission['mobile_number'], 'the staff member\'s own number');
+        $this->assertSame('+254722111222', $submission['kins_mobile_number'], 'the next of kin\'s number');
+    }
+
+    public function test_the_staff_members_number_survives_when_the_next_of_kin_number_is_left_out(): void
+    {
+        $this->invitation('sent');
+
+        $this->submit(['mobile_number' => '0700 000 001'])->assertOk()->assertSee('Thank you');
+
+        $submission = StaffOnboardingInvitation::sole()->submission;
+        $this->assertSame('+254700000001', $submission['mobile_number']);
+        $this->assertNull($submission['kins_mobile_number'] ?? null);
+    }
+
+    public function test_a_next_of_kin_number_that_is_not_a_number_is_sent_back_on_its_own_field(): void
+    {
+        $this->invitation('sent');
+
+        $this->submit(['kins_mobile_number' => '12345'])->assertSessionHasErrors(['kins_mobile_number'])->assertSessionDoesntHaveErrors(['mobile_number']);
+
+        $this->assertSame('sent', StaffOnboardingInvitation::sole()->status);
+    }
+
+    public function test_the_staff_members_own_number_is_still_required(): void
+    {
+        $this->invitation('sent');
+
+        $this->submit(['mobile_number' => '', 'kins_mobile_number' => '0722 111 222'])->assertSessionHasErrors(['mobile_number'])->assertSessionDoesntHaveErrors(['kins_mobile_number']);
+    }
+
+    public function test_the_review_page_shows_both_numbers(): void
+    {
+        $this->actingAsHr();
+        $invitation = $this->invitation('submitted', ['full_names' => 'Example Staff', 'mobile_number' => '+254700000001', 'kins_mobile_number' => '+254722111222']);
+
+        // The sections HR reads on the review page (the page itself needs the whole site layout, so the data is checked here)
+        $contact = app(StaffOnboardingController::class)->review($invitation)->getData()['sections']['Contact Information'];
+
+        $this->assertSame('+254700000001', $contact['Mobile Number']);
+        $this->assertSame('+254722111222', $contact['Next of Kin Mobile Number']);
+    }
+
+    public function test_the_column_for_the_next_of_kin_number_can_be_added_and_taken_away_again(): void
+    {
+        $migration = require database_path('migrations/2026_11_23_100000_add_kins_mobile_number_to_sys_staff.php');
+        $migration->up();
+        $migration->up(); // safe to run twice
+        $this->assertTrue(Schema::hasColumn('sys_staff', 'kins_mobile_number'));
+
+        $staff = new Staff();
+        $staff->fill(['kins_mobile_number' => '+254722111222']);
+        $this->assertSame('+254722111222', $staff->kins_mobile_number);
+
+        $migration->down();
+        $this->assertFalse(Schema::hasColumn('sys_staff', 'kins_mobile_number'));
+    }
 }

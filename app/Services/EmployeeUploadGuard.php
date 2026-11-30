@@ -105,7 +105,10 @@ class EmployeeUploadGuard
         return match ($field) {
             'photo' => 'Staff photo', 'documents.national_id' => 'National ID / Passport copy',
             'documents.kra_pin' => 'KRA PIN certificate', 'documents.contract', 'signed_contract' => 'Signed employment contract',
-            'documents.cv' => 'CV', 'documents.academic' => 'Academic certificates', default => 'Document',
+            'documents.cv' => 'CV', 'documents.academic' => 'Academic certificates',
+            'documents.disability' => 'Tax exemption certificate', 'documents.akiba' => 'Akiba consent',
+            // The probation review forms (UAT A4), named by their form fields
+            'evaluation' => 'Signed evaluation form', 'agreement' => 'Employee\'s signed agreement', 'letter' => 'Letter to the employee', default => 'Document',
         };
     }
 }

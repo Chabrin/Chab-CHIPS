@@ -221,4 +221,19 @@ class DeductionScheduleTest extends TestCase
         $this->assertTrue(DeductionLimits::check(50000, 12000, [])['ok']);
         $this->assertFalse(DeductionLimits::check(0, 100, [])['ok'], 'any deduction from no wages is over the limit');
     }
+
+
+    public function test_a_longer_limit_can_be_given_for_loans_that_run_for_years(): void
+    {
+        $plan = DeductionSchedule::build(500000, 3000, '2026-01-01', null, null, 360);
+
+        $this->assertSame([], $plan['problems']);
+        $this->assertSame(167, $plan['months']);
+
+        $refused = DeductionSchedule::build(500000, 1000, '2026-01-01', null, null, 360); // 500 months
+        $this->assertSame([], $refused['rows']);
+        $this->assertStringContainsString('360 months (30 years)', $refused['problems'][0]);
+
+        $this->assertStringContainsString('120 months (10 years)', DeductionSchedule::build(500000, 1000, '2026-01-01')['problems'][0], 'the usual limit is unchanged');
+    }
 }

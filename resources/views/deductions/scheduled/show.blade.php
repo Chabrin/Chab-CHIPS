@@ -23,7 +23,12 @@
                             </small>
                         </div>
                         <div class="ms-auto d-flex flex-wrap gap-2">
-                            <a href="{{ route('scheduled-deductions.index') }}" class="btn btn-light btn-sm">Back to the list</a>
+                            @if($staffToken)
+                                <a href="{{ route('scheduled-deductions.staff', $staffToken) }}" class="btn btn-light btn-sm" id="backToPerson">All deductions for this person{{ $theirDeductions > 1 ? ' (' . $theirDeductions . ')' : '' }}</a>
+                            @else
+                                <a href="{{ route('scheduled-deductions.index') }}" class="btn btn-light btn-sm">Back to the list</a>
+                            @endif
+                            <a href="{{ route('scheduled-deductions.pdf', $encryptedId) }}" class="btn btn-outline-secondary btn-sm">Download report (PDF)</a>
                             @if($open)
                                 @permission('update_scheduled_deductions')
                                     <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#consentModal">{{ $deduction->hasConsent() ? 'Replace consent form' : 'Add consent form' }}</button>

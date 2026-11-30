@@ -9,7 +9,7 @@
                     <h5 class="mb-0 fw-bold">Edit Training Material</h5>
                     <a href="{{ route('hr.training.index') }}" class="btn btn-light btn-sm d-flex align-items-center">
                         <span class="material-symbols-outlined">arrow_back</span>
-                        <span class="ms-1">Back to Training</span>
+                        <span class="ms-1">Back to Learning and Development</span>
                     </a>
                 </div>
                 <div class="card-body">

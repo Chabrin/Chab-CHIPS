@@ -6,7 +6,7 @@
             <div class="col-sm-12">
                 <div class="card">
                     <div class="card-header card-no-border d-flex align-items-center">
-                        <h5 class="mb-0">Training Materials</h5>
+                        <h5 class="mb-0">Learning and Development</h5>
                         <div class="ms-auto d-flex gap-2 align-items-center">
                             
                             <!-- Live Sessions Button (Visible to everyone) -->

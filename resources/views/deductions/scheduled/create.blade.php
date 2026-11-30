@@ -2,6 +2,9 @@
 @section('content')
 @php
     $planBy = old('plan_by', 'monthly');
+    // Opened from a person's page ("Add another deduction"), that person is already chosen and Cancel goes back to their page
+    $selectedStaff = old('staff_id', $chosenStaff ?? '');
+    $cancelUrl = !empty($chosenStaff) ? route('scheduled-deductions.staff', \App\Services\ScheduledDeductions::staffToken((int) $chosenStaff)) : route('scheduled-deductions.index');
 @endphp
 <div class="page-body" style="padding-top:10px;">
     <div class="container-fluid">
@@ -21,7 +24,7 @@
                                     <select class="form-select" name="staff_id" id="staff_id" required>
                                         <option value="">Choose a staff member</option>
                                         @foreach($staff as $person)
-                                            <option value="{{ $person->id }}" {{ (string) old('staff_id') === (string) $person->id ? 'selected' : '' }}>{{ $person->staff_number }} - {{ $person->full_names }}</option>
+                                            <option value="{{ $person->id }}" {{ (string) $selectedStaff === (string) $person->id ? 'selected' : '' }}>{{ $person->staff_number }} - {{ $person->full_names }}</option>
                                         @endforeach
                                     </select>
                                     @error('staff_id')<div class="text-danger small mt-1">{{ $message }}</div>@enderror
@@ -102,7 +105,7 @@
                                 @error('consent')<div class="text-danger small mt-1">{{ $message }}</div>@enderror
                             </div>
 
-                            @include('partials.form-actions', ['form' => 'sdForm', 'buttonId' => 'saveDeduction', 'cancelUrl' => route('scheduled-deductions.index'), 'saveLabel' => 'Save deduction'])
+                            @include('partials.form-actions', ['form' => 'sdForm', 'buttonId' => 'saveDeduction', 'cancelUrl' => $cancelUrl, 'saveLabel' => 'Save deduction'])
                         </form>
                     </div>
                 </div>

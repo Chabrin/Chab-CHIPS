@@ -166,6 +166,7 @@ class PayrollMonthlyItemsTest extends TestCase
             $t->decimal('pay_rate', 5, 2)->nullable();
         });
         (require database_path('migrations/2026_11_20_100000_create_scheduled_deduction_tables.php'))->up(); // payroll now asks for the scheduled deductions due
+        (require database_path('migrations/2026_11_24_100000_create_akiba_upload_tables.php'))->up(); // payroll now asks for the month's confirmed Akiba upload
         Schema::create('sys_helb_deductions', function (Blueprint $t) {
             $t->id();
             $t->integer('staff_id');
@@ -787,9 +788,9 @@ class PayrollMonthlyItemsTest extends TestCase
         $breach = $response->json('limit_breaches.0');
         $this->assertSame('Bob Brown', $breach['staff']);
         $this->assertStringContainsString('two-thirds', $breach['messages'][0]);
-        $this->assertSame('Sacco / Akiba loan', $breach['reduce'][0]['name']);
+        $this->assertSame('Sacco loan (not Akiba)', $breach['reduce'][0]['name']);
         $this->assertGreaterThan(0, $breach['reduce'][0]['reduce_by']);
-        $this->assertStringContainsString('Reduce the monthly amount', $response->json('error'));
+        $this->assertStringContainsString('Reduce what is named below', $response->json('error'));
         $this->assertSame(0, PayrollSummary::count(), 'nothing is kept when the run is stopped');
         $this->assertSame(0, PayrollRun::count());
     }
@@ -897,7 +898,7 @@ class PayrollMonthlyItemsTest extends TestCase
         $section = $this->checkSection('scheduled_on_hold');
 
         $this->assertSame('warning', $section['level']);
-        $this->assertSame([['name' => 'Bob Brown', 'detail' => 'Sacco / Akiba loan KES 2,500.00 a month']], $section['rows']);
+        $this->assertSame([['name' => 'Bob Brown', 'detail' => 'Sacco loan (not Akiba) KES 2,500.00 a month']], $section['rows']);
     }
 
     public function test_the_check_has_no_scheduled_deduction_warning_when_everything_is_released(): void
@@ -906,5 +907,146 @@ class PayrollMonthlyItemsTest extends TestCase
         $this->scheduledFor(self::BOB, self::SACCO_LOAN_TYPE, 2500);
 
         $this->assertNull($this->checkSection('scheduled_on_hold'));
+    }
+
+
+    // ── Akiba: the confirmed upload for the month (UAT A11) ──────────────────────────────────
+
+    /** A confirmed Akiba upload for the period with one line per [staff, type, amount]. */
+    private function akibaUpload(array $lines, string $status = 'confirmed', int $period = self::PERIOD): \App\Models\AkibaUpload
+    {
+        $upload = \App\Models\AkibaUpload::create(['period_id' => $period, 'status' => $status, 'original_name' => 'akiba.xlsx', 'file_path' => 'akiba_uploads/x.xlsx']);
+        foreach ($lines as [$staff, $type, $amount]) {
+            \App\Models\AkibaUploadRow::create(['upload_id' => $upload->id, 'row_number' => 2, 'staff_id' => $staff, 'type' => $type, 'amount' => $amount]);
+        }
+
+        return $upload;
+    }
+
+    private function payslipOf(int $staffId): \Illuminate\Support\Collection
+    {
+        return collect(PayrollSummary::where('period_id', self::PERIOD)->where('staff_id', $staffId)->firstOrFail()->payslip_elements)->keyBy('element_name');
+    }
+
+    public function test_a_run_takes_the_confirmed_akiba_amounts_as_a_loan_repayment_and_a_contribution_after_tax(): void
+    {
+        $this->actingAsHr();
+        $this->postJson('/ajax/payroll/process', ['period_id' => self::PERIOD])->assertOk();
+        $before = (float) PayrollSummary::where('staff_id', self::BOB)->value('net_pay');
+        PayrollSummary::query()->delete();
+        PayrollRun::query()->delete();
+        $this->akibaUpload([[self::BOB, 'loan', 2000], [self::BOB, 'contribution', 500]]);
+
+        $this->postJson('/ajax/payroll/process', ['period_id' => self::PERIOD])->assertOk()->assertJson(['success' => true]);
+
+        $bob = $this->payslipOf(self::BOB);
+        $this->assertEquals(2000, $bob['Akiba loan repayment']['amount']);
+        $this->assertEquals(500, $bob['Akiba contribution']['amount']);
+        $this->assertSame('1', (string) $bob['Akiba loan repayment']['element_type'], 'a deduction');
+        $this->assertEqualsWithDelta($before - 2500, (float) PayrollSummary::where('staff_id', self::BOB)->value('net_pay'), 0.01);
+        $this->assertEquals(2000, PayrollSummary::where('staff_id', self::BOB)->firstOrFail()->loan_deductions['akiba'][0]['amount']);
+        $this->assertArrayNotHasKey('Akiba loan repayment', $this->payslipOf(self::ALICE)->all(), 'nobody else is touched');
+    }
+
+    public function test_an_upload_that_is_waiting_replaced_dropped_or_for_another_month_is_not_taken(): void
+    {
+        $this->actingAsHr();
+        $this->akibaUpload([[self::BOB, 'loan', 100]], 'pending');
+        $this->akibaUpload([[self::BOB, 'loan', 200]], 'replaced');
+        $this->akibaUpload([[self::BOB, 'loan', 300]], 'abandoned');
+        $this->akibaUpload([[self::BOB, 'loan', 400]], 'confirmed', 999);
+
+        $this->postJson('/ajax/payroll/process', ['period_id' => self::PERIOD])->assertOk();
+
+        $this->assertArrayNotHasKey('Akiba loan repayment', $this->payslipOf(self::BOB)->all());
+    }
+
+    public function test_akiba_amounts_that_take_someone_over_the_legal_limit_stop_the_run_and_name_the_akiba_line(): void
+    {
+        $this->actingAsHr();
+        $this->akibaUpload([[self::BOB, 'loan', 17000]]); // Bob earns 30,000: two-thirds is 20,000 and his other deductions are about 3,000
+
+        $response = $this->postJson('/ajax/payroll/process', ['period_id' => self::PERIOD])->assertStatus(422);
+
+        $breach = $response->json('limit_breaches.0');
+        $this->assertSame('Bob Brown', $breach['staff']);
+        $this->assertStringContainsString('two-thirds', $breach['messages'][0]);
+        $this->assertSame('Akiba loan repayment', $breach['reduce'][0]['name']);
+        $this->assertStringContainsString('upload a corrected Akiba file', $response->json('error'));
+        $this->assertSame(0, PayrollSummary::count());
+    }
+
+    public function test_the_legal_limit_override_works_for_an_akiba_amount_and_is_written_on_the_run(): void
+    {
+        $this->actingAsHrWhoCanOverride();
+        $this->akibaUpload([[self::BOB, 'loan', 17000]]);
+
+        $this->postJson('/ajax/payroll/process', ['period_id' => self::PERIOD, 'override_limits' => 1, 'override_reason' => 'Agreed with the employee in writing'])
+            ->assertOk()->assertJson(['success' => true]);
+
+        $this->assertEquals(17000, $this->payslipOf(self::BOB)['Akiba loan repayment']['amount']);
+        $log = PayrollRun::first()->logs()->where('action', 'limit_override')->firstOrFail();
+        $this->assertStringContainsString('Agreed with the employee in writing', $log->comment);
+    }
+
+    public function test_an_akiba_amount_within_the_limit_runs_without_a_fuss(): void
+    {
+        $this->actingAsHr();
+        $this->akibaUpload([[self::BOB, 'loan', 3000], [self::ALICE, 'contribution', 5000]]);
+
+        $this->postJson('/ajax/payroll/process', ['period_id' => self::PERIOD])->assertOk()->assertJson(['success' => true]);
+
+        $this->assertSame(0, PayrollRun::first()->logs()->where('action', 'limit_override')->count());
+    }
+
+    public function test_with_the_hold_back_setting_on_an_akiba_amount_for_someone_with_no_consent_is_not_taken(): void
+    {
+        $this->actingAsHr();
+        $this->akibaUpload([[self::BOB, 'loan', 2000], [self::ALICE, 'loan', 3000]]);
+        $consentType = (int) DB::table('document_types')->where('name', 'Akiba Consent')->value('id');
+        DB::table('employee_documents')->insert(['employee_id' => self::ALICE, 'document_type_id' => $consentType, 'file_path' => 'consent.pdf']);
+        config(['akiba.require_consent' => true]);
+
+        $this->postJson('/ajax/payroll/process', ['period_id' => self::PERIOD])->assertOk();
+
+        $this->assertArrayNotHasKey('Akiba loan repayment', $this->payslipOf(self::BOB)->all(), 'held back until the consent is attached');
+        $this->assertEquals(3000, $this->payslipOf(self::ALICE)['Akiba loan repayment']['amount']);
+    }
+
+    public function test_the_check_before_the_run_says_when_a_month_has_no_akiba_upload_but_earlier_months_did(): void
+    {
+        $this->actingAsHr();
+        $this->assertNull($this->checkSection('akiba_missing'), 'a company that has never used the upload is not nagged');
+
+        $this->akibaUpload([[self::BOB, 'loan', 2000]], 'confirmed', 999); // another month
+
+        $section = $this->checkSection('akiba_missing');
+        $this->assertSame('warning', $section['level']);
+        $this->assertStringContainsString('Nothing confirmed for', $section['rows'][0]['detail']);
+    }
+
+    public function test_the_check_before_the_run_names_staff_on_the_upload_who_have_no_akiba_consent(): void
+    {
+        $this->actingAsHr();
+        $this->akibaUpload([[self::BOB, 'loan', 2000], [self::BOB, 'contribution', 500], [self::ALICE, 'loan', 3000]]);
+        $consentType = (int) DB::table('document_types')->where('name', 'Akiba Consent')->value('id');
+        DB::table('employee_documents')->insert(['employee_id' => self::ALICE, 'document_type_id' => $consentType, 'file_path' => 'consent.pdf']);
+
+        $this->assertSame([['name' => 'Bob Brown', 'detail' => 'KES 2,500.00']], $this->checkSection('akiba_no_consent')['rows']);
+        $this->assertNull($this->checkSection('akiba_missing'), 'this month has an upload');
+    }
+
+    public function test_the_limit_estimate_gives_the_pay_and_the_other_deductions_and_leaves_the_akiba_amounts_out(): void
+    {
+        $period = \App\Models\PayrollPeriod::findOrFail(self::PERIOD);
+        $without = app(\App\Http\Controllers\PayrollController::class)->estimateForLimits(self::BOB, $period);
+        $this->akibaUpload([[self::BOB, 'loan', 2000]]);
+
+        $with = app(\App\Http\Controllers\PayrollController::class)->estimateForLimits(self::BOB, $period);
+
+        $this->assertEquals(30000, $without['gross']);
+        $this->assertGreaterThan(500, $without['other_total'], 'tax, statutory items and the welfare item');
+        $this->assertEquals($without, $with, 'the confirmed upload is not counted twice when a new one is checked');
+        $this->assertNull(app(\App\Http\Controllers\PayrollController::class)->estimateForLimits(self::CAROL, $period), 'no contract to pay');
     }
 }

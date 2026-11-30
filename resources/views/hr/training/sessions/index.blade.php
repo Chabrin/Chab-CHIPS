@@ -9,7 +9,7 @@
                     
                     <!-- NEW: Back Button to Main Training Index -->
                     <a href="{{ route('hr.training.index') }}" class="btn btn-light btn-sm d-flex align-items-center">
-                        <span class="material-symbols-outlined me-1">arrow_back</span> Back to Training
+                        <span class="material-symbols-outlined me-1">arrow_back</span> Back to Learning and Development
                     </a>
 
                     @if($user->hasPermission('read_staff'))

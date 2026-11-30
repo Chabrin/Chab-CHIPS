@@ -374,6 +374,16 @@
                                             <div class="invalid-feedback">{{ $message }}</div>
                                             @enderror
                                         </div>
+                                        {{-- Disability YES: the day the tax exemption certificate expires, and the certificate. A record already YES without them can still be saved. --}}
+                                        @include('staff.partials.disability-fields', [
+                                            'disability' => old('disability', $staff->disability),
+                                            'expiry' => old('disability_exemption_expiry', $staff->disability_exemption_expiry?->format('Y-m-d')),
+                                            'requiredAttribute' => 'data-required',
+                                            'document' => $disabilityDocument ?? null,
+                                            'canOpenDocuments' => ($disabilityDocument ?? null) ? app(\App\Services\StaffDocumentAccess::class)->allows(auth()->user()) : false,
+                                            'storedYes' => \App\Services\StaffDisability::isYes($staff->disability),
+                                            'hadDate' => filled($staff->disability_exemption_expiry),
+                                        ])
                                         <div class="col-md-4 mb-3">
                                             <label for="email_address" class="form-label">Official Email <span class="text-danger">*</span></label>
                                             <input type="email" class="form-control @error('email_address') is-invalid @enderror" id="email_address" name="email_address" placeholder="{{ \App\Support\StaffContact::emailExample() }}" value="{{ old('email_address', $staff->email_address) }}" @if($staff->email_address) readonly @endif data-required="true">
@@ -558,6 +568,13 @@
                                                 @endforeach
                                             </select>
                                             @error('kins_relationship')
+                                            <div class="invalid-feedback">{{ $message }}</div>
+                                            @enderror
+                                        </div>
+                                        <div class="col-md-4 mb-3">
+                                            <label for="kins_mobile_number" class="form-label">Next of Kin Mobile Number</label>
+                                            <input type="text" class="form-control @error('kins_mobile_number') is-invalid @enderror" id="kins_mobile_number" name="kins_mobile_number" value="{{ old('kins_mobile_number', $staff->kins_mobile_number) }}" placeholder="+254 7XX XXX XXX" data-mobile-format>
+                                            @error('kins_mobile_number')
                                             <div class="invalid-feedback">{{ $message }}</div>
                                             @enderror
                                         </div>
@@ -966,6 +983,7 @@ document.addEventListener('DOMContentLoaded', function () {
 <script src="{{ asset('assets/js/staff-contact-format.js') }}?v={{ filemtime(public_path('assets/js/staff-contact-format.js')) }}"></script>
 <script src="{{ asset('assets/js/file-slot.js') }}?v={{ filemtime(public_path('assets/js/file-slot.js')) }}"></script>
 <script src="{{ asset('assets/js/staff-citizenship.js') }}?v={{ filemtime(public_path('assets/js/staff-citizenship.js')) }}"></script>
+<script src="{{ asset('assets/js/staff-disability.js') }}?v={{ filemtime(public_path('assets/js/staff-disability.js')) }}"></script>
 <script src="{{ asset('assets/js/form-actions.js') }}?v={{ filemtime(public_path('assets/js/form-actions.js')) }}"></script>
 @include('staff.partials.upload-duplicate-check')
 @endsection

@@ -7,7 +7,9 @@ use App\Models\ScheduledDeduction;
 use App\Models\ScheduledDeductionEvent;
 use App\Models\Staff;
 use Carbon\CarbonImmutable;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
@@ -22,6 +24,30 @@ class ScheduledDeductions
 {
     /** The signed consent form is kept privately, like staff documents. */
     public const DISK = 'local';
+
+    /**
+     * The link to one person's page (all their deductions together). It is encrypted like the links to a deduction, and tagged, so the
+     * link to a deduction cannot be pasted in its place and open somebody else's page.
+     */
+    public static function staffToken(int $staffId): string
+    {
+        return Crypt::encryptString('staff:' . $staffId);
+    }
+
+    /** The staff id inside a link made by staffToken(), or null when it is not one of ours. */
+    public static function staffIdFromToken(?string $token): ?int
+    {
+        if (!$token) {
+            return null;
+        }
+        try {
+            $value = Crypt::decryptString($token);
+        } catch (DecryptException) {
+            return null;
+        }
+
+        return preg_match('/^staff:(\d+)$/', $value, $match) ? (int) $match[1] : null;
+    }
 
     /**
      * Make a deduction from what HR typed. It starts "on hold" and becomes active the moment a signed consent form is added (here or later).
@@ -291,7 +317,8 @@ class ScheduledDeductions
     public function recordLimitOverride(array $breach, string $reason, ?int $userId, string $periodLabel): void
     {
         foreach ($breach['items'] as $item) {
-            $deduction = ScheduledDeduction::find($item['id']);
+            // An Akiba line has no scheduled deduction of its own to write to
+            $deduction = $item['id'] ? ScheduledDeduction::find($item['id']) : null;
             if ($deduction) {
                 $this->log($deduction, 'limit_override', $reason, $userId, $periodLabel . ' payroll: ' . implode(' ', $breach['messages']));
             }

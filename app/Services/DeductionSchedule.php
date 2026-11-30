@@ -22,11 +22,13 @@ class DeductionSchedule
      * @param  string      $startDate   any date in the first month of deduction
      * @param  int|null    $months      the number of months wanted
      * @param  string|null $endMonth    the month it should finish by (Y-m), as an alternative to $months
+     * @param  int|null    $maxMonths   the longest schedule allowed (MAX_MONTHS when left out); HELB loans run longer than other deductions
      * @return array{rows: array<int, array{n: int, month: string, label: string, amount: float, balance: float}>, months: int, monthly: float,
      *               last_amount: float, end_month: string|null, problems: string[], notes: string[]}
      */
-    public static function build(float $total, ?float $monthly, string $startDate, ?int $months = null, ?string $endMonth = null): array
+    public static function build(float $total, ?float $monthly, string $startDate, ?int $months = null, ?string $endMonth = null, ?int $maxMonths = null): array
     {
+        $cap = $maxMonths ?? self::MAX_MONTHS;
         $result = ['rows' => [], 'months' => 0, 'monthly' => 0.0, 'last_amount' => 0.0, 'end_month' => null, 'problems' => [], 'notes' => []];
         $totalCents = (int) round($total * 100);
         if ($totalCents <= 0) {
@@ -78,9 +80,9 @@ class DeductionSchedule
         }
 
         $needed = (int) ceil($totalCents / $monthlyCents);
-        if ($needed > self::MAX_MONTHS) {
+        if ($needed > $cap) {
             // A typing slip (KES 1 a month on a large total) must not build a schedule of thousands of rows
-            $result['problems'][] = 'At KES ' . number_format($monthlyCents / 100.0, 2) . ' a month it would take ' . number_format($needed) . ' months. The longest schedule is ' . self::MAX_MONTHS . ' months (10 years): raise the monthly amount.';
+            $result['problems'][] = 'At KES ' . number_format($monthlyCents / 100.0, 2) . ' a month it would take ' . number_format($needed) . ' months. The longest schedule is ' . $cap . ' months (' . round($cap / 12) . ' years): raise the monthly amount.';
 
             return $result;
         }

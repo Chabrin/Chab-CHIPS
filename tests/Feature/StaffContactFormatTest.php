@@ -341,4 +341,82 @@ class StaffContactFormatTest extends TestCase
         $this->assertStringContainsString(self::COMPANY_EMAIL_PLACEHOLDER, $page);
         $this->assertSame(1, preg_match('/<script src="[^"]*assets\/js\/staff-contact-format\.js\?v=\d+"><\/script>/', $page));
     }
+
+
+    // ── one box, one name: the next of kin's number must not replace the staff member's own ─────────────
+
+    /** Field names used by more than one text box, list or text area on a page (radio buttons, tick boxes and name[] lists share names on purpose). */
+    private function fieldNamesUsedTwice(string $html): array
+    {
+        preg_match_all('/<(?:input|select|textarea)\b[^>]*\bname="([^"]+)"[^>]*>/i', $html, $tags, PREG_SET_ORDER);
+        $count = [];
+        foreach ($tags as $tag) {
+            if (preg_match('/\btype="(?:hidden|radio|checkbox|submit|button)"/i', $tag[0]) || str_ends_with($tag[1], '[]')) {
+                continue;
+            }
+            $count[$tag[1]] = ($count[$tag[1]] ?? 0) + 1;
+        }
+
+        return array_keys(array_filter($count, fn ($n) => $n > 1));
+    }
+
+    public function test_add_staff_has_one_box_for_the_staff_number_and_one_for_the_next_of_kin_number(): void
+    {
+        $page = $this->addStaffPage();
+
+        $this->assertSame(1, substr_count($page, 'name="mobile_number"'));
+        $this->assertSame(1, substr_count($page, 'name="kins_mobile_number"'));
+        $this->assertSame(1, substr_count($page, 'id="mobile_number"'), 'an id belongs to one box only');
+        $this->assertSame(1, substr_count($page, 'id="kins_mobile_number"'));
+        $this->assertSame([], $this->fieldNamesUsedTwice($page), 'a name used twice means the second box replaces the first when the form is sent');
+    }
+
+    public function test_edit_staff_asks_for_the_next_of_kin_number_under_its_own_name(): void
+    {
+        $page = $this->editStaffPage();
+
+        $this->assertSame(1, substr_count($page, 'name="mobile_number"'));
+        $this->assertSame(1, substr_count($page, 'name="kins_mobile_number"'));
+        $this->assertSame([], $this->fieldNamesUsedTwice($page));
+    }
+
+    public function test_the_public_onboarding_form_has_one_box_for_each_number(): void
+    {
+        $this->invitation();
+
+        $page = $this->get(route('staff.onboarding.complete', str_repeat('s', 64)))->assertOk()->getContent();
+
+        $this->assertSame(1, substr_count($page, 'name="mobile_number"'));
+        $this->assertSame(1, substr_count($page, 'name="kins_mobile_number"'));
+        $this->assertSame([], $this->fieldNamesUsedTwice($page));
+    }
+
+    public function test_a_next_of_kin_number_that_is_not_a_number_is_flagged_on_its_own_box_and_not_on_the_staff_numbers(): void
+    {
+        $this->actingAsHr();
+
+        $errors = $this->errors($this->postJson(route('staff.store'), ['mobile_number' => '0712 345 678', 'kins_mobile_number' => '12345']));
+
+        $this->assertSame('Enter the mobile number with its country code, like +254 7XX XXX XXX.', $errors['kins_mobile_number'][0]);
+        $this->assertArrayNotHasKey('mobile_number', $errors);
+    }
+
+    public function test_the_staff_number_is_flagged_on_its_own_box_when_the_next_of_kin_number_is_fine(): void
+    {
+        $this->actingAsHr();
+
+        $errors = $this->errors($this->postJson(route('staff.store'), ['mobile_number' => '12345', 'kins_mobile_number' => '0722 111 222']));
+
+        $this->assertArrayHasKey('mobile_number', $errors);
+        $this->assertArrayNotHasKey('kins_mobile_number', $errors);
+    }
+
+    public function test_the_next_of_kin_number_is_optional_and_is_written_with_the_country_code_like_the_other(): void
+    {
+        $this->actingAsHr();
+
+        $this->assertArrayNotHasKey('kins_mobile_number', $this->errors($this->postJson(route('staff.store'), ['mobile_number' => '0712 345 678'])));
+        $this->assertArrayNotHasKey('kins_mobile_number', $this->errors($this->postJson(route('staff.store'), ['kins_mobile_number' => '0722 111 222'])));
+        $this->assertArrayNotHasKey('kins_mobile_number', $this->errors($this->postJson(route('staff.store'), ['kins_mobile_number' => '+44 7911 123456'])), 'another country is fine with its + code');
+    }
 }

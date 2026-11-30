@@ -161,7 +161,10 @@ class HelbLoansTest extends TestCase
         $this->assertStringNotContainsString('id="cleared"', $page, 'pausing and closing are no longer tick boxes on the edit form');
         $this->assertStringNotContainsString('id="suspended"', $page);
         $this->assertStringContainsString('id="change_reason"', $page);
-        $this->assertStringContainsString('id="helbStaffStatus"', $page);
+        $this->assertStringNotContainsString('id="helbStaffStatus"', $page, 'the staff note moved to the Add page');
+        $this->assertStringNotContainsString('id="staff_id"', $page, 'the pop-up only edits a loan now');
+        $this->assertStringContainsString('href="' . route('deductions.helb.create') . '"', $page, 'Add HELB Loan opens its own page');
+        $this->assertStringContainsString('Edit HELB Loan', $page);
     }
 
     // ── adding and changing ─────────────────────────────────────────────
@@ -503,5 +506,166 @@ class HelbLoansTest extends TestCase
         $this->post(route('deductions.helb.clear', $this->id($loan)), ['clearance' => $this->pdf()])->assertSessionHasNoErrors();
 
         $this->get(route('deductions.helb.clearance', $this->id($loan)))->assertForbidden();
+    }
+
+
+    // ── adding a loan the way a scheduled deduction is added (UAT A6) ───────────────────────────
+
+    private function planned(array $over = [])
+    {
+        return $this->post(route('deductions.helb.store'), array_merge([
+            'staff_id' => self::STAFF, 'loan_balance' => '21500', 'plan_by' => 'monthly', 'monthly_deduction' => '2000', 'start_month' => '2026-12',
+        ], $over));
+    }
+
+    public function test_the_add_page_asks_how_the_deduction_is_worked_out_and_has_no_consent_form(): void
+    {
+        $this->actingAsHr();
+        DB::table('sys_staff')->where('id', 2)->update(['current_status_id' => 3]);
+
+        $page = $this->get(route('deductions.helb.create'))->assertOk()->getContent();
+
+        $this->assertStringContainsString('name="plan_by"', $page);
+        $this->assertStringContainsString('The monthly amount', $page);
+        $this->assertStringContainsString('The number of months', $page);
+        $this->assertStringContainsString('The month it should finish by', $page);
+        $this->assertStringContainsString('Total owed to HELB', $page);
+        $this->assertStringContainsString('no consent form is needed', $page);
+        $this->assertStringNotContainsString('Signed consent form', $page);
+        $this->assertStringContainsString('E-001 - ALICE WANJIRU', $page);
+        $this->assertStringNotContainsString('BOB OTIENO', $page, 'someone who has left is not offered');
+        $this->assertStringContainsString('id="helbStaffStatus"', $page);
+        $this->assertStringContainsString("select2({ width: '100%'", $page);
+    }
+
+    public function test_a_loan_is_saved_from_the_monthly_amount_with_its_schedule_worked_out(): void
+    {
+        $this->actingAsHr();
+
+        $this->planned()->assertSessionHasNoErrors();
+
+        $loan = HelbDeduction::firstOrFail();
+        $this->assertEquals(21500, $loan->loan_balance);
+        $this->assertEquals(2000, $loan->monthly_deduction);
+        $this->assertSame('2026-12-01', $loan->start_deduction_date->toDateString());
+        $this->assertSame(0, (int) $loan->cleared);
+        $this->assertSame(0, (int) $loan->suspended);
+        $this->assertSame(self::ME, (int) $loan->created_by_id);
+        $event = $loan->events()->where('event', 'created')->firstOrFail();
+        $this->assertStringContainsString('KES 2,000.00 a month for 11 months from Dec 2026 to Oct 2027', $event->details);
+        $this->assertSame(11, app(HelbLoans::class)->schedule($loan)['months_left']);
+    }
+
+    public function test_after_saving_you_land_on_the_loan(): void
+    {
+        $this->actingAsHr();
+
+        $response = $this->planned()->assertRedirect();
+
+        $this->assertStringContainsString('/payroll/helbloans/', $response->headers->get('Location'));
+        $this->assertStringContainsString('HELB loan is saved', session('success'));
+    }
+
+    public function test_the_months_can_be_given_and_the_monthly_amount_is_worked_out(): void
+    {
+        $this->actingAsHr();
+
+        $this->planned(['loan_balance' => '12000', 'plan_by' => 'months', 'months' => '6', 'monthly_deduction' => ''])->assertSessionHasNoErrors();
+
+        $loan = HelbDeduction::firstOrFail();
+        $this->assertEquals(2000, $loan->monthly_deduction);
+        $this->assertSame('2027-05', app(HelbLoans::class)->schedule($loan)['end_month']);
+    }
+
+    public function test_the_end_month_can_be_given_and_the_months_are_worked_out(): void
+    {
+        $this->actingAsHr();
+
+        $this->planned(['loan_balance' => '10000', 'plan_by' => 'end', 'end_month' => '2027-03', 'monthly_deduction' => ''])->assertSessionHasNoErrors();
+
+        $loan = HelbDeduction::firstOrFail();
+        $this->assertEquals(2500, $loan->monthly_deduction, 'Dec, Jan, Feb and Mar');
+        $this->assertSame(4, app(HelbLoans::class)->schedule($loan)['months_left']);
+    }
+
+    public function test_a_helb_loan_may_run_for_many_years_but_not_for_ever(): void
+    {
+        $this->actingAsHr();
+
+        $this->planned(['loan_balance' => '500000', 'monthly_deduction' => '3000'])->assertSessionHasNoErrors(); // 167 months, past the 10 years other deductions get
+        $this->assertSame(167, app(HelbLoans::class)->schedule(HelbDeduction::firstOrFail())['months_left']);
+
+        DB::table('sys_helb_deductions')->delete();
+        $this->planned(['loan_balance' => '400000', 'monthly_deduction' => '1000'])->assertSessionHasErrors('schedule'); // 400 months
+        $this->assertSame(0, HelbDeduction::count());
+    }
+
+    public function test_the_value_the_chosen_way_needs_must_be_given(): void
+    {
+        $this->actingAsHr();
+
+        $this->planned(['plan_by' => 'monthly', 'monthly_deduction' => ''])->assertSessionHasErrors('monthly_deduction');
+        $this->planned(['plan_by' => 'months', 'months' => '', 'monthly_deduction' => ''])->assertSessionHasErrors('months');
+        $this->planned(['plan_by' => 'end', 'end_month' => '', 'monthly_deduction' => ''])->assertSessionHasErrors('end_month');
+        $this->planned(['loan_balance' => ''])->assertSessionHasErrors('loan_balance');
+        $this->assertSame(0, HelbDeduction::count());
+    }
+
+    public function test_a_plan_that_cannot_work_is_refused_with_the_reason(): void
+    {
+        $this->actingAsHr();
+
+        $this->planned(['loan_balance' => '10000', 'plan_by' => 'end', 'end_month' => '2026-10', 'monthly_deduction' => ''])->assertSessionHasErrors('schedule');
+        $this->assertSame(0, HelbDeduction::count());
+    }
+
+    public function test_a_staff_member_with_a_running_loan_cannot_be_given_another_but_a_paused_one_does_not_block(): void
+    {
+        $this->actingAsHr();
+        $this->loan();
+
+        $this->planned()->assertSessionHasErrors('staff_id');
+        $this->assertSame(1, HelbDeduction::count());
+
+        HelbDeduction::query()->update(['suspended' => 1]);
+        $this->planned()->assertSessionHasNoErrors();
+        $this->assertSame(2, HelbDeduction::count());
+    }
+
+    public function test_the_schedule_preview_gives_the_months_and_the_problems_without_saving_anything(): void
+    {
+        $this->actingAsHr();
+
+        $good = $this->postJson(route('deductions.helb.preview'), ['loan_balance' => '21500', 'plan_by' => 'monthly', 'monthly_deduction' => '2000', 'start_month' => '2026-12'])->assertOk()->json();
+        $this->assertSame(11, $good['months']);
+        $this->assertCount(11, $good['rows']);
+        $this->assertSame('Oct 2027', $good['end_month']);
+        $this->assertEquals(1500, $good['last_amount']);
+        $this->assertSame([], $good['problems']);
+
+        $long = $this->postJson(route('deductions.helb.preview'), ['loan_balance' => '500000', 'plan_by' => 'monthly', 'monthly_deduction' => '3000', 'start_month' => '2026-12'])->assertOk()->json();
+        $this->assertCount(167, $long['rows']);
+
+        $bad = $this->postJson(route('deductions.helb.preview'), ['loan_balance' => '5000000', 'plan_by' => 'monthly', 'monthly_deduction' => '10', 'start_month' => '2026-12'])->assertOk()->json();
+        $this->assertSame([], $bad['rows']);
+        $this->assertStringContainsString('360 months (30 years)', $bad['problems'][0]);
+        $this->assertSame(0, HelbDeduction::count());
+    }
+
+    public function test_the_add_page_the_preview_and_saving_need_the_create_permission(): void
+    {
+        $this->actingWith(['read_helb_loans', 'update_helb_loans']);
+
+        $this->get(route('deductions.helb.create'))->assertForbidden();
+        $this->postJson(route('deductions.helb.preview'), ['loan_balance' => '100'])->assertForbidden();
+        $this->planned()->assertForbidden();
+        $this->assertSame(0, HelbDeduction::count());
+    }
+
+    public function test_the_add_a_loan_link_is_shown_only_to_someone_who_can_create_one(): void
+    {
+        $this->actingWith(['read_helb_loans']);
+
+        $this->assertStringNotContainsString(route('deductions.helb.create'), $this->get(route('deductions.helb'))->assertOk()->getContent());
     }
 }

@@ -37,10 +37,10 @@ class StaffHistory
         'pin_number' => 'KRA PIN', 'hire_date' => 'Hire date', 'department_id' => 'Department', 'position_id' => 'Position',
         'username' => 'Username', 'current_status_id' => 'Status', 'branch_id' => 'Branch', 'account_name' => 'Account name',
         'account_number' => 'Bank account number', 'zone_id' => 'Zone', 'zone_area_id' => 'Zone area', 'kins_names' => 'Next of kin',
-        'kins_relationship' => 'Next of kin relationship', 'staff_number' => 'Staff number', 'district' => 'District',
+        'kins_relationship' => 'Next of kin relationship', 'kins_mobile_number' => 'Next of kin mobile number', 'staff_number' => 'Staff number', 'district' => 'District',
         'location' => 'Location', 'sub_location' => 'Sub-location', 'marital' => 'Marital status', 'birth_place' => 'Place of birth',
         'nhif_number' => 'SHA number', 'nssf_number' => 'NSSF number', 'spouse_name' => 'Spouse', 'citizenship' => 'Citizenship',
-        'disability' => 'Disability', 'photo' => 'Photo', 'signature' => 'Signature',
+        'disability' => 'Disability', 'disability_exemption_expiry' => 'Tax exemption certificate expiry', 'photo' => 'Photo', 'signature' => 'Signature',
     ];
 
     private const CONTRACT_LABELS = [
@@ -255,6 +255,7 @@ class StaffHistory
                 return $this->money($value);
             case 'birth_date':
             case 'hire_date':
+            case 'disability_exemption_expiry':
             case 'date_start':
             case 'date_end':
             case 'probation_end':

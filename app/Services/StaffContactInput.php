@@ -22,9 +22,12 @@ class StaffContactInput
     {
         $rules = [];
 
-        if ($request->has('mobile_number') && $this->changed($request, $current, 'mobile_number', false)) {
-            $request->merge(['mobile_number' => StaffContact::mobile($request->input('mobile_number'))]);
-            $rules['mobile_number'] = [new StaffMobile()];
+        // The staff member's own number and their next of kin's follow the same rule, each under its own name
+        foreach (['mobile_number', 'kins_mobile_number'] as $field) {
+            if ($request->has($field) && $this->changed($request, $current, $field, false)) {
+                $request->merge([$field => StaffContact::mobile($request->input($field))]);
+                $rules[$field] = [new StaffMobile()];
+            }
         }
 
         foreach (['email_address', 'login_email'] as $field) {

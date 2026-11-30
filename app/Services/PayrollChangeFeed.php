@@ -213,6 +213,10 @@ class PayrollChangeFeed
             if (array_key_exists('disability', $new)) {
                 $add('Disability (PAYE relief)', ucfirst((string) ($old['disability'] ?? 'no')) . ' to ' . ucfirst((string) $new['disability']), true);
             }
+            if (array_key_exists('disability_exemption_expiry', $new)) {
+                $day = fn ($value) => filled($value) ? Carbon::parse($value)->format('d M Y') : 'none';
+                $add('Disability tax exemption expiry', $day($old['disability_exemption_expiry'] ?? null) . ' to ' . $day($new['disability_exemption_expiry']), true);
+            }
             if (array_key_exists('current_status_id', $new)) {
                 $add('Staff status', (Staff::STATUSES[$old['current_status_id'] ?? null] ?? 'Unknown') . ' to ' . (Staff::STATUSES[$new['current_status_id']] ?? 'Unknown'), true);
             }

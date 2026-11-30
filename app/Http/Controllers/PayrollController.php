@@ -20,6 +20,8 @@ use App\Models\HelbDeduction;
 use App\Models\ProratedDeduction;
 use App\Models\ProratedDeductionRepeat;
 use App\Models\LeaveRequestDaysTaken;
+use App\Services\AkibaDeductions;
+use App\Services\AkibaUploads;
 use App\Services\DeductionLimits;
 use App\Services\ErrorDispatcher;
 use App\Services\NssfCalculator;
@@ -1013,10 +1015,7 @@ class PayrollController extends Controller
             $endDate = $period->end_date->format('Y-m-d');
 
             // Get payroll elements by element_key
-            $payrollElements = PayrollElement::approved()
-                ->whereIn('element_key', ['nssf', 'nhif', 'housing_levy', 'payee'])
-                ->get()
-                ->keyBy('element_key');
+            $payrollElements = $this->statutoryElements();
 
             // Get active employee contracts
             // Active (1) and On Leave (4) staff are both paid; suspended/terminated are not.
@@ -1026,12 +1025,7 @@ class PayrollController extends Controller
                 ->get();
 
             // Items that repeat for every staff member without being on a contract, and the one-time items entered for this period
-            $recurringAll = PayrollElement::approved()
-                ->where('applies_to', PayrollElement::ALL_STAFF)
-                ->where('recurrence', PayrollElement::RECURRING)
-                ->get()
-                ->reject(fn ($element) => $element->isStatutory() || $element->isSystem() || $element->element_key === 'helb_loans')
-                ->values();
+            $recurringAll = $this->recurringForEveryone();
             $periodItems = PayrollPeriodItem::with('element')->where('period_id', $period->id)->get();
             $itemsForEveryone = $periodItems->whereNull('staff_id');
             $itemsByStaff = $periodItems->whereNotNull('staff_id')->groupBy('staff_id');
@@ -1200,17 +1194,70 @@ class PayrollController extends Controller
         }
     }
 
+    /** The tax and statutory payroll elements, by their key (NSSF, SHA, Housing Levy, PAYE). */
+    private function statutoryElements(): Collection
+    {
+        return PayrollElement::approved()
+            ->whereIn('element_key', ['nssf', 'nhif', 'housing_levy', 'payee'])
+            ->get()
+            ->keyBy('element_key');
+    }
+
+    /** Items that repeat for every staff member without being on a contract. */
+    private function recurringForEveryone(): Collection
+    {
+        return PayrollElement::approved()
+            ->where('applies_to', PayrollElement::ALL_STAFF)
+            ->where('recurrence', PayrollElement::RECURRING)
+            ->get()
+            ->reject(fn ($element) => $element->isStatutory() || $element->isSystem() || $element->element_key === 'helb_loans')
+            ->values();
+    }
+
+    /**
+     * One staff member's pay for a period, worked out exactly as the run works it out but leaving the Akiba amounts out, so the Akiba upload
+     * can check whether adding them would break the legal limit on deductions. Nothing is saved.
+     *
+     * @return array{gross: float, other_total: float}|null  null when they have no contract to pay in that period
+     */
+    public function estimateForLimits(int $staffId, PayrollPeriod $period): ?array
+    {
+        $startDate = $period->start_date->format('Y-m-d');
+        $endDate = $period->end_date->format('Y-m-d');
+
+        $contract = EmployeeContract::with('staff')->active()->coveringPeriod($startDate, $endDate)->where('staff_id', $staffId)->get()
+            ->filter(fn ($candidate) => $candidate->staff)
+            ->sortByDesc(fn ($candidate) => [(string) $candidate->date_start?->toDateString(), $candidate->id])
+            ->first();
+        $activeDays = $contract ? $this->activeContractDays($contract, $startDate, $endDate) : 0;
+        if (!$contract || $activeDays < 1) {
+            return null;
+        }
+
+        $periodItems = PayrollPeriodItem::with('element')->where('period_id', $period->id)
+            ->where(fn ($query) => $query->whereNull('staff_id')->orWhere('staff_id', $staffId))->get();
+        $data = $this->calculatePayroll(
+            $contract->staff->full_names ?? 'Unknown', $contract->basic_salary, $contract->staff_id, $contract->staff_number, $contract->position_id,
+            $contract->staff->department_id ?? null, $this->statutoryElements(), $startDate, $period->id, $contract->id, $activeDays,
+            (int) $period->start_date->diffInDays($period->end_date) + 1, $endDate, $contract->date_start?->toDateString(),
+            $contract->date_end?->toDateString(), $this->recurringForEveryone(), $periodItems, false
+        );
+
+        return ['gross' => (float) $data['gross_pay'], 'other_total' => (float) $data['total_deductions']];
+    }
+
     /**
      * Whether one person's deductions for the month go over the legal limits (all together at most two-thirds of the wages; repayment of a
-     * company loan at most half of what is left after the other deductions). Only a person with a scheduled deduction this month is
-     * measured: that is the part HR can change, and the check was not made before.
+     * company loan at most half of what is left after the other deductions). Only a person with a scheduled deduction or an Akiba amount
+     * this month is measured: those are the parts HR can change, and the check was not made before.
      *
      * @return array{staff_id: int, staff: string, staff_number: ?string, messages: string[], reduce: array, take_home: float, minimum_take_home: float, items: array}|null
      */
     private function deductionLimitBreach(array $payrollData): ?array
     {
         $scheduled = $payrollData['scheduled_deductions_info'] ?? [];
-        if (!$scheduled) {
+        $akiba = $payrollData['akiba_deductions_info'] ?? [];
+        if (!$scheduled && !$akiba) {
             return null;
         }
 
@@ -1220,6 +1267,10 @@ class PayrollController extends Controller
             'kind' => (string) $info['kind'],
             'amount' => (float) $info['deduction_amount'],
         ], $scheduled);
+        // Akiba lines come from the monthly upload, not from a scheduled deduction, so they have no id of their own
+        foreach ($akiba as $info) {
+            $items[] = ['id' => null, 'name' => (string) $info['name'], 'kind' => 'other', 'amount' => (float) $info['amount']];
+        }
         $scheduledTotal = array_sum(array_column($items, 'amount'));
         $check = DeductionLimits::check((float) $payrollData['gross_pay'], (float) $payrollData['total_deductions'] - $scheduledTotal, $items);
         if ($check['ok']) {
@@ -1242,7 +1293,7 @@ class PayrollController extends Controller
     private function limitBreachMessage(array $breaches, bool $overrideRequested, bool $canOverride): string
     {
         $count = count($breaches);
-        $text = $count . ' employee' . ($count === 1 ? ' has' : 's have') . ' deductions over the legal limit, so the payroll was not processed. Reduce the monthly amount of the scheduled deductions named below, then process again.';
+        $text = $count . ' employee' . ($count === 1 ? ' has' : 's have') . ' deductions over the legal limit, so the payroll was not processed. Reduce what is named below (the monthly amount of a scheduled deduction, or upload a corrected Akiba file), then process again.';
         if ($overrideRequested && $canOverride) {
             return 'Write the reason for running the payroll over the legal limit (at least 5 characters).';
         }
@@ -1287,7 +1338,7 @@ class PayrollController extends Controller
     /**
      * Calculate payroll for a single employee
      */
-    private function calculatePayroll($employeeName, $basicSalary, $staffId, $staffNumber, $positionId, $departmentId, $payrollElements, $periodStartDate, $periodId, $contractId = null, int $activeDays = 0, int $periodDays = 0, ?string $periodEndDate = null, ?string $contractStartDate = null, ?string $contractEndDate = null, ?Collection $recurringAll = null, ?Collection $periodItems = null)
+    private function calculatePayroll($employeeName, $basicSalary, $staffId, $staffNumber, $positionId, $departmentId, $payrollElements, $periodStartDate, $periodId, $contractId = null, int $activeDays = 0, int $periodDays = 0, ?string $periodEndDate = null, ?string $contractStartDate = null, ?string $contractEndDate = null, ?Collection $recurringAll = null, ?Collection $periodItems = null, bool $withAkiba = true)
     {
         $periodDays = max(1, $periodDays);
         $activeDays = min($periodDays, max(1, $activeDays));
@@ -1546,6 +1597,21 @@ class PayrollController extends Controller
             ];
         }
 
+        // Akiba (post-tax): what the confirmed Akiba upload for this month says for this person, as a loan repayment and a contribution.
+        // Nothing is written back: a month's upload is locked by its payroll being approved.
+        $akibaDeductionsInfo = [];
+        if ($withAkiba && $periodId) {
+            $akiba = app(AkibaDeductions::class)->forStaff((int) $staffId, (int) $periodId);
+            foreach ([AkibaUploads::LOAN => ['Akiba loan repayment', 62], AkibaUploads::CONTRIBUTION => ['Akiba contribution', 63]] as $type => [$label, $position]) {
+                if ($akiba[$type] <= 0) {
+                    continue;
+                }
+                $totalDeductions += $akiba[$type];
+                $payslipElements[] = $this->makePayslipEntry(null, $akiba[$type], $label, '1', $position);
+                $akibaDeductionsInfo[] = ['type' => $type, 'name' => $label, 'amount' => $akiba[$type], 'upload_id' => $akiba['upload_id']];
+            }
+        }
+
         // Calculate net salary (after all deductions)
         $netSalary = $grossPay - $totalDeductions;
 
@@ -1576,6 +1642,7 @@ class PayrollController extends Controller
             'helb_deduction_info' => $helbDeductionInfo,
             'prorated_deductions_info' => $proratedDeductionsInfo,
             'scheduled_deductions_info' => $scheduledDeductionsInfo,
+            'akiba_deductions_info' => $akibaDeductionsInfo,
         ];
     }
 
@@ -1705,6 +1772,7 @@ class PayrollController extends Controller
                 'helb' => $payrollData['helb_deduction_info'],
                 'prorated' => $payrollData['prorated_deductions_info'],
                 'scheduled' => $payrollData['scheduled_deductions_info'],
+                'akiba' => $payrollData['akiba_deductions_info'],
             ],
         ]);
     }

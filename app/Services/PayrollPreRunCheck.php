@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Models\AkibaUpload;
+use App\Models\AkibaUploadRow;
 use App\Models\ContractChange;
 use App\Models\ContractElement;
 use App\Models\ContractElementExclusion;
@@ -14,6 +16,7 @@ use App\Models\ScheduledDeduction;
 use App\Models\Staff;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * What to look at before a payroll period is run: staff who would be left out, odd salaries, what changed since the
@@ -128,6 +131,28 @@ class PayrollPreRunCheck
             ScheduledDeduction::with(['staff', 'type'])->where('status', ScheduledDeduction::ON_HOLD)
                 ->whereIn('staff_id', $staffIds)->whereDate('start_month', '<=', $end)->orderBy('id')->get()
                 ->map(fn ($deduction) => ['name' => $deduction->staff?->full_names ?? 'Unknown staff', 'detail' => ($deduction->type?->name ?? 'Deduction') . ' KES ' . number_format((float) $deduction->monthly_amount, 2) . ' a month']));
+
+        // Akiba comes from the monthly upload: a month with none takes nothing for Akiba, and staff on the upload with no consent are named
+        if (Schema::hasTable('sys_hr_akiba_uploads')) {
+            $akibaUpload = AkibaUpload::confirmed()->where('period_id', $period->id)->latest('id')->first();
+            if (!$akibaUpload && AkibaUpload::confirmed()->exists()) {
+                $add('akiba_missing', 'No Akiba upload for this month', 'warning',
+                    'Akiba is deducted from the monthly upload. Without one, nothing is taken for Akiba in this run. Add it under Akiba Deductions Upload.',
+                    collect([['name' => 'Akiba', 'detail' => 'Nothing confirmed for ' . $period->start_date->format('F Y')]]));
+            }
+            if ($akibaUpload) {
+                $akiba = app(AkibaDeductions::class);
+                $add('akiba_no_consent', 'Akiba deductions for staff with no Akiba consent on file', 'warning',
+                    config('akiba.require_consent')
+                        ? 'These amounts are held back until the consent is attached under Documents on the staff member\'s Edit page.'
+                        : 'The amounts are still taken, but the consent should be attached under Documents on the staff member\'s Edit page.',
+                    AkibaUploadRow::with('staff:id,full_names,staff_number')->where('upload_id', $akibaUpload->id)->whereNotNull('staff_id')->get()
+                        ->groupBy('staff_id')
+                        ->reject(fn ($rows, $staffId) => $akiba->hasConsent((int) $staffId))
+                        ->map(fn ($rows) => ['name' => $rows->first()->staff?->full_names ?? 'Unknown staff', 'detail' => 'KES ' . number_format((float) $rows->sum('amount'), 2)])
+                        ->values());
+            }
+        }
 
         return [
             'locked' => PayrollSummary::where('period_id', $period->id)->exists(),

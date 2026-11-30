@@ -2,12 +2,13 @@
 @section('content')
 @php
     $labels = \App\Models\ScheduledDeduction::STATUS_LABELS;
-    $openCount = ($counts['on_hold'] ?? 0) + ($counts['active'] ?? 0) + ($counts['paused'] ?? 0);
+    // The numbers are people, not deductions: one person with three deductions is one row
     $tabs = ['open' => ['Open', $openCount]];
     foreach ($labels as $key => $label) {
         $tabs[$key] = [$label, $counts[$key] ?? 0];
     }
-    $tabs['all'] = ['All', $counts->sum()];
+    $tabs['all'] = ['All', $allCount];
+    $money = fn ($amount) => number_format((float) $amount, 2);
 @endphp
 <div class="page-body" style="padding-top:10px;">
     <div class="container-fluid">
@@ -44,40 +45,55 @@
                             </select>
                         </form>
 
-                        @if($deductions->isNotEmpty())
+                        @if($people->isNotEmpty())
+                        <p class="text-muted small">
+                            {{ $people->count() }} {{ \Illuminate\Support\Str::plural('staff member', $people->count()) }} with {{ $deductionCount }} {{ \Illuminate\Support\Str::plural('deduction', $deductionCount) }}.
+                            Each person is one row: open it to see each of their deductions and to add another.
+                        </p>
                         <div class="table-responsive custom-scrollbar">
                             <table class="display" id="sd-table">
                                 <thead>
                                     <tr>
                                         <th>Staff</th>
-                                        <th>Type</th>
+                                        <th>Deductions</th>
+                                        <th>Status</th>
                                         <th class="text-end">Total owed</th>
                                         <th class="text-end">Monthly</th>
                                         <th class="text-end">Balance</th>
-                                        <th>Starts</th>
-                                        <th>Ends</th>
-                                        <th>Status</th>
+                                        <th>Last month</th>
                                         <th></th>
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    @foreach($deductions as $deduction)
+                                    @foreach($people as $person)
+                                        @php
+                                            // A person who is no longer in the staff list has no page of their own, so the row opens their deduction
+                                            $link = $person['staff']
+                                                ? route('scheduled-deductions.staff', \App\Services\ScheduledDeductions::staffToken((int) $person['staff']->id))
+                                                : route('scheduled-deductions.show', \Illuminate\Support\Facades\Crypt::encrypt($person['first_id']));
+                                        @endphp
                                         <tr>
                                             <td>
-                                                <strong>{{ $deduction->staff?->full_names ?? 'Unknown' }}</strong><br>
-                                                <small class="text-muted">{{ $deduction->staff?->staff_number }}</small>
+                                                <strong>{{ $person['staff']?->full_names ?? 'Unknown' }}</strong><br>
+                                                <small class="text-muted">{{ $person['staff']?->staff_number }}</small>
+                                            </td>
+                                            <td data-order="{{ $person['count'] }}">
+                                                <strong>{{ $person['count'] }}</strong> <small class="text-muted">{{ $person['types'] }}</small>
+                                                {{-- what each is for is searched but not shown, to keep the row short --}}
+                                                @if($person['notes'])<span class="d-none">{{ $person['notes'] }}</span>@endif
                                             </td>
                                             <td>
-                                                {{ $deduction->type?->name }}
-                                                @if($deduction->description)<br><small class="text-muted">{{ $deduction->description }}</small>@endif
+                                                @foreach($labels as $status => $label)
+                                                    @if(($person['statuses'][$status] ?? 0) > 0)
+                                                        <span class="badge bg-{{ \App\Models\ScheduledDeduction::STATUS_COLOURS[$status] }}">{{ $person['count'] > 1 ? $person['statuses'][$status] . ' ' : '' }}{{ $label }}</span>
+                                                    @endif
+                                                @endforeach
                                             </td>
-                                            <td class="text-end">{{ number_format((float) $deduction->total_amount, 2) }}</td>
-                                            <td class="text-end">{{ number_format((float) $deduction->monthly_amount, 2) }}</td>
-                                            <td class="text-end">{{ number_format((float) $deduction->balance, 2) }}</td>
-                                            <td data-order="{{ $deduction->start_month?->format('Y-m') }}">{{ $deduction->start_month?->format('M Y') }}</td>
-                                            <td data-order="{{ $deduction->end_month?->format('Y-m') }}">{{ $deduction->end_month?->format('M Y') }}</td>
-                                            <td><span class="badge bg-{{ $deduction->status_colour }}">{{ $deduction->status_label }}</span></td>
-                                            <td class="text-end"><a href="{{ route('scheduled-deductions.show', \Illuminate\Support\Facades\Crypt::encrypt($deduction->id)) }}" class="btn btn-outline-primary btn-sm">View</a></td>
+                                            <td class="text-end" data-order="{{ $person['total'] }}">{{ $money($person['total']) }}</td>
+                                            <td class="text-end" data-order="{{ $person['monthly'] }}">{{ $money($person['monthly']) }}</td>
+                                            <td class="text-end" data-order="{{ $person['balance'] }}">{{ $money($person['balance']) }}</td>
+                                            <td data-order="{{ $person['ends'] }}">{{ $person['ends'] ? \Carbon\Carbon::parse($person['ends'] . '-01')->format('M Y') : '' }}</td>
+                                            <td class="text-end"><a href="{{ $link }}" class="btn btn-outline-primary btn-sm">View</a></td>
                                         </tr>
                                     @endforeach
                                 </tbody>

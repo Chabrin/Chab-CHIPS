@@ -238,6 +238,23 @@ use Illuminate\Support\Facades\Crypt;
                                                     <div class="col-7"><small>{{ $staff->spouse_name ?? '-' }}</small></div>
                                                     <div class="col-5"><small class="text-muted">Disability:</small></div>
                                                     <div class="col-7"><small>{{ $staff->disability ?? '-' }}</small></div>
+                                                    @if(\App\Services\StaffDisability::isYes($staff->disability))
+                                                        {{-- (the block form of @php: an inline @php(...) in this file would swallow everything up to the next @endphp) --}}
+                                                        @php
+                                                            $hasDisabilityCertificate = $staff->employeeDocuments->contains(fn ($d) => optional($d->documentType)->name === \App\Services\StaffDisability::DOCUMENT_TYPE);
+                                                        @endphp
+                                                        <div class="col-5"><small class="text-muted">Tax exemption expires:</small></div>
+                                                        <div class="col-7"><small>
+                                                            @if($staff->disability_exemption_expiry)
+                                                                {{ $staff->disability_exemption_expiry->format('d M Y') }}
+                                                                @if($staff->disability_exemption_expiry->isPast())<span class="badge bg-danger">Expired</span>
+                                                                @elseif($staff->disability_exemption_expiry->lte(now()->addDays(60)))<span class="badge bg-warning text-dark">Expires soon</span>@endif
+                                                            @else
+                                                                <span class="badge bg-warning text-dark">No date recorded</span>
+                                                            @endif
+                                                            @unless($hasDisabilityCertificate)<span class="badge bg-warning text-dark">No certificate on file</span>@endunless
+                                                        </small></div>
+                                                    @endif
                                                 </div>
                                             </div>
                                         </div>
@@ -256,6 +273,8 @@ use Illuminate\Support\Facades\Crypt;
                                                     <div class="col-7"><small><strong>{{ $staff->kins_names ?? '-' }}</strong></small></div>
                                                     <div class="col-5"><small class="text-muted">Relationship:</small></div>
                                                     <div class="col-7"><small><strong>{{ $staff->kins_relationship ?? '-' }}</strong></small></div>
+                                                    <div class="col-5"><small class="text-muted">Next of Kin Mobile:</small></div>
+                                                    <div class="col-7"><small><strong>{{ $staff->kins_mobile_number ?: '-' }}</strong></small></div>
                                                     <div class="col-5"><small class="text-muted">Signature:</small></div>
                                                     <div class="col-7">
                                                         @if($staff->signature)
@@ -573,6 +592,18 @@ use Illuminate\Support\Facades\Crypt;
                                             <div class="col-md-6"><small class="text-muted">Date End:</small> <strong>{{ $staff->contract->date_end ? \Carbon\Carbon::parse($staff->contract->date_end)->format('d M Y') : '-' }}</strong></div>
                                             <div class="col-md-6"><small class="text-muted">Basic Salary:</small> <strong>{{ number_format($staff->contract->basic_salary, 2) }}</strong></div>
                                             <div class="col-md-6"><small class="text-muted">Status:</small> <strong>{{ $staff->contract->current_status_id == 5 ? 'Active' : 'Inactive' }}</strong></div>
+                                            @php
+                                                // Probation (UAT A4): the newest contract that has a probation period, where it stands, and a link for HR and the Directors
+                                                $probationNow = \Illuminate\Support\Facades\Schema::hasTable('hr_probation_reviews') ? app(\App\Services\ProbationReviews::class)->forStaff((int) $staff->id) : null;
+                                                $canOpenProbation = $probationNow && auth()->user()?->isAbleTo('read_probation_reviews');
+                                            @endphp
+                                            @if($probationNow)
+                                            <div class="col-12"><small class="text-muted">Probation:</small>
+                                                <strong>{{ $probationNow['state']['end'] ? 'ends ' . $probationNow['state']['end']->format('d M Y') : '' }}</strong>
+                                                <span class="badge bg-{{ $probationNow['state']['colour'] }} ms-1">{{ $probationNow['state']['label'] }}</span>
+                                                @if($canOpenProbation)<a href="{{ route('probation.show', \Illuminate\Support\Facades\Crypt::encrypt($probationNow['contract']->id)) }}" class="ms-2 small">Open the probation review</a>@endif
+                                            </div>
+                                            @endif
                                         </div>
                                     </div>
                                 </div>

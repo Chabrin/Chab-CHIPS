@@ -18,6 +18,18 @@ Schedule::command('hr:check-expiring-permits')
 Schedule::command('property-transfers:remind-due')
     ->everyFiveMinutes()->timezone('Africa/Nairobi')->withoutOverlapping();
 
+// Tax exemption certificates (staff with a disability) that expire soon, have expired, or have no date recorded (HR Manager and Directors, in the bell)
+Schedule::command('hr:check-expiring-disability-certificates')
+    ->dailyAt('08:00')->timezone('Africa/Nairobi')->withoutOverlapping();
+
+// Probation reviews: a month before probation ends (then weekly, and at 14 and 7 days) until a meeting date is entered, and when an end date passes with no decision (bell only)
+Schedule::command('hr:check-probation-reviews')
+    ->dailyAt('08:00')->timezone('Africa/Nairobi')->withoutOverlapping();
+
+// Risk and Compliance: a bell alert for red metrics (HR Manager and Directors), and last month's figures saved once (bell only)
+Schedule::command('risk:check-metrics')
+    ->dailyAt('07:30')->timezone('Africa/Nairobi')->withoutOverlapping();
+
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');

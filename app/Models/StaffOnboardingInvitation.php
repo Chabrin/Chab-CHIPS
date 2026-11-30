@@ -15,6 +15,8 @@ class StaffOnboardingInvitation extends Model
         'cv' => 'Curriculum Vitae (CV)',
         'academic' => 'Academic Certificates & Transcripts',
         'helb' => 'HELB Compliance Certificate',
+        // Only asked for (and kept) when the answer to Disability is YES
+        'disability' => 'Disability Tax Exemption Certificate',
     ];
 
     protected $fillable = [

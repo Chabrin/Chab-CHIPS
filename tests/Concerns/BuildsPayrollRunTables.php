@@ -84,6 +84,7 @@ trait BuildsPayrollRunTables
             $t->boolean('is_last')->default(false);
         });
         (require database_path('migrations/2026_11_20_100000_create_scheduled_deduction_tables.php'))->up(); // payroll now asks for the scheduled deductions due
+        (require database_path('migrations/2026_11_24_100000_create_akiba_upload_tables.php'))->up(); // payroll now asks for the month's confirmed Akiba upload
         $this->makeTable('sys_helb_deductions', function (Blueprint $t) {
             $t->id();
             $t->integer('staff_id')->nullable();

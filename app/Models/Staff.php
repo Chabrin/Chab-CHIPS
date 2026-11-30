@@ -47,6 +47,7 @@ class Staff extends Model
         'zone_area_id',
         'kins_names',
         'kins_relationship',
+        'kins_mobile_number',
         'staff_number',
         'district',
         'location',
@@ -69,6 +70,7 @@ class Staff extends Model
         'residency_status',
         'work_permit_number',
         'work_permit_expiry',
+        'disability_exemption_expiry',
     ];
 
     protected $casts = [
@@ -78,6 +80,7 @@ class Staff extends Model
         'is_helb_beneficiary' => 'boolean',
         'helb_certificate_exception_at' => 'datetime',
         'work_permit_expiry' => 'date',
+        'disability_exemption_expiry' => 'date',
     ];
 
     /** Canonical employment status labels for current_status_id. */

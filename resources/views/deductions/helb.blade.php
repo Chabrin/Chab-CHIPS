@@ -24,15 +24,15 @@
                         <h5 class="mb-0">HELB Loan Deductions</h5>
                         <div class="ms-auto d-flex gap-2">
                             @permission('create_helb_loans')
-                            <button class="btn btn-primary btn-sm d-flex align-items-center" data-bs-toggle="modal" data-bs-target="#addHelbModal">
+                            <a href="{{ route('deductions.helb.create') }}" class="btn btn-primary btn-sm d-flex align-items-center">
                                 <span class="material-symbols-outlined">add_circle</span>
                                 <span class="ms-1">Add HELB Loan</span>
-                            </button>
+                            </a>
                             @endpermission
                         </div>
                     </div>
                     <div class="card-body">
-                        {{-- <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+                        <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
                             <label for="helbStatusFilter" class="form-label mb-0">Show</label>
                             <select id="helbStatusFilter" class="form-select form-select-sm" style="width:auto; min-width:14rem;">
                                 <option value="open" selected>Open (active and paused)</option>
@@ -41,7 +41,7 @@
                                 <option value="Cleared">Cleared</option>
                                 <option value="all">All</option>
                             </select>
-                        </div> --}}
+                        </div>
                         <div class="table-responsive custom-scrollbar">
                             <table class="display" id="helb-table">
                                 <thead>
@@ -67,26 +67,17 @@
     </div>
 </div>
 
-<!-- Add/Edit HELB Modal -->
+<!-- Edit HELB Modal (a new loan is added on its own page: Add HELB Loan) -->
 <div class="modal fade" id="addHelbModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-md">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="helbModalTitle">Add HELB Loan</h5>
+                <h5 class="modal-title" id="helbModalTitle">Edit HELB Loan</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
             <div class="modal-body">
                 <form id="helbForm">
                     <input type="hidden" id="helbId">
-                    <div class="mb-3" id="staffSelectDiv">
-                        <label for="staff_id" class="form-label">Staff Member <span style="color:red">*</span></label>
-                        <select class="form-control" id="staff_id" style="width:100%;">
-                            <option value="">Select Staff</option>
-                        </select>
-                        <small class="text-muted">Select the staff member for this loan</small>
-                        {{-- What onboarding recorded about this person and HELB, so HR can see whether the profile agrees --}}
-                        <div id="helbStaffStatus" class="mt-2 d-none"></div>
-                    </div>
                     <div class="row">
                         <div class="col-lg-6 mb-3">
                             <label for="loan_balance" class="form-label">Loan Balance <span style="color:red">*</span></label>
@@ -125,38 +116,7 @@
 </div>
 <script>
     $(document).ready(function() {
-        const canCreateHelb = @json(Auth::user()->isAbleTo('create_helb_loans'));
         let helbTable;
-        let staffSelect;
-
-        // Initialize Select2 for staff
-        staffSelect = $('#staff_id').select2({
-            dropdownParent: $('#addHelbModal'),
-            placeholder: 'Select Staff',
-            allowClear: true
-        });
-
-        // Load staff list
-        function loadStaffList() {
-            $.ajax({
-                url: "{{ url('/ajax/deductions/helb/staff') }}",
-                type: 'GET',
-                success: function(res) {
-                    staffSelect.empty().append('<option value="">Select Staff</option>');
-                    if (res.staff && res.staff.length > 0) {
-                        res.staff.forEach(function(s) {
-                            staffSelect.append(new Option(s.text, s.id, false, false));
-                        });
-                    }
-                    staffSelect.trigger('change');
-                },
-                error: function() {
-                    toastr.error('Failed to load staff list');
-                }
-            });
-        }
-
-        if (canCreateHelb) loadStaffList();
 
         // Initialize HELB Table
         helbTable = $('#helb-table').DataTable({
@@ -267,7 +227,8 @@
         $('#helbForm').on('submit', function(e) {
             e.preventDefault();
             const id = $('#helbId').val();
-            const url = id ? `/ajax/deductions/helb/${id}` : '/ajax/deductions/helb';
+            if (!id) return; // a new loan is added on its own page
+            const url = `/ajax/deductions/helb/${id}`;
 
             const $btn = $('#saveHelbBtn');
             const $spinner = $('#helb_save_spinner');
@@ -281,15 +242,8 @@
                 _token: '{{ csrf_token() }}'
             };
 
-            // Add staff_id only for new records
-            if (!id) {
-                formData.staff_id = $('#staff_id').val();
-            }
-
-            // The reason for changing an existing loan (needed when the balance, monthly amount or start date changes)
-            if (id) {
-                formData.reason = $('#change_reason').val();
-            }
+            // The reason for the change (needed when the balance, monthly amount or start date changes)
+            formData.reason = $('#change_reason').val();
 
             $.ajax({
                 url: url,
@@ -302,7 +256,6 @@
                         toastr.success('Saved successfully');
                         $('#addHelbModal').modal('hide');
                         $('#helbForm')[0].reset();
-                        staffSelect.val(null).trigger('change');
                         helbTable.ajax.reload(null, false);
                     } else {
                         toastr.error(res.error || 'Error saving');
@@ -346,12 +299,8 @@
             $('#start_deduction_date').val(startDate);
             $('#change_reason').val('');
 
-            // Hide the staff select and remove required, ask for the reason of the change
-            $('#staff_id').removeAttr('required');
-            $('#staffSelectDiv').hide();
+            // Ask for the reason of the change
             $('#reasonDiv').show();
-
-            $('#helbModalTitle').text('Edit HELB Loan');
             $('#addHelbModal').modal('show');
         });
 
@@ -359,40 +308,7 @@
         $('#addHelbModal').on('hidden.bs.modal', function() {
             $('#helbForm')[0].reset();
             $('#helbId').val('');
-            staffSelect.val(null).trigger('change');
-            $('#staff_id').attr('required', 'required');
-            $('#staffSelectDiv').show();
             $('#reasonDiv').hide();
-            $('#helbStaffStatus').addClass('d-none').empty();
-            $('#helbModalTitle').text('Add HELB Loan');
-        });
-
-        // When a staff member is chosen, show what onboarding recorded about them and HELB (a note, not a block)
-        staffSelect.on('change', function() {
-            const staffId = $(this).val();
-            const $box = $('#helbStaffStatus').addClass('d-none').empty();
-            if (!staffId || $('#helbId').val()) return;
-            $.ajax({
-                url: '/ajax/deductions/helb/staff/' + staffId + '/status',
-                type: 'GET',
-                success: function(status) {
-                    if ($('#staff_id').val() != staffId) return; // a different person was chosen meanwhile
-                    const beneficiary = status.beneficiary === null ? 'not answered' : (status.beneficiary ? 'yes' : 'no');
-                    let certificate = 'not on file';
-                    if (status.certificate === 'on_file') certificate = 'on file';
-                    if (status.certificate === 'exception') certificate = 'waived by the HR Manager (' + (status.exception_reason || 'no reason recorded') + ')';
-                    const fine = status.beneficiary === true && status.certificate !== 'missing';
-                    const $note = $('<div class="alert py-2 mb-0 small">').addClass(fine ? 'alert-success' : 'alert-warning');
-                    $note.append($('<div>').text('On their profile: HELB loan beneficiary: ' + beneficiary + '. HELB certificate: ' + certificate + '.'));
-                    if (status.running_loan) {
-                        $note.append($('<div class="fw-semibold">').text('This staff member already has a HELB loan that is not closed.'));
-                    }
-                    if (!fine) {
-                        $note.append($('<div>').text('The profile does not show a HELB beneficiary with a certificate. You can still add the loan, but check the profile first.'));
-                    }
-                    $box.append($note).removeClass('d-none');
-                }
-            });
         });
     });
 </script>

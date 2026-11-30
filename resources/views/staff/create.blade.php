@@ -319,6 +319,16 @@ $carriedFrom = fn ($field) => $fromDraft($field) ? 'Saved with your draft' : 'Re
                                             <div class="invalid-feedback">{{ $message }}</div>
                                             @enderror
                                         </div>
+                                        {{-- Disability YES: the day the tax exemption certificate expires, and the certificate --}}
+                                        @include('staff.partials.disability-fields', [
+                                            'disability' => $val('disability'),
+                                            'expiry' => $val('disability_exemption_expiry'),
+                                            'requiredAttribute' => 'required',
+                                            'minToday' => true,
+                                            'carried' => isset($onboardingFiles['documents.disability'])
+                                                ? ['name' => $onboardingFiles['documents.disability']['name'] ?? '', 'url' => $fileUrl('documents.disability'), 'from' => $carriedFrom('documents.disability')]
+                                                : null,
+                                        ])
                                          <div class="col-md-4 mb-3">
                                             <label for="personal_email_address" class="form-label">Official Email <span class="text-danger">*</span></label>
                                             <input type="email" 
@@ -528,9 +538,9 @@ $carriedFrom = fn ($field) => $fromDraft($field) ? 'Saved with your draft' : 'Re
                                             @enderror
                                         </div>
                                          <div class="col-md-4 mb-3">
-                                            <label for="mobile_number" class="form-label">Next of Kin Mobile Number</label>
-                                            <input type="text" class="form-control @error('mobile_number') is-invalid @enderror" id="mobile_number" name="mobile_number" value="{{ $val('mobile_number') }}" placeholder="+254 7XX XXX XXX" data-mobile-format>
-                                            @error('mobile_number')
+                                            <label for="kins_mobile_number" class="form-label">Next of Kin Mobile Number</label>
+                                            <input type="text" class="form-control @error('kins_mobile_number') is-invalid @enderror" id="kins_mobile_number" name="kins_mobile_number" value="{{ $val('kins_mobile_number') }}" placeholder="+254 7XX XXX XXX" data-mobile-format>
+                                            @error('kins_mobile_number')
                                             <div class="invalid-feedback">{{ $message }}</div>
                                             @enderror
                                         </div>
@@ -690,6 +700,16 @@ $carriedFrom = fn ($field) => $fromDraft($field) ? 'Saved with your draft' : 'Re
                                                 <small class="text-muted d-block mt-1">Only the HR Manager can record an exception, with a written reason.</small>
                                                 @endif
                                                 @error('helb_exception')<div class="invalid-feedback d-block">{{ $message }}</div>@enderror
+                                            </div>
+                                        </div>
+                                        <!-- Akiba consent (optional): the signed agreement to Akiba deductions, attached once -->
+                                        <div class="col-md-6">
+                                            <div class="border rounded p-3 bg-light">
+                                                <label class="form-label fw-semibold small mb-1">Akiba Consent</label>
+                                                <input type="file" name="documents[akiba]" id="akiba_consent" class="form-control @error('documents.akiba') is-invalid @enderror" accept=".pdf,.png,.jpg,.jpeg">
+                                                @if(isset($onboardingFiles['documents.akiba']))<small class="d-block text-success">{{ $carriedFrom('documents.akiba') }}: {{ $onboardingFiles['documents.akiba']['name'] ?? '' }} <a href="{{ $fileUrl('documents.akiba') }}" target="_blank" rel="noopener">Preview</a>. Upload a file only to replace it.</small>@endif
+                                                @error('documents.akiba')<div class="invalid-feedback d-block">{{ $message }}</div>@enderror
+                                                <small class="text-muted d-block">Optional. The signed agreement to Akiba deductions, only for a staff member who is on Akiba. It can also be attached later.</small>
                                             </div>
                                         </div>
                                         <!-- Staff signature -->
@@ -1092,6 +1112,7 @@ $carriedFrom = fn ($field) => $fromDraft($field) ? 'Saved with your draft' : 'Re
 <script src="{{ asset('assets/js/staff-form-steps.js') }}?v={{ filemtime(public_path('assets/js/staff-form-steps.js')) }}"></script>
 <script src="{{ asset('assets/js/file-slot.js') }}?v={{ filemtime(public_path('assets/js/file-slot.js')) }}"></script>
 <script src="{{ asset('assets/js/staff-citizenship.js') }}?v={{ filemtime(public_path('assets/js/staff-citizenship.js')) }}"></script>
+<script src="{{ asset('assets/js/staff-disability.js') }}?v={{ filemtime(public_path('assets/js/staff-disability.js')) }}"></script>
 <script src="{{ asset('assets/js/position-role.js') }}?v={{ filemtime(public_path('assets/js/position-role.js')) }}"></script>
 <script src="{{ asset('assets/js/staff-drafts.js') }}?v={{ filemtime(public_path('assets/js/staff-drafts.js')) }}"></script>
 <script src="{{ asset('assets/js/staff-former-match.js') }}?v={{ filemtime(public_path('assets/js/staff-former-match.js')) }}"></script>

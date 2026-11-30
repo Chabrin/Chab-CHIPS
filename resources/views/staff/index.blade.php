@@ -135,7 +135,7 @@ $canCreateUsers = auth()->user()->hasPermission('create_users');
                             @permission('create_staff')
                             <a href="{{ route('staff.onboarding.index') }}" class="btn btn-outline-primary rounded-pill px-3 py-1 d-flex align-items-center gap-1">
                                 <span class="material-symbols-outlined" style="font-size: 18px;">mail</span>
-                                <span class="fw-semibold">Onboarding</span>
+                                <span class="fw-semibold">Self onboarding</span>
                             </a>
                             <a href="{{ route('staff.create') }}" class="btn btn-primary rounded-pill px-3 py-1 d-flex align-items-center gap-1 shadow-sm">
                                 <span class="material-symbols-outlined" style="font-size: 18px;">add_circle</span>

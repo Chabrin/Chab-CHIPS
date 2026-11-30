@@ -267,6 +267,78 @@ class DeductionsController extends Controller
         return response()->json($status);
     }
 
+    /** Add a HELB loan: the same form as a scheduled deduction (how it is worked out, then the schedule), without a consent form. */
+    public function helbCreate()
+    {
+        $this->requirePermission('create_helb_loans');
+
+        return view('deductions.helb_create', [
+            'staff' => Staff::where('current_status_id', '!=', 3)->orderBy('full_names')->get(['id', 'staff_number', 'full_names']),
+            'maxMonths' => HelbLoans::MAX_MONTHS,
+        ]);
+    }
+
+    /** The month-by-month schedule for what is typed so far, shown before anything is saved. */
+    public function helbPreview(Request $request)
+    {
+        $this->requirePermission('create_helb_loans');
+
+        $by = $request->input('plan_by', 'monthly');
+        $start = (string) $request->input('start_month');
+        $start = preg_match('/^\d{4}-\d{2}$/', $start) ? $start : now()->format('Y-m');
+        $result = app(HelbLoans::class)->plan(
+            (float) $request->input('loan_balance'),
+            $by === 'monthly' && $request->filled('monthly_deduction') ? (float) $request->input('monthly_deduction') : null,
+            $start,
+            $by === 'months' && $request->filled('months') ? (int) $request->input('months') : null,
+            $by === 'end' && $request->filled('end_month') ? (string) $request->input('end_month') : null
+        );
+
+        return response()->json([
+            'rows' => $result['rows'],
+            'months' => $result['months'],
+            'monthly' => $result['monthly'],
+            'last_amount' => $result['last_amount'],
+            'end_month' => $result['rows'] ? end($result['rows'])['label'] : null,
+            'problems' => $result['problems'],
+            'notes' => $result['notes'],
+        ]);
+    }
+
+    public function helbStorePlanned(Request $request)
+    {
+        $this->requirePermission('create_helb_loans');
+
+        $data = $request->validate([
+            'staff_id' => 'required|integer|exists:sys_staff,id',
+            'loan_balance' => 'required|numeric|min:0.01|max:99999999',
+            'plan_by' => 'required|in:monthly,months,end',
+            'monthly_deduction' => 'required_if:plan_by,monthly|nullable|numeric|min:0.01|max:99999999',
+            'months' => 'required_if:plan_by,months|nullable|integer|min:1|max:' . HelbLoans::MAX_MONTHS,
+            'end_month' => 'required_if:plan_by,end|nullable|date_format:Y-m',
+            'start_month' => 'required|date_format:Y-m',
+        ], [
+            'loan_balance.required' => 'Enter how much is owed to HELB.',
+            'monthly_deduction.required_if' => 'Enter the amount to take each month.',
+            'months.required_if' => 'Enter the number of months.',
+            'end_month.required_if' => 'Choose the month it should finish by.',
+        ]);
+
+        // Only the one the plan is built from counts; the others are worked out from it
+        $by = $data['plan_by'];
+        $loan = app(HelbLoans::class)->create([
+            'staff_id' => $data['staff_id'],
+            'loan_balance' => $data['loan_balance'],
+            'monthly_deduction' => $by === 'monthly' ? $data['monthly_deduction'] : null,
+            'months' => $by === 'months' ? $data['months'] : null,
+            'end_month' => $by === 'end' ? $data['end_month'] : null,
+            'start_month' => $data['start_month'],
+        ], Auth::id());
+
+        return redirect()->route('deductions.helb.show', \Illuminate\Support\Facades\Crypt::encrypt($loan->id))
+            ->with('success', 'The HELB loan is saved and will be taken from the ' . $loan->start_deduction_date->format('F Y') . ' payroll.');
+    }
+
     private function helbFind(string $encryptedId): HelbDeduction
     {
         try {

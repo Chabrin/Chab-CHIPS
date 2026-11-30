@@ -7,11 +7,14 @@ use App\Models\ScheduledDeduction;
 use App\Models\Staff;
 use App\Services\DeductionSchedule;
 use App\Services\ScheduledDeductions;
+use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 
 /**
  * Scheduled deductions (UAT A6): money a staff member owes that payroll takes a set amount a month until it is paid off.
@@ -42,6 +45,10 @@ class ScheduledDeductionsController extends Controller
         return ScheduledDeduction::with(['staff', 'type', 'creator'])->findOrFail($id);
     }
 
+    /**
+     * One row per staff member, however many deductions they have: the row adds up the deductions that match the filter and its
+     * View button opens the person's page, where each of their deductions is listed and opened on its own.
+     */
     public function index(Request $request)
     {
         $this->allow('read_scheduled_deductions');
@@ -55,22 +62,92 @@ class ScheduledDeductionsController extends Controller
         } else {
             $filter = 'all';
         }
+        $deductions = $query->get();
+
+        // The numbers in the filter box count people, because each row is a person
+        $perStatus = ScheduledDeduction::selectRaw('status, count(distinct staff_id) as n')->groupBy('status')->pluck('n', 'status');
 
         return view('deductions.scheduled.index', [
-            'deductions' => $query->get(),
+            // groupBy keeps the order the deductions came in, so the person with the newest deduction is first
+            'people' => $deductions->groupBy('staff_id')->map(fn (Collection $items) => $this->summarise($items))->values(),
+            'deductionCount' => $deductions->count(),
             'filter' => $filter,
-            'counts' => ScheduledDeduction::selectRaw('status, count(*) as n')->groupBy('status')->pluck('n', 'status'),
+            'counts' => $perStatus,
+            'openCount' => ScheduledDeduction::open()->distinct()->count('staff_id'),
+            'allCount' => ScheduledDeduction::distinct()->count('staff_id'),
             'types' => DeductionType::orderBy('name')->get(),
         ]);
     }
 
-    public function create()
+    /** What one row of the list says about a person's deductions (the ones that match the filter). */
+    private function summarise(Collection $items): array
+    {
+        $ends = $items->map(fn (ScheduledDeduction $deduction) => $deduction->end_month?->format('Y-m'))->filter();
+
+        return [
+            'staff' => $items->first()->staff,
+            'first_id' => $items->first()->id,
+            'count' => $items->count(),
+            // "Salary advance (2), Loss / damage recovery": the same type twice is said once with its count
+            'types' => $items->groupBy('type_id')->map(fn (Collection $same) => ($same->first()->type?->name ?? 'Unknown') . ($same->count() > 1 ? ' (' . $same->count() . ')' : ''))->implode(', '),
+            'notes' => $items->pluck('description')->filter()->implode(' · '),
+            'statuses' => $items->countBy('status'),
+            'total' => (float) $items->sum(fn (ScheduledDeduction $deduction) => (float) $deduction->total_amount),
+            'monthly' => (float) $items->sum(fn (ScheduledDeduction $deduction) => (float) $deduction->monthly_amount),
+            'balance' => (float) $items->sum(fn (ScheduledDeduction $deduction) => (float) $deduction->balance),
+            'ends' => $ends->max(),
+        ];
+    }
+
+    /**
+     * Everything for one person: what they owe in all, then each deduction on its own line with a button to open it, and the button to
+     * add another one (the Add form opens with this person already chosen).
+     */
+    public function person(string $staffToken)
+    {
+        $this->allow('read_scheduled_deductions');
+        $staff = Staff::findOrFail(ScheduledDeductions::staffIdFromToken($staffToken) ?? abort(404));
+
+        $lines = ScheduledDeduction::with('type')->where('staff_id', $staff->id)->orderBy('id')->get()->map(function (ScheduledDeduction $deduction) {
+            $schedule = $this->deductions->schedule($deduction);
+
+            return [
+                'deduction' => $deduction,
+                'token' => Crypt::encrypt($deduction->id),
+                'taken' => (float) $schedule['taken']->sum('amount'),
+                'months_left' => $schedule['months_left'],
+                'end_month' => $schedule['end_month'],
+            ];
+        });
+        $open = $lines->filter(fn (array $line) => $line['deduction']->isOpen())->values();
+
+        return view('deductions.scheduled.person', [
+            'staff' => $staff,
+            'open' => $open,
+            'finished' => $lines->reject(fn (array $line) => $line['deduction']->isOpen())->values(),
+            'statuses' => $open->countBy(fn (array $line) => $line['deduction']->status),
+            // What payroll takes from the pay now: the active ones, and never more than is still owed
+            'monthly' => (float) $open->filter(fn (array $line) => $line['deduction']->status === ScheduledDeduction::ACTIVE)
+                ->sum(fn (array $line) => min((float) $line['deduction']->monthly_amount, (float) $line['deduction']->balance)),
+            'owed' => (float) $open->sum(fn (array $line) => (float) $line['deduction']->balance),
+            'takenInAll' => (float) $lines->sum('taken'),
+            'hasLeft' => (int) $staff->current_status_id === 3,
+            'staffToken' => $staffToken,
+        ]);
+    }
+
+    public function create(Request $request)
     {
         $this->allow('create_scheduled_deductions');
 
+        $staff = Staff::where('current_status_id', '!=', 3)->orderBy('full_names')->get(['id', 'staff_number', 'full_names']);
+        // Opened from a person's page, the person is already chosen (a link that is not ours, or someone who has left, chooses nobody)
+        $chosen = ScheduledDeductions::staffIdFromToken($request->query('staff'));
+
         return view('deductions.scheduled.create', [
-            'staff' => Staff::where('current_status_id', '!=', 3)->orderBy('full_names')->get(['id', 'staff_number', 'full_names']),
+            'staff' => $staff,
             'types' => DeductionType::active()->orderBy('name')->get(),
+            'chosenStaff' => $staff->contains('id', $chosen) ? $chosen : null,
         ]);
     }
 
@@ -134,7 +211,8 @@ class ScheduledDeductionsController extends Controller
             ? 'The deduction is saved and will be taken from the ' . $deduction->start_month->format('F Y') . ' payroll.'
             : 'The deduction is saved and is on hold: nothing is taken until the signed consent form is added.';
 
-        return redirect()->route('scheduled-deductions.show', Crypt::encrypt($deduction->id))->with('success', $message);
+        // Back to the person's page, so a second deduction for the same person is seen next to the first
+        return redirect()->route('scheduled-deductions.staff', ScheduledDeductions::staffToken((int) $deduction->staff_id))->with('success', $message);
     }
 
     public function show(string $encryptedId)
@@ -147,7 +225,28 @@ class ScheduledDeductionsController extends Controller
             'schedule' => $this->deductions->schedule($deduction),
             'events' => $deduction->events()->with('user')->orderByDesc('id')->get(),
             'encryptedId' => $encryptedId,
+            'staffToken' => $deduction->staff ? ScheduledDeductions::staffToken((int) $deduction->staff_id) : null,
+            'theirDeductions' => ScheduledDeduction::where('staff_id', $deduction->staff_id)->count(),
         ]);
+    }
+
+    /** A report of one deduction to keep or print: who, what, how much, what has been taken, what is left and everything done to it. */
+    public function downloadPdf(string $encryptedId)
+    {
+        $this->allow('read_scheduled_deductions');
+        $deduction = $this->find($encryptedId);
+
+        $pdf = Pdf::loadView('deductions.scheduled.pdf', [
+            'deduction' => $deduction,
+            'schedule' => $this->deductions->schedule($deduction),
+            'events' => $deduction->events()->with('user')->orderBy('id')->get(),
+            'generatedBy' => Auth::user()?->name,
+            'generatedAt' => now(),
+        ])->setPaper('a4');
+
+        $name = Str::slug(($deduction->staff?->staff_number ?: 'staff') . ' ' . ($deduction->type?->name ?: 'deduction'));
+
+        return $pdf->download('scheduled-deduction-' . $name . '-' . $deduction->id . '.pdf');
     }
 
     public function storeConsent(Request $request, string $encryptedId)

@@ -43,6 +43,12 @@ class PerformanceMetrics
 
     public const FLAG_NONE = 'none';
 
+    /** @var array<string, array{days: float, hours: float, dates: array<string, float>}> */
+    private array $schedules = [];
+
+    /** @var array<int, int>|null the ids of the annual leave types */
+    private ?array $annualTypeIds = null;
+
     public function __construct(private LeaveCalendarService $calendar) {}
 
     /** The records for a review: its staff member over its cycle's period. */
@@ -90,6 +96,75 @@ class PerformanceMetrics
         return $out;
     }
 
+    /**
+     * The raw figures behind a person's items, for the organisation figures on Risk and Compliance. Totals over many people are worked out from
+     * these (total absent days over total scheduled days, and so on), never by averaging each person's percentage.
+     *
+     * @return array{scheduled_days: float, normal_hours: float, has_attendance: bool, absent_days: float, worked_hours: float, leave_allocated: float|null, leave_taken: float}
+     */
+    public function figures(Staff $staff, Carbon $periodStart, Carbon $periodEnd, ?Carbon $today = null): array
+    {
+        $today = ($today ?? Carbon::today())->copy()->startOfDay();
+        $hired = HireDate::parse($staff->getRawOriginal('hire_date'));
+
+        $from = $periodStart->copy()->startOfDay();
+        if ($hired && $hired->copy()->startOfDay()->gt($from)) {
+            $from = $hired->copy()->startOfDay();
+        }
+        $to = $periodEnd->copy()->startOfDay();
+        if ($to->gt($today)) {
+            $to = $today->copy();
+        }
+        $started = $to->gte($from);
+
+        $schedule = $started ? $this->schedule($from, $to) : ['days' => 0.0, 'hours' => 0.0, 'dates' => []];
+        $attendance = $started ? $this->attendance($staff, $from, $to) : null;
+        $has = $attendance !== null && $schedule['hours'] > 0;
+
+        $absent = 0.0;
+        if ($has) {
+            $leave = $this->leaveDates($staff, $from, $to);
+            foreach ($schedule['dates'] as $date => $weight) {
+                if (! isset($attendance[$date]) && ! isset($leave[$date])) {
+                    $absent += $weight;
+                }
+            }
+        }
+        [$allocated, $taken] = $this->annualLeaveFigures($staff, $hired, $started ? $to : $periodEnd->copy()->startOfDay());
+
+        return [
+            'scheduled_days' => (float) $schedule['days'],
+            'normal_hours' => (float) $schedule['hours'],
+            'has_attendance' => $has,
+            'absent_days' => $absent,
+            'worked_hours' => $has ? (float) array_sum($attendance) : 0.0,
+            'leave_allocated' => $allocated,
+            'leave_taken' => $taken,
+        ];
+    }
+
+    /** The year's annual leave allocation (null when there is none or no annual leave type) and the days taken from 1 January to the date. */
+    private function annualLeaveFigures(Staff $staff, ?Carbon $hired, Carbon $assessed): array
+    {
+        $year = (int) $assessed->year;
+        $annualTypes = $this->annualTypeIds ??= DB::table('sys_hr_leave_types')->get(['id', 'type_name'])
+            ->filter(fn ($type) => $this->calendar->isAnnualLeaveType($type->type_name))->pluck('id')->all();
+        if (! $annualTypes) {
+            return [null, 0.0];
+        }
+
+        $allocated = $this->calendar->calculateAnnualEntitlement($hired, $year);
+        $taken = (float) DB::table('sys_hr_leave_requests')
+            ->where('staff_id', $staff->id)
+            ->where('current_status_id', LeaveRequest::STATUS_APPROVED)
+            ->whereIn('leave_type_id', $annualTypes)
+            ->whereDate('start_date', '>=', $year.'-01-01')
+            ->whereDate('start_date', '<=', $assessed->toDateString())
+            ->selectRaw('coalesce(sum(days - coalesce(recalled_days, 0)), 0) as taken')->value('taken');
+
+        return [$allocated > 0 ? (float) $allocated : null, $taken];
+    }
+
     // ── the working calendar ──────────────────────────────────────────────
 
     /**
@@ -99,6 +174,12 @@ class PerformanceMetrics
      */
     private function schedule(Carbon $from, Carbon $to): array
     {
+        // The same for everyone employed for the whole period, so the organisation figures work it out once, not once per person
+        $key = $from->toDateString().'|'.$to->toDateString();
+        if (isset($this->schedules[$key])) {
+            return $this->schedules[$key];
+        }
+
         $weights = $this->calendar->dayWeights();
         $days = 0.0;
         $hours = 0.0;
@@ -114,7 +195,7 @@ class PerformanceMetrics
             $dates[$date->toDateString()] = $weight;
         }
 
-        return ['days' => $days, 'hours' => $hours, 'dates' => $dates];
+        return $this->schedules[$key] = ['days' => $days, 'hours' => $hours, 'dates' => $dates];
     }
 
     /**
@@ -125,6 +206,11 @@ class PerformanceMetrics
     private function attendance(Staff $staff, Carbon $from, Carbon $to): ?array
     {
         if ($staff->staff_number === null || $staff->staff_number === '') {
+            return null;
+        }
+        // Attendance is filed under the staff number as a whole number. On PostgreSQL a number like "C-001" (contract staff) cannot be compared with it
+        // and would make the query fail, so such a person simply has no attendance records.
+        if (DB::getDriverName() === 'pgsql' && ! ctype_digit(trim((string) $staff->staff_number))) {
             return null;
         }
 

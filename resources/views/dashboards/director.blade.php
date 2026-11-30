@@ -548,6 +548,7 @@
 
             @include('dashboards.leave-overview')
             @include('dashboards.contract-expiry-overview')
+            @include('dashboards.probation-overview')
         </div>
     </div>
 </div>

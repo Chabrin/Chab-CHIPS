@@ -68,5 +68,11 @@ class Contract extends Model
         return $this->hasMany(ContractElement::class, 'parent_id', 'id');
     }
 
+    /** The probation review meeting and outcome (UAT A4); none until something has happened to this contract's probation. */
+    public function probationReview()
+    {
+        return $this->hasOne(ProbationReview::class, 'contract_id');
+    }
+
 
 }

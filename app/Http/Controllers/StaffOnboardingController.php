@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use App\Services\EmployeeUploadGuard;
 use App\Services\StaffContactInput;
+use App\Services\StaffDisability;
 use App\Services\StaffOnboardingTracker;
 use App\Services\StaffResidency;
 use App\Traits\HandlesStaffSignature;
@@ -124,7 +125,9 @@ class StaffOnboardingController extends Controller
         // Country of citizenship first, then Resident or Non-resident; a work permit for anyone who is not Kenyan
         $request->merge(app(StaffResidency::class)->defaults($request->all()));
         $residencyRules = app(StaffResidency::class)->rules($request->input('nationality'));
-        $data = $request->validate($this->signatureRules() + $residencyRules + [
+        // Tax exemption: the expiry date and the certificate are both needed when the answer to Disability is YES
+        $disabilityRules = app(StaffDisability::class)->rules($request->input('disability'));
+        $data = $request->validate($this->signatureRules() + $residencyRules + $disabilityRules + [
             'full_names' => 'required|string|max:255',
             'gender' => 'required|in:Male,Female',
             'birth_date' => 'required|date|before:today',
@@ -143,6 +146,7 @@ class StaffOnboardingController extends Controller
             'sub_location' => 'nullable|string|max:255',
             'kins_names' => 'nullable|string|max:255',
             'kins_relationship' => 'required_with:kins_names|nullable|in:' . implode(',', Staff::KIN_RELATIONSHIPS),
+            'kins_mobile_number' => array_merge(['nullable', 'string', 'max:30'], $contact['kins_mobile_number'] ?? []),
             'bank_name' => 'required|integer|exists:sys_set_banks,id',
             'account_name' => 'required|string|max:255',
             'account_number' => 'required|string|max:255',
@@ -158,8 +162,10 @@ class StaffOnboardingController extends Controller
             'is_helb_beneficiary' => 'required|in:YES,NO',
             'staff_photo' => 'nullable|image|mimes:jpg,jpeg,png|max:2048',
             'data_notice_agreed' => 'accepted',
-        ], ['data_notice_agreed.accepted' => 'Please read the data protection notice and tick the box to agree.'], ['kins_names' => 'next of kin names', 'kins_relationship' => 'relationship', 'mobile_number' => 'mobile number']);
+        ], ['data_notice_agreed.accepted' => 'Please read the data protection notice and tick the box to agree.'] + StaffDisability::MESSAGES, ['kins_names' => 'next of kin names', 'kins_relationship' => 'relationship', 'mobile_number' => 'mobile number', 'kins_mobile_number' => 'next of kin mobile number'] + StaffDisability::ATTRIBUTES);
         unset($data['documents'], $data['staff_photo'], $data['signature_file'], $data['signature_data'], $data['data_notice_agreed']);
+        // An expiry date only means something while Disability is YES
+        $data = app(StaffDisability::class)->clearIfNotYes($data);
         // The old citizenship column keeps its Resident / NO answer
         $data['citizenship'] = StaffResidency::legacyCitizenship($data['residency_status']);
         // Their agreement is kept with the date, and goes onto the staff record when HR creates it
@@ -177,6 +183,8 @@ class StaffOnboardingController extends Controller
         try {
             $data['signature_path'] = $this->storeSignature($request, "staff_onboarding/{$invitation->id}");
             foreach (StaffOnboardingInvitation::DOCUMENT_TYPES as $key => $title) {
+                // The tax exemption certificate is kept only when the answer to Disability is YES
+                if ($key === 'disability' && !StaffDisability::isYes($data['disability'] ?? null)) continue;
                 $file = $request->file("documents.$key");
                 if (!$file) continue;
                 $data['onboarding_documents'][] = [
@@ -217,6 +225,7 @@ class StaffOnboardingController extends Controller
                 'Residency' => \App\Services\StaffResidency::LABELS[$data['residency_status'] ?? ''] ?? null,
                 'Work permit' => isset($data['work_permit_number']) ? trim($data['work_permit_number'] . (isset($data['work_permit_expiry']) ? ', expires ' . $data['work_permit_expiry'] : '')) : null,
                 'Disability' => $data['disability'] ?? null,
+                ...(StaffDisability::isYes($data['disability'] ?? null) ? ['Tax exemption certificate expires' => $data['disability_exemption_expiry'] ?? null] : []),
             ],
             'Contact Information' => [
                 'Mobile Number' => $data['mobile_number'] ?? null, 'Personal Email' => $data['personal_email'] ?? null,
@@ -224,6 +233,7 @@ class StaffOnboardingController extends Controller
                 'Location' => $data['location'] ?? null, 'Sub Location' => $data['sub_location'] ?? null,
                 'Next of Kin Names' => $data['kins_names'] ?? null,
                 'Next of Kin Relationship' => $data['kins_relationship'] ?? null,
+                'Next of Kin Mobile Number' => $data['kins_mobile_number'] ?? null,
             ],
             'Banking & Statutory' => [
                 'Bank' => $bank, 'Account Name' => $data['account_name'] ?? null,

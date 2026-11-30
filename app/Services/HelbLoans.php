@@ -26,6 +26,68 @@ class HelbLoans
     /** The certificate HR asks for when a staff member is added; the profile and the HELB screen read it the same way. */
     public const CERTIFICATE = 'HELB Compliance Certificate';
 
+    /** The longest a HELB loan may run (30 years): repayments are spread over far longer than other deductions. */
+    public const MAX_MONTHS = 360;
+
+    /**
+     * The month-by-month schedule for a loan from what HR gave: the total owed, a start month and either the monthly amount, the number of
+     * months or the month it should finish by (the others are worked out). Nothing is saved.
+     *
+     * @return array{rows: array, months: int, monthly: float, last_amount: float, end_month: ?string, problems: string[], notes: string[]}
+     */
+    public function plan(float $total, ?float $monthly, string $startMonth, ?int $months = null, ?string $endMonth = null): array
+    {
+        return DeductionSchedule::build($total, $monthly, self::firstOfMonth($startMonth)->toDateString(), $months, $endMonth, self::MAX_MONTHS);
+    }
+
+    /**
+     * Add a HELB loan the way a scheduled deduction is added: HR says how the deduction is worked out (by the monthly amount, the number of
+     * months or the end month) and the schedule is worked out from that. A staff member can have one running loan at a time.
+     *
+     * @param  array{staff_id: int|string, loan_balance: float|string, monthly_deduction?: float|string|null, months?: int|string|null, end_month?: ?string, start_month: string}  $data
+     */
+    public function create(array $data, ?int $userId): HelbDeduction
+    {
+        $staff = Staff::find($data['staff_id']);
+        if (!$staff) {
+            throw ValidationException::withMessages(['staff_id' => ['Choose a staff member.']]);
+        }
+        if (HelbDeduction::where('staff_id', $staff->id)->where('cleared', 0)->where('suspended', 0)->exists()) {
+            throw ValidationException::withMessages(['staff_id' => ['This staff member already has a HELB loan that is running. Close it, or pause it, before adding another.']]);
+        }
+
+        $monthly = isset($data['monthly_deduction']) && $data['monthly_deduction'] !== '' ? (float) $data['monthly_deduction'] : null;
+        $months = isset($data['months']) && $data['months'] !== '' ? (int) $data['months'] : null;
+        $plan = $this->plan((float) $data['loan_balance'], $monthly, $data['start_month'], $months, $data['end_month'] ?? null);
+        if ($plan['problems']) {
+            throw ValidationException::withMessages(['schedule' => $plan['problems']]);
+        }
+
+        return DB::transaction(function () use ($data, $userId, $staff, $plan) {
+            $loan = new HelbDeduction();
+            $loan->date_time = now();
+            $loan->created_by_id = $userId;
+            $loan->staff_id = $staff->id;
+            $loan->loan_balance = round((float) $data['loan_balance'], 2);
+            $loan->monthly_deduction = $plan['monthly'];
+            $loan->start_deduction_date = self::firstOfMonth($data['start_month'])->toDateString();
+            $loan->current_status_id = 1;
+            $loan->cleared = 0;
+            $loan->suspended = 0;
+            $loan->save();
+            $this->log($loan, 'created', null, $userId, 'KES ' . number_format($loan->loan_balance, 2) . ' owed, KES ' . number_format($plan['monthly'], 2) . ' a month for '
+                . $plan['months'] . ' months from ' . $plan['rows'][0]['label'] . ' to ' . end($plan['rows'])['label']);
+
+            return $loan;
+        });
+    }
+
+    /** The first day of the month a date (or Y-m) falls in. */
+    public static function firstOfMonth(string $value): CarbonImmutable
+    {
+        return CarbonImmutable::parse(strlen($value) === 7 ? $value . '-01' : $value)->startOfMonth();
+    }
+
     public function log(HelbDeduction $loan, string $event, ?string $reason, ?int $userId, ?string $details = null): void
     {
         HelbDeductionEvent::create([
@@ -189,7 +251,7 @@ class HelbLoans
             }
         }
 
-        $plan = DeductionSchedule::build($balance, $monthly, $next->toDateString());
+        $plan = DeductionSchedule::build($balance, $monthly, $next->toDateString(), null, null, self::MAX_MONTHS);
 
         return ['rows' => $plan['rows'], 'months_left' => $plan['months'], 'end_month' => $plan['end_month'], 'problems' => $plan['problems']];
     }

@@ -29,6 +29,12 @@ class StaffDraftsController extends Controller
 
     private const MAX_FIELD_LENGTH = 5000;
 
+    /**
+     * Documents HR attaches on the Add Staff form that the staff member is never asked for in the onboarding link, so they are not in
+     * StaffOnboardingInvitation::DOCUMENT_TYPES. The name is the document type StaffController saves the file as.
+     */
+    private const HR_ONLY_DOCUMENT_TYPES = ['akiba' => 'Akiba Consent'];
+
     private function authorizeStaffCreation(): void
     {
         abort_unless(auth()->user()?->hasPermission('create_staff'), 403);
@@ -78,6 +84,8 @@ class StaffDraftsController extends Controller
             'documents.contract' => 'nullable|file|mimes:pdf|max:5120',
             'documents.cv' => 'nullable|file|mimes:pdf,doc,docx|max:5120',
             'documents.academic' => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:5120',
+            'documents.disability' => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:5120',
+            'documents.akiba' => 'nullable|file|mimes:pdf,png,jpg,jpeg|max:5120',
         ], [
             'photo.uploaded' => 'The staff photo could not be received. Choose a smaller file.',
             'documents.*.uploaded' => 'A document could not be received. Choose a smaller file.',
@@ -95,6 +103,7 @@ class StaffDraftsController extends Controller
         $typedSomething = count(array_diff_key($fields, array_flip(self::FILLED_BY_THE_FORM))) > 0;
         $attachedSomething = $request->hasFile('photo') || $request->hasFile('documents.national_id') || $request->hasFile('documents.kra_pin')
             || $request->hasFile('documents.contract') || $request->hasFile('documents.cv') || $request->hasFile('documents.academic')
+            || $request->hasFile('documents.disability') || $request->hasFile('documents.akiba')
             || $this->hasSignatureInput($request) || ($draft && $draft->files());
         if (!$typedSomething && !$attachedSomething) {
             return response()->json(['success' => false, 'message' => 'There is nothing to save yet. Fill in something first.'], 422);
@@ -183,20 +192,21 @@ class StaffDraftsController extends Controller
      */
     private function replaceUploads(Request $request, StaffDraft $draft, array $files): array
     {
-        $keep = function (string $field, string $path, ?string $name, ?int $size, ?string $mime) use (&$files, $draft) {
+        $documentTypes = StaffOnboardingInvitation::DOCUMENT_TYPES + self::HR_ONLY_DOCUMENT_TYPES;
+        $keep = function (string $field, string $path, ?string $name, ?int $size, ?string $mime) use (&$files, $draft, $documentTypes) {
             if (isset($files[$field])) {
                 Storage::disk('local')->delete($files[$field]['path']);
             }
             $entry = ['path' => $path, 'name' => $name ?: basename($path), 'size' => $size, 'mime' => $mime];
             $label = Str::after($field, 'documents.');
-            if ($field !== 'photo' && $field !== 'signature' && isset(StaffOnboardingInvitation::DOCUMENT_TYPES[$label])) {
-                $entry['type_name'] = StaffOnboardingInvitation::DOCUMENT_TYPES[$label];
+            if ($field !== 'photo' && $field !== 'signature' && isset($documentTypes[$label])) {
+                $entry['type_name'] = $documentTypes[$label];
             }
             $files[$field] = $entry;
         };
 
         $uploads = ['photo' => 'photo'];
-        foreach (array_keys(StaffOnboardingInvitation::DOCUMENT_TYPES) as $key) {
+        foreach (array_keys($documentTypes) as $key) {
             $uploads["documents.$key"] = "documents.$key";
         }
         foreach ($uploads as $field => $inputName) {
