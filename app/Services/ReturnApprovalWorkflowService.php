@@ -10,8 +10,8 @@ use Illuminate\Support\Facades\DB;
  * the final approval.
  *
  * A level is made of seats. A seat is a named user (their id), the manager of the return's zone ('zone_manager') or
- * everybody holding a role ('role:ID'). Who may act is worked out when the return is opened or acted on, from the
- * workflow as it is then, so changing an approver or the holder of a position works on returns already waiting.
+ * everybody holding a role ('role:ID'). Each return keeps its published route; users holding those saved seats are
+ * resolved when it is opened or acted on, so staff changes do not require rewriting approval history.
  *
  * A return waiting for approval has one row in cb_approval_items. cb_item_approvers records the field officer who
  * forwarded at level 1 and each user who reviewed it. Older histories also retain the original level 0 initiator.
@@ -31,7 +31,20 @@ class ReturnApprovalWorkflowService
      *
      * @return array level number => list of seats (user id, 'zone_manager' or 'role:ID')
      */
-    public function levels(): array {
+    public function levels(?object $approvalItem = null): array {
+        $setup = app(ReturnApprovalSetupService::class);
+        if ($setup->available()) {
+            if ($approvalItem) {
+                $return = DB::table('cb_returns_summary')->where('id', $approvalItem->item_id)->first();
+                if (!$return || (string) $return->return_code !== (string) $approvalItem->item_reference) throw new ReturnApprovalException('Approval records do not match this return.');
+                return $setup->forReturn($return)->levels();
+            }
+            return $setup->current()->levels();
+        }
+        return $this->legacyLevels();
+    }
+
+    public function legacyLevels(): array {
         $workflow = $this->workflow();
 
         $rows = DB::table('workflow_approvers')
@@ -136,18 +149,17 @@ class ReturnApprovalWorkflowService
     /**
      * The number of levels a return goes through, as the workflow is now.
      */
-    public function totalLevels(): int {
-        return count($this->levels());
+    public function totalLevels(?object $approvalItem = null): int {
+        return count($this->levels($approvalItem));
     }
 
     /**
-     * The level a return is at, held to the workflow as it is now: a return that was waiting at level 3 or 4 when the
-     * workflow had more levels is at the last level of a shorter workflow, so it can still be given its final approval.
+     * The current level, bounded by the route saved on this return. Older records without version storage use the legacy route.
      *
      * @param object $approvalItem the cb_approval_items row
      */
     public function effectiveLevel(object $approvalItem): int {
-        return max(1, min((int) $approvalItem->current_level, $this->totalLevels()));
+        return max(1, min((int) $approvalItem->current_level, $this->totalLevels($approvalItem)));
     }
 
     /**
@@ -155,8 +167,8 @@ class ReturnApprovalWorkflowService
      *
      * @param int $level
      */
-    public function isFinalLevel(int $level): bool {
-        return $level >= $this->totalLevels();
+    public function isFinalLevel(int $level, ?object $approvalItem = null): bool {
+        return $level >= $this->totalLevels($approvalItem);
     }
 
     /**
@@ -168,7 +180,7 @@ class ReturnApprovalWorkflowService
      */
     public function eligibleUserIds(object $approvalItem, int $level): array {
         $ids = [];
-        foreach ($this->levels()[$level] ?? [] as $seat) {
+        foreach ($this->levels($approvalItem)[$level] ?? [] as $seat) {
             if (is_int($seat)) {
                 $ids[] = $seat;
             } elseif ($seat === self::SEAT_FIELD_OFFICER) {
@@ -179,7 +191,12 @@ class ReturnApprovalWorkflowService
                 $ids = array_merge($ids, DB::table('cb_role_user')->where('role_id', (int) substr($seat, strlen(self::SEAT_ROLE_PREFIX)))->pluck('user_id')->map(fn ($id) => (int) $id)->all());
             }
         }
-
+        $setup = app(ReturnApprovalSetupService::class);
+        if ($setup->available() && in_array(self::SEAT_ZONE_MANAGER, $this->levels($approvalItem)[$level] ?? [], true)) {
+            $return = DB::table('cb_returns_summary')->where('id', $approvalItem->item_id)->first();
+            $role = $setup->forReturn($return)->steps[$level - 1]['role_id'] ?? null;
+            if ($role) $ids = DB::table('cb_role_user')->where('role_id', $role)->whereIn('user_id', $ids)->pluck('user_id')->map(fn ($id) => (int) $id)->all();
+        }
         return array_values(array_unique($ids));
     }
 
@@ -192,7 +209,7 @@ class ReturnApprovalWorkflowService
      */
     public function levelLabel(object $approvalItem, int $level): string {
         $labels = [];
-        foreach ($this->levels()[$level] ?? [] as $seat) {
+        foreach ($this->levels($approvalItem)[$level] ?? [] as $seat) {
             if (is_int($seat)) {
                 $labels[] = (string) (DB::table('josya_users')->where('id', $seat)->value('name') ?? ('User ' . $seat));
             } elseif ($seat === self::SEAT_FIELD_OFFICER) {
@@ -264,7 +281,7 @@ class ReturnApprovalWorkflowService
      * @return string|null
      */
     public function blockedReason(object $approvalItem, int $level): ?string {
-        if (!in_array(self::SEAT_ZONE_MANAGER, $this->levels()[$level] ?? [], true)) {
+        if (!in_array(self::SEAT_ZONE_MANAGER, $this->levels($approvalItem)[$level] ?? [], true)) {
             return null;
         }
 
@@ -316,8 +333,10 @@ class ReturnApprovalWorkflowService
             return 'Approval records do not match this return. Review the records before approving.';
         }
         $access = app(ReturnAccessService::class);
-        if ($level === 1) return 'The assigned field officer completes level 1 using Forward to zone manager.';
-        if (!$access->canApproveDirectly($userId)) {
+        if ($level === 1) return 'The assigned field officer completes level 1 by forwarding the return for approval.';
+        if (app(ReturnApprovalSetupService::class)->available()) {
+            if (!app(ReturnApprovalSetupService::class)->userCanReview($userId)) return 'You need the Returns List module and review_client_returns permission to review returns.';
+        } elseif (!$access->canApproveDirectly($userId)) {
             $roles = $access->roles($userId);
             if ($level === 2 && (!in_array('zone_manager', $roles, true) || !in_array($userId, $this->zoneManagerUserIds((string) $approvalItem->item_reference), true))) {
                 return 'Only the property\'s zone manager can verify the return at level 2.';
@@ -339,6 +358,7 @@ class ReturnApprovalWorkflowService
     public function assertSomeoneCanAct(object $approvalItem, int $level): void {
         $excluded = array_merge([(int) $approvalItem->initiated_by], $this->earlierActorIds((int) $approvalItem->id, $level));
         $candidates = array_diff($this->eligibleUserIds($approvalItem, $level), $excluded);
+        if (app(ReturnApprovalSetupService::class)->available()) $candidates = array_filter($candidates, fn ($id) => app(ReturnApprovalSetupService::class)->userCanReview((int) $id));
 
         if (empty($candidates)) {
             throw new ReturnApprovalException($this->blockedReason($approvalItem, $level) ?? "Nobody can act on this return at level {$level}: the people who hold it are the one who generated the return or who already checked it. Add another person or position for level {$level} under Accounting > Approvals.");
@@ -483,7 +503,7 @@ class ReturnApprovalWorkflowService
     public function zoneRefusal(int $propertyId): ?string {
         $access = app(ReturnAccessService::class);
         $userId = (int) auth()->id();
-        if (!$access->canForward($userId)) return 'Only field officers can forward returns to the zone manager.';
+        if (!$access->canForward($userId)) return 'Only field officers can forward returns for approval.';
         return $access->fieldOfficerOwnsProperty($userId, $propertyId) ? null : 'Only the assigned field officer can forward this property\'s returns.';
     }
 
@@ -525,8 +545,12 @@ class ReturnApprovalWorkflowService
             if (!$locked || ($message = $this->forwardRefusal($locked))) throw new ReturnApprovalException($message ?? 'Return not found.');
             $access = app(ReturnAccessService::class);
             if (!$access->canForward($userId) || !$access->fieldOfficerOwnsProperty($userId, $propertyId)) throw new ReturnApprovalException('Only the assigned field officer can forward this property\'s returns.');
-            $total = $this->totalLevels();
-            if ($total !== 3 || ($this->levels()[1] ?? []) !== [self::SEAT_FIELD_OFFICER]) throw new ReturnApprovalException('Configure the field officer, zone manager and internal auditor return workflow first.');
+            if (app(ReturnApprovalSetupService::class)->available() && empty($locked->return_workflow_version_id)) {
+                DB::table('cb_returns_summary')->where('id', $locked->id)->update(['return_workflow_version_id' => app(ReturnApprovalSetupService::class)->current()->id]);
+            }
+            $routeItem = (object) ['item_id' => $locked->id, 'item_reference' => $locked->return_code];
+            $total = $this->totalLevels($routeItem);
+            if ($total < 2 || ($this->levels($routeItem)[1] ?? []) !== [self::SEAT_FIELD_OFFICER]) throw new ReturnApprovalException('Configure field officer forwarding followed by at least one approval step.');
             $item = DB::table('cb_approval_items')->where('item_type', self::ITEM_TYPE)->where('item_id', $locked->id)->lockForUpdate()->first();
             if (!$item) {
                 $id = DB::table('cb_approval_items')->insertGetId([
@@ -540,7 +564,7 @@ class ReturnApprovalWorkflowService
             $this->assertSomeoneCanAct($item, 2);
             DB::table('cb_approval_actions')->insert([
                 'approval_item_id' => $item->id, 'item_approver_id' => $actor, 'actor_id' => $userId,
-                'from_level' => 1, 'to_level' => 2, 'action' => 'Forwarded', 'comments' => 'Field officer completed level 1 and forwarded to the zone manager.',
+                'from_level' => 1, 'to_level' => 2, 'action' => 'Forwarded', 'comments' => 'Field officer completed level 1 and forwarded for approval to ' . $this->levelLabel($item, 2) . '.',
                 'action_timestamp' => now(), 'ip_address' => $ipAddress,
                 'sequence_number' => (int) DB::table('cb_approval_actions')->where('approval_item_id', $item->id)->max('sequence_number') + 1,
                 'is_current' => 1, 'created_at' => now(), 'updated_at' => now(),
@@ -555,9 +579,9 @@ class ReturnApprovalWorkflowService
      * @param int $level
      * @return string Verify or Approve
      */
-    public function actionLabel(int $level): string {
-        if ($level === 1) return 'Forward to zone manager';
-        return self::labelFor($level, $this->totalLevels());
+    public function actionLabel(int $level, ?object $approvalItem = null): string {
+        if ($level === 1) return in_array(self::SEAT_ZONE_MANAGER, $this->levels($approvalItem)[2] ?? [], true) ? 'Forward to zone manager' : 'Forward for approval';
+        return self::labelFor($level, $this->totalLevels($approvalItem));
     }
 
     /**

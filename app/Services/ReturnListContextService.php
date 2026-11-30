@@ -21,6 +21,13 @@ class ReturnListContextService
             $levels = [];
         }
         $labels = $this->approverLabels($returns, $levels);
+        if (app(ReturnApprovalSetupService::class)->available()) {
+            $versions = \App\Models\ReturnApprovalWorkflowVersion::whereIn('id', $returns->pluck('return_workflow_version_id')->filter())->get();
+            foreach ($versions as $version) {
+                $savedReturns = $returns->filter(fn ($r) => (int) $r->return_workflow_version_id === (int) $version->id);
+                $labels = array_replace($labels, $this->approverLabels($savedReturns, $version->levels()));
+            }
+        }
         $decorate = function (array $row) use ($labels): array {
             $row['next_approver'] = in_array($row['status_key'], ['draft', 'awaiting', 'returned'], true) && $row['current_level']
                 ? ($labels[$row['return_code']][$row['current_level']] ?? 'Approver configuration needs review') : null;
@@ -31,7 +38,8 @@ class ReturnListContextService
             $row['children'] = array_map($decorate, $row['children']);
         }
         unset($row);
-        $result['approval_levels'] = array_keys($levels);
+        $maximum = max(count($levels), (int) $visible->max('total_levels'));
+        $result['approval_levels'] = $maximum ? range(1, $maximum) : [];
         // Keep historical levels available when the active workflow has not been configured.
         if (!$levels) {
             $max = (int) $visible->max('total_levels');
@@ -48,7 +56,9 @@ class ReturnListContextService
         $seats = collect($levels)->flatten();
         $names = DB::table('josya_users')->whereIn('id', $seats->filter(fn ($seat) => is_int($seat)))->pluck('name', 'id');
         $roleIds = $seats->filter(fn ($seat) => is_string($seat) && str_starts_with($seat, 'role:'))->map(fn ($seat) => (int) substr($seat, 5));
-        $roles = DB::table('cb_roles')->whereIn('id', $roleIds)->pluck('name', 'id');
+        $roles = app(ReturnApprovalSetupService::class)->available()
+            ? DB::table('cb_roles')->whereIn('id', $roleIds)->get(['id', 'name', 'display_name'])->mapWithKeys(fn ($r) => [$r->id => $r->display_name ?: $r->name])
+            : DB::table('cb_roles')->whereIn('id', $roleIds)->pluck('name', 'id');
         $managers = collect();
         $officers = collect();
         if ($seats->contains('field_officer')) {

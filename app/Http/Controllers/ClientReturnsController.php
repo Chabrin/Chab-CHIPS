@@ -103,6 +103,8 @@ class ClientReturnsController extends Controller
             if ($request->filled('generation')) {
                 $query->whereIn('id', $request->session()->get('returns_generation.' . $request->input('generation'), []));
             }
+            $reviewQuery = clone $query;
+            $reviewReturnIds = $hasGlobalRole ? [] : app(\App\Services\ReturnApprovalSetupService::class)->reviewReturnIds((int) $userId, (int) $year, (int) $month);
             //count of lines for sorting in datatable
 
             // Role-based filtering: non-global users only see returns for properties assigned to them
@@ -190,6 +192,7 @@ class ClientReturnsController extends Controller
             $returns = $query->orderBy('property_code')
                 ->orderBy('landlord_code')
                 ->get();
+            if ($reviewReturnIds) $returns = $returns->merge($reviewQuery->whereIn('id', $reviewReturnIds)->get())->unique('id')->sortBy('property_code')->values();
             //log count of returns fetched
             Log::info("Fetched {$returns->count()} returns for year={$year}, month={$month}, user_id={$userId}");
 
@@ -199,7 +202,7 @@ class ClientReturnsController extends Controller
             } catch (ReturnApprovalException $e) {
                 $levels = null;
             }
-            $list = app(ReturnListService::class)->present($returns, $allowedPropertyCodes, $levels);
+            $list = app(ReturnListService::class)->present($returns, $allowedPropertyCodes, $levels, $reviewReturnIds);
             return response()->json(['success' => true] + app(\App\Services\ReturnListContextService::class)->enrich($list, $levels));
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
@@ -1385,7 +1388,7 @@ class ClientReturnsController extends Controller
             }
         }
 
-        return [true, 'Return ' . implode(' and ', $forwarded) . ' forwarded to the manager.', $forwardedIds];
+        return [true, 'Return ' . implode(' and ', $forwarded) . ' forwarded for approval.', $forwardedIds];
     }
 
     /**

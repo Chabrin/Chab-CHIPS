@@ -334,7 +334,7 @@
                                     </div>
                                 </div>
                                 <button type="button" class="btn btn-primary btn-sm" id="forward-btn" style="display: none;">
-                                    <i class="fa fa-share me-1"></i> Forward to zone manager
+                                    <i class="fa fa-share me-1"></i> <span class="js-forward-label">Forward for approval</span>
                                 </button>
                             </div><!-- /approvals-content -->
                         </div><!-- /tab-content -->
@@ -778,10 +778,12 @@
                         }
                         $('#approvals-main-content').show();
                         $('#forward-btn').toggle(!!data.can_forward);
+                        $('.js-forward-label').text(data.forward_label || 'Forward for approval');
                         approvalsLoaded = true;
                     } else {
                         $('#approvals-no-workflow-msg').text(response.message || 'No approval workflow found');
                         $('#forward-btn').toggle(!!(response.draft && response.can_forward));
+                        $('.js-forward-label').text(response.forward_label || 'Forward for approval');
                         $('#approvals-no-workflow').show();
                     }
                 },

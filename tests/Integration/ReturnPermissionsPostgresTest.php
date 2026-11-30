@@ -29,7 +29,7 @@ class ReturnPermissionsPostgresTest extends TestCase
         DB::statement('CREATE TEMP TABLE cb_roles (id bigint, name text, is_global boolean) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE cb_role_user (user_id bigint, role_id bigint) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE sys_user_staff_links (user_id bigint, staff_id bigint) ON COMMIT DROP');
-        DB::statement('CREATE TEMP TABLE sys_set_zones (id bigint, zone_manager_id bigint) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE sys_set_zones (id bigint, zone_manager_id bigint, zone_name text) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE josya_users (id bigint, name text, email text) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE approval_workflows (id bigint, workflow_name text, status int) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE workflow_approvers (id bigserial, workflow_id bigint, approval_level int, approver_id bigint, position_type text, role_id bigint, is_active int, is_final int DEFAULT 0, added_on timestamp) ON COMMIT DROP');
@@ -437,5 +437,290 @@ class ReturnPermissionsPostgresTest extends TestCase
         $this->assertSame(403, $response->getStatusCode());
         $this->assertSame(0, DB::table('cb_approval_actions')->count());
         $this->assertSame(0, (int) ReturnSummary::findOrFail(1)->approved_status);
+    }
+
+    private function flexiblePermissionTables(): void
+    {
+        DB::statement('ALTER TABLE cb_roles ADD COLUMN display_name text');
+        DB::statement('UPDATE cb_roles SET display_name = name');
+        DB::statement('ALTER TABLE josya_users ADD COLUMN block int DEFAULT 0');
+        DB::statement('ALTER TABLE sys_pm_clients ADD COLUMN names text');
+        DB::statement('CREATE TEMP TABLE cb_permissions (id bigserial PRIMARY KEY, name text, display_name text, description text, module_id bigint, created_at timestamp, updated_at timestamp) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE cb_permission_role (role_id bigint, permission_id bigint) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE cb_permission_user (permission_id bigint, user_id bigint, user_type text) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE cb_sub_modules (id bigint, module_id bigint, sub_module_url text) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE cb_sub_module_permissions (role_id bigint, sub_module_id bigint, added_by text, added_on timestamp) ON COMMIT DROP');
+        DB::table('cb_sub_modules')->insert([['id' => 98, 'module_id' => 1, 'sub_module_url' => '/returns/list'], ['id' => 202, 'module_id' => 2, 'sub_module_url' => '/approvals/setup']]);
+        $manage = DB::table('cb_permissions')->insertGetId(['name' => 'update_approval_workflows']);
+        DB::table('cb_permission_role')->insert(['role_id' => 1, 'permission_id' => $manage]);
+        DB::table('cb_sub_module_permissions')->insert(['role_id' => 1, 'sub_module_id' => 202]);
+        foreach ([5, 6] as $role) DB::table('cb_sub_module_permissions')->insert(['role_id' => $role, 'sub_module_id' => 98]);
+    }
+
+    private function enableFlexibleReturns(): \App\Services\ReturnApprovalSetupService
+    {
+        $this->flexiblePermissionTables();
+        // Exercise the real migration against connection-local temporary tables only.
+        DB::statement('ALTER TABLE cb_returns_summary DROP COLUMN return_workflow_version_id');
+        (require database_path('migrations/2026_11_30_170000_version_return_approval_workflows.php'))->up();
+        return app(\App\Services\ReturnApprovalSetupService::class);
+    }
+
+    private function setupUser(int $id = 1): \App\Models\User
+    {
+        return \App\Models\User::findOrFail($id);
+    }
+
+    private function grantReturnReview(int $role): void
+    {
+        DB::table('cb_sub_module_permissions')->insert(['role_id' => $role, 'sub_module_id' => 98]);
+        DB::table('cb_permission_role')->insert(['role_id' => $role,
+            'permission_id' => DB::table('cb_permissions')->where('name', 'review_client_returns')->value('id')]);
+    }
+
+    private function newFlexibleReturn(?int $id = null): ReturnSummary
+    {
+        $id ??= (int) ReturnSummary::max('id') + 1;
+        $return = new ReturnSummary(['return_code' => 'RETURN-' . $id, 'property_code' => 'P1',
+            'return_type' => 'MAINRETURN', 'landlord_code' => 'LAN-OLD', 'return_period' => 202611,
+            'year' => 2026, 'month' => 11, 'approved_status' => 0, 'paid_status' => 0, 'voucher_generated' => '0']);
+        $return->id = $id;
+        $return->save();
+        return $return;
+    }
+
+    public function test_flexible_migration_preserves_financial_fields_and_current_approval_history(): void
+    {
+        $id = $this->item(3);
+        app(ReturnApprovalWorkflowService::class)->recordActor($id, 2, 5, 'Approved');
+        $before = ReturnSummary::findOrFail(1)->getAttributes();
+        $actors = DB::table('cb_item_approvers')->get()->toJson();
+        $this->enableFlexibleReturns();
+        $after = ReturnSummary::findOrFail(1)->getAttributes();
+        unset($before['return_workflow_version_id'], $after['return_workflow_version_id']);
+        $this->assertSame($before, $after);
+        $this->assertSame($actors, DB::table('cb_item_approvers')->get()->toJson());
+        $this->assertSame(1, ReturnSummary::findOrFail(1)->return_workflow_version_id);
+        $this->assertSame(3, DB::table('cb_approval_items')->value('current_level'));
+        $this->assertSame(1, \App\Models\ReturnApprovalWorkflowVersion::count());
+    }
+
+    public function test_publishing_requires_setup_access_and_preexisting_review_access_for_selected_roles(): void
+    {
+        $setup = $this->enableFlexibleReturns();
+        try { $setup->publish([4], 1, $this->setupUser(4)); $this->fail('Unauthorised setup published'); }
+        catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) { $this->assertSame(403, $e->getStatusCode()); }
+        try { $setup->publish([4], 1, $this->setupUser()); $this->fail('Role without access selected'); }
+        catch (\Illuminate\Validation\ValidationException $e) { $this->assertArrayHasKey('steps', $e->errors()); }
+        $this->assertSame(1, \App\Models\ReturnApprovalWorkflowVersion::count());
+        $this->assertFalse($setup->roleCanReview(4));
+        $this->grantReturnReview(4);
+        $version = $setup->publish([4], 1, $this->setupUser());
+        $this->assertSame([1 => ['field_officer'], 2 => ['role:4']], $version->levels());
+        $this->assertSame(2, $version->number);
+        $this->assertNotNull(app(ReturnAccessService::class)->generationRefusal(4, 1));
+    }
+
+    public function test_new_returns_get_new_route_while_drafts_and_in_progress_returns_keep_saved_route(): void
+    {
+        $setup = $this->enableFlexibleReturns();
+        $oldSteps = $setup->current()->steps;
+        $this->grantReturnReview(4);
+        $setup->publish([6, 5, 4], 1, $this->setupUser());
+        $old = ReturnSummary::findOrFail(1);
+        $new = $this->newFlexibleReturn();
+        $workflow = app(ReturnApprovalWorkflowService::class);
+        $workflow->forward($old, 3, null);
+        $workflow->forward($new, 3, null);
+        $items = DB::table('cb_approval_items')->orderBy('item_id')->get();
+        $this->assertSame(3, $workflow->totalLevels($items[0]));
+        $this->assertSame(4, $workflow->totalLevels($items[1]));
+        $this->assertNull($workflow->actorRefusal($items[0], 2, 5));
+        $this->assertNull($workflow->actorRefusal($items[1], 2, 6));
+        $this->assertNotNull($workflow->actorRefusal($items[1], 2, 5));
+        $this->assertSame($oldSteps, \App\Models\ReturnApprovalWorkflowVersion::findOrFail(1)->steps);
+        $setup->publish([4], 2, $this->setupUser());
+        $this->assertSame(4, $workflow->totalLevels($items[1]));
+        $this->assertSame(1, $old->fresh()->return_workflow_version_id);
+        $this->assertSame(2, $new->fresh()->return_workflow_version_id);
+    }
+
+    public function test_custom_role_can_finally_approve_a_two_level_route_without_hardcoded_ia_check(): void
+    {
+        $setup = $this->enableFlexibleReturns();
+        $this->grantReturnReview(4);
+        $setup->publish([4], 1, $this->setupUser());
+        $return = $this->newFlexibleReturn();
+        $workflow = app(ReturnApprovalWorkflowService::class);
+        $workflow->forward($return, 3, null);
+        $item = DB::table('cb_approval_items')->first();
+        $this->assertSame(2, (int) $item->total_levels);
+        $this->assertSame('Forward for approval', $workflow->actionLabel(1, $item));
+        $this->assertSame('Approve', $workflow->actionLabel(2, $item));
+        Auth::shouldReceive('id')->andReturn(4);
+        Auth::shouldReceive('user')->andReturn($this->setupUser(4));
+        $posting = Mockery::mock(ReturnPostingService::class);
+        $posting->shouldReceive('postApproval')->once()->withArgs(fn ($r, $user) => (int) $r->id === (int) $return->id && (int) $r->approved_status === 1 && $user === 4);
+        $posting->shouldReceive('finaliseMasterIfReady')->once();
+        $controller = new ReturnsApprovalController($workflow, $posting);
+        $response = $controller->approveReturn(encrypt($return->id), Request::create('/unused', 'POST'));
+        $this->assertSame(200, $response->getStatusCode(), json_encode($response->getData(true)));
+        $this->assertSame(1, (int) $return->fresh()->approved_status);
+    }
+
+    public function test_reordered_four_level_route_verifies_until_the_configured_last_role(): void
+    {
+        $setup = $this->enableFlexibleReturns(); $this->grantReturnReview(4);
+        $setup->publish([6, 5, 4], 1, $this->setupUser());
+        $return = $this->newFlexibleReturn();
+        $workflow = app(ReturnApprovalWorkflowService::class); $workflow->forward($return, 3, null);
+        $user = 6;
+        Auth::shouldReceive('id')->andReturnUsing(function () use (&$user) { return $user; });
+        Auth::shouldReceive('user')->andReturnUsing(function () use (&$user) { return $this->setupUser($user); });
+        $posting = Mockery::mock(ReturnPostingService::class);
+        $posting->shouldReceive('postApproval')->once()->withArgs(fn ($r, $id) => $id === 4 && (int) $r->approved_status === 1);
+        $posting->shouldReceive('finaliseMasterIfReady')->once();
+        $controller = new ReturnsApprovalController($workflow, $posting);
+        foreach ([6, 5, 4] as $index => $actor) {
+            $user = $actor;
+            $response = $controller->getReturnApprovals(encrypt($return->id));
+            $this->assertSame(200, $response->getStatusCode(), json_encode($response->getData(true)));
+            $data = $response->getData(true)['data'];
+            $this->assertSame($index === 2 ? 'Approve' : 'Verify', $data['action_label']);
+            $response = $controller->approveReturn(encrypt($return->id), Request::create('/unused', 'POST'));
+            $this->assertSame(200, $response->getStatusCode(), json_encode($response->getData(true)));
+        }
+        $this->assertSame([1, 2, 3, 4], DB::table('cb_item_approvers')->orderBy('approver_level')->pluck('approver_level')->all());
+        $this->assertSame(1, (int) $return->fresh()->approved_status);
+    }
+
+    public function test_directors_and_accountants_can_approve_at_every_pending_stage_of_a_custom_route(): void
+    {
+        $setup = $this->enableFlexibleReturns(); $this->grantReturnReview(4);
+        $setup->publish([6, 5, 4], 1, $this->setupUser());
+        $posting = Mockery::mock(ReturnPostingService::class);
+        $posting->shouldReceive('postApproval')->times(8); $posting->shouldReceive('finaliseMasterIfReady')->times(8);
+        $service = new DirectReturnApprovalService(app(ReturnAccessService::class), app(ReturnApprovalWorkflowService::class), $posting);
+        foreach ([1, 2] as $actor) foreach (range(1, 4) as $level) {
+            $return = $this->newFlexibleReturn();
+            DB::table('cb_approval_items')->insert(['item_type' => 'return_summary', 'item_id' => $return->id, 'item_reference' => $return->return_code,
+                'status' => 'InProgress', 'current_level' => $level, 'total_levels' => 4, 'initiated_by' => 3]);
+            $service->approve((int) $return->id, $actor, 'Checked directly', null);
+            $this->assertSame(1, (int) $return->fresh()->approved_status);
+            $this->assertSame($actor, (int) DB::table('cb_approval_items')->where('item_id', $return->id)->value('approved_by'));
+        }
+    }
+
+    public function test_publishing_detects_stale_versions_and_role_permission_revocation_blocks_reviews(): void
+    {
+        $setup = $this->enableFlexibleReturns(); $this->grantReturnReview(4);
+        $setup->publish([4], 1, $this->setupUser());
+        try { $setup->publish([5], 1, $this->setupUser()); $this->fail('Stale setup published'); }
+        catch (\Illuminate\Validation\ValidationException $e) { $this->assertArrayHasKey('version', $e->errors()); }
+        $return = $this->newFlexibleReturn();
+        $workflow = app(ReturnApprovalWorkflowService::class); $workflow->forward($return, 3, null);
+        $item = DB::table('cb_approval_items')->first();
+        DB::table('cb_permission_role')->where('role_id', 4)->delete();
+        $this->assertNotNull($workflow->actorRefusal($item, 2, 4));
+        $this->assertSame(2, \App\Models\ReturnApprovalWorkflowVersion::count());
+        $this->assertSame(0, (int) $return->fresh()->approved_status);
+    }
+
+    public function test_custom_reviewers_only_see_returns_using_their_saved_versions(): void
+    {
+        $setup = $this->enableFlexibleReturns(); $this->grantReturnReview(4);
+        $setup->publish([4], 1, $this->setupUser());
+        $return = $this->newFlexibleReturn();
+        DB::table('cb_roles')->where('id', 4)->update(['is_global' => false]);
+        $this->assertSame([(int) $return->id], $setup->reviewReturnIds(4, 2026, 11));
+        Auth::shouldReceive('id')->andReturn(4);
+        $result = app(ClientReturnsController::class)->getBatchesData(Request::create('/unused', 'GET', ['year' => 2026, 'month' => 11]));
+        $this->assertSame(200, $result->getStatusCode(), json_encode($result->getData(true)));
+        $rows = $result->getData(true)['data'];
+        $this->assertSame([(int) $return->id], array_column($rows, 'id'));
+        $this->assertNotNull(app(ReturnAccessService::class)->generationRefusal(4, 1));
+    }
+
+    public function test_list_keeps_saved_level_totals_and_next_approvers_across_versions(): void
+    {
+        $setup = $this->enableFlexibleReturns(); $this->grantReturnReview(4);
+        $workflow = app(ReturnApprovalWorkflowService::class);
+        $workflow->forward(ReturnSummary::findOrFail(1), 3, null);
+        $setup->publish([6, 5, 4], 1, $this->setupUser());
+        $new = $this->newFlexibleReturn(); $workflow->forward($new, 3, null);
+        $setup->publish([4], 2, $this->setupUser());
+        $presented = app(\App\Services\ReturnListService::class)->present(ReturnSummary::all(), null, 2);
+        $result = app(\App\Services\ReturnListContextService::class)->enrich($presented, 2);
+        $rows = collect($result['data'])->keyBy('id');
+        $this->assertSame([1, 2, 3, 4], $result['approval_levels']);
+        $this->assertSame(3, $rows[1]['total_levels']);
+        $this->assertSame(4, $rows[$new->id]['total_levels']);
+        $this->assertStringContainsString('Zone Manager', $rows[1]['next_approver']);
+        $this->assertStringContainsString('internal_auditor', $rows[$new->id]['next_approver']);
+    }
+
+    public function test_returned_corrections_keep_the_route_that_was_saved_before_a_new_publication(): void
+    {
+        $setup = $this->enableFlexibleReturns(); $this->grantReturnReview(4);
+        $setup->publish([6, 5, 4], 1, $this->setupUser());
+        $return = $this->newFlexibleReturn();
+        $workflow = app(ReturnApprovalWorkflowService::class); $workflow->forward($return, 3, null);
+        Auth::shouldReceive('id')->andReturn(6);
+        $controller = new ReturnsApprovalController($workflow, Mockery::mock(ReturnPostingService::class));
+        $response = $controller->rejectReturn(encrypt($return->id), Request::create('/unused', 'POST', ['reason' => 'Check deductions', 'return_to_level' => 1]));
+        $this->assertSame(200, $response->getStatusCode());
+        $setup->publish([4], 2, $this->setupUser());
+        $workflow->forward($return->fresh(), 3, null);
+        $item = DB::table('cb_approval_items')->first();
+        $this->assertSame(4, $workflow->totalLevels($item));
+        $this->assertSame([6], $workflow->eligibleUserIds($item, 2));
+        $this->assertSame('Check deductions', DB::table('cb_approval_actions')->where('action', 'Returned')->value('comments'));
+    }
+
+    public function test_returns_setup_post_enforces_permission_version_and_valid_sequence(): void
+    {
+        $setup = $this->enableFlexibleReturns();
+        $this->withoutMiddleware()->actingAs($this->setupUser(4));
+        $this->postJson('/approvals/setup/returns', ['version' => 1, 'steps' => [['role_id' => 6]]])->assertForbidden();
+        $this->actingAs($this->setupUser());
+        $this->postJson('/approvals/setup/returns', ['version' => 1, 'steps' => []])->assertUnprocessable();
+        $this->postJson('/approvals/setup/returns', ['version' => 1, 'steps' => [['role_id' => 9999]]])->assertUnprocessable();
+        $this->postJson('/approvals/setup/returns', ['version' => 1, 'steps' => array_fill(0, 12, ['role_id' => 6])])->assertUnprocessable();
+        $this->postJson('/approvals/setup/returns', ['version' => 1, 'steps' => [['role_id' => 6]]])->assertOk()->assertJson(['success' => true, 'version' => 2]);
+        $this->postJson('/approvals/setup/returns', ['version' => 1, 'steps' => [['role_id' => 5]]])->assertUnprocessable();
+        $this->assertSame(2, $setup->current()->number);
+    }
+
+    public function test_shared_setup_renders_independent_forms_and_published_return_history(): void
+    {
+        $setup = $this->enableFlexibleReturns();
+        $source = preg_replace('/^@extends.*\R/', '', file_get_contents(resource_path('views/property/tenant-reviews/setup.blade.php')), 1);
+        $version = $setup->current();
+        $html = \Illuminate\Support\Facades\Blade::render($source . "\n@yield('content')", [
+            'version' => $version, 'roles' => DB::table('cb_roles')->get(), 'history' => collect(),
+            'returnVersion' => $version, 'returnHistory' => \App\Models\ReturnApprovalWorkflowVersion::with('author')->get(),
+            'errors' => new \Illuminate\Support\ViewErrorBag(),
+        ], true);
+        $this->assertStringContainsString('id="tenant-workflow-form"', $html);
+        $this->assertStringContainsString('id="return-workflow-form"', $html);
+        $this->assertStringContainsString('/approvals/setup/returns', $html);
+        $this->assertStringContainsString('review_client_returns', $html);
+        $this->assertStringContainsString('Published returns versions', $html);
+        $this->assertStringContainsString('Directors and accountants can still give direct final approval', $html);
+    }
+
+    public function test_sql_generated_returns_capture_the_published_version(): void
+    {
+        $setup = $this->enableFlexibleReturns();
+        $setup->publish([6], 1, $this->setupUser());
+        DB::statement("SELECT setval(pg_get_serial_sequence('cb_returns_summary', 'id'), 1)");
+        DB::table('cb_returns_clients')->where('invoice_id', 1)->update(['property_code' => 'P1', 'entry_type' => 'RENT CURRENT', 'return_id' => 999]);
+        $generator = new class {
+            use \App\Traits\ReturnsSummaryTrait;
+            public function run(): int { return $this->insertMainReturnSummariesLegacy('202611', 2026, 11, 'November', 'Actor 3', 1); }
+        };
+        $this->assertSame(1, $generator->run());
+        $this->assertSame(2, (int) DB::table('cb_returns_summary')->where('id', '!=', 1)->value('return_workflow_version_id'));
+        $this->assertSame(1, (int) ReturnSummary::findOrFail(1)->return_workflow_version_id);
     }
 }

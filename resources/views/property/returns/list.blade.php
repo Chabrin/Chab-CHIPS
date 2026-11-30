@@ -44,7 +44,7 @@
                     <p class="text-muted mb-3" id="returns_view_help">Individual returns awaiting approval or payment.</p>
                     <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3 returns-list-summary">
                         <div role="status" aria-live="polite"><span id="result_count">0</span> returns shown <span class="text-muted mx-2" aria-hidden="true">&middot;</span> Net total: <strong id="returns_net_total">0.00</strong><small class="text-muted d-block" id="component_total_note" hidden>Linked property components are excluded from this total.</small></div>
-                        <button type="button" class="btn btn-primary btn-sm" id="forward_btn" hidden>Forward drafts to zone manager (<span id="draft_count">0</span>)</button>
+                        <button type="button" class="btn btn-primary btn-sm" id="forward_btn" hidden>Forward drafts for approval (<span id="draft_count">0</span>)</button>
                     </div>
                     <div class="table-responsive custom-scrollbar">
                         <table class="display" id="returns-table" style="width:100%;">

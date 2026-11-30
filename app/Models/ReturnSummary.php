@@ -10,6 +10,7 @@ class ReturnSummary extends Model
     public $timestamps = false;
 
     protected $fillable = [
+        'return_workflow_version_id',
         'return_code',
         'landlord_code',
         'property_code',
@@ -62,6 +63,7 @@ class ReturnSummary extends Model
     ];
 
     protected $casts = [
+        'return_workflow_version_id' => 'integer',
         'commission_rate' => 'decimal:2',
         'total_credit' => 'decimal:2',
         'total_debit' => 'decimal:2',
@@ -73,6 +75,16 @@ class ReturnSummary extends Model
         'finalized_date' => 'datetime',
         'approved_date' => 'datetime',
     ];
+
+    protected static function booted(): void
+    {
+        static::creating(function (self $return) {
+            $setup = app(\App\Services\ReturnApprovalSetupService::class);
+            if ($return->return_type !== 'MASTERRETURN' && !$return->return_workflow_version_id && $setup->available()) {
+                $return->return_workflow_version_id = $setup->current()->id;
+            }
+        });
+    }
 
     public function details()
     {
