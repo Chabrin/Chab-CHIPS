@@ -9,11 +9,12 @@ use Illuminate\Support\Facades\DB;
 class ConfigureReturnApprovalPolicy extends Command
 {
     protected $signature = 'returns:configure-approval-policy {--apply : Apply the reviewed workflow configuration}';
-    protected $description = 'Configure zone manager, internal auditor, then directors/accountant for client returns';
+    protected $description = 'Configure field officer, zone manager and final internal auditor review for client returns';
 
     public function handle(): int
     {
-        $this->table(['Level', 'Approver'], [[1, 'Property zone manager'], [2, 'Internal auditor'], [3, 'Directors / accountant (final)']]);
+        $this->table(['Level', 'Approver'], [[1, 'Assigned field officer (forwarding)'], [2, 'Property zone manager'], [3, 'Internal auditor (final)']]);
+        $this->line('Directors and accountants retain separate direct approval access.');
         if (!$this->option('apply')) {
             $this->info('Preview only. Use --apply to update the returns_approval workflow.');
             return self::SUCCESS;
@@ -24,10 +25,9 @@ class ConfigureReturnApprovalPolicy extends Command
             $roles = DB::table('cb_roles')->whereIn('name', ['internal_auditor', 'directors', 'accountant'])->pluck('id', 'name');
             if ($roles->count() !== 3) throw new \RuntimeException('The internal_auditor, directors and accountant roles must exist.');
             $desired = [
-                ['approval_level' => 1, 'position_type' => 'zone_manager', 'role_id' => null, 'approver_id' => null, 'is_final' => 0],
-                ['approval_level' => 2, 'position_type' => 'role', 'role_id' => $roles['internal_auditor'], 'approver_id' => null, 'is_final' => 0],
-                ['approval_level' => 3, 'position_type' => 'role', 'role_id' => $roles['directors'], 'approver_id' => null, 'is_final' => 1],
-                ['approval_level' => 3, 'position_type' => 'role', 'role_id' => $roles['accountant'], 'approver_id' => null, 'is_final' => 1],
+                ['approval_level' => 1, 'position_type' => 'field_officer', 'role_id' => null, 'approver_id' => null, 'is_final' => 0],
+                ['approval_level' => 2, 'position_type' => 'zone_manager', 'role_id' => null, 'approver_id' => null, 'is_final' => 0],
+                ['approval_level' => 3, 'position_type' => 'role', 'role_id' => $roles['internal_auditor'], 'approver_id' => null, 'is_final' => 1],
             ];
             $before = DB::table('workflow_approvers')->where('workflow_id', $workflow->id)->where('is_active', 1)->get();
             $normalise = fn ($rows) => collect($rows)->map(fn ($row) => [
@@ -35,6 +35,20 @@ class ConfigureReturnApprovalPolicy extends Command
                 $row->approver_id ? (int) $row->approver_id : null, (int) $row->is_final,
             ])->sort()->values()->all();
             if ($normalise($before) === $normalise(array_map(fn ($row) => (object) $row, $desired))) return;
+            $pending = DB::table('cb_approval_items as ai')
+                ->join('cb_returns_summary as rs', 'rs.id', '=', 'ai.item_id')
+                ->where('ai.item_type', 'return_summary')->whereColumn('ai.item_reference', 'rs.return_code')
+                ->whereIn('ai.status', ['Pending', 'InProgress'])->whereIn('rs.approved_status', [0, 2])
+                ->where('rs.paid_status', 0)->where('rs.return_type', '!=', 'MASTERRETURN')
+                ->orderBy('ai.id')->lockForUpdate()->get(['ai.*']);
+            // Only translate the previous known policy. Never guess what a legacy level meant.
+            $oldLevels = \App\Services\ReturnApprovalWorkflowService::validateLevels($before->map(fn ($r) => [(int) $r->approval_level, (int) $r->approver_id, $r->position_type, (int) $r->role_id])->all());
+            if ($pending->isNotEmpty() && (($oldLevels[1] ?? []) !== ['zone_manager'] || ($oldLevels[2] ?? []) !== ['role:' . $roles['internal_auditor']] ||
+                count($oldLevels) !== 3 || array_diff($oldLevels[3] ?? [], ['role:' . $roles['directors'], 'role:' . $roles['accountant']]) ||
+                $pending->contains(fn ($item) => (int) $item->total_levels !== 3))) {
+                throw new \RuntimeException('Pending returns use an unrecognised historical workflow. Review their recorded levels before translating them; no changes were applied.');
+            }
+            foreach ($pending as $item) $this->translatePending($workflow->id, $item);
             DB::table('workflow_approvers')->where('workflow_id', $workflow->id)->where('is_active', 1)->update(['is_active' => 0]);
             foreach ($desired as $row) {
                 DB::table('workflow_approvers')->updateOrInsert([
@@ -47,7 +61,47 @@ class ConfigureReturnApprovalPolicy extends Command
                 'details' => json_encode(['previous_active_approvers' => $before, 'new_active_approvers' => $desired]),
             ]);
         });
-        $this->info('Return review policy applied. Existing approval history and return statuses were preserved.');
+        $this->info('Return review policy applied to new and matching pending returns. Completed reviews were retained with an audited level translation. No return was approved or paid.');
         return self::SUCCESS;
+    }
+
+    private function translatePending(int $workflowId, object $item): void
+    {
+        $actors = DB::table('cb_item_approvers')->where('approval_item_id', $item->id)->orderBy('id')->get();
+        $actions = DB::table('cb_approval_actions')->where('approval_item_id', $item->id)->orderBy('sequence_number')->get();
+        $forward = $actions->first(fn ($a) => in_array($a->action, ['Initiated', 'Forwarded'], true) &&
+            str_contains(strtolower((string) $a->comments), 'forward') && app(\App\Services\ReturnAccessService::class)->canForward((int) $a->actor_id));
+        $map = fn ($level) => $level === null ? null : ((int) $level > 0 ? min(3, (int) $level + 1) : (int) $level);
+        foreach ($actors as $actor) {
+            if ((int) $actor->approver_level > 0) DB::table('cb_item_approvers')->where('id', $actor->id)->update(['approver_level' => $map($actor->approver_level)]);
+        }
+        foreach ($actions as $action) {
+            if ((int) $action->from_level < 1) continue; // Keep original initiation history intact.
+            DB::table('cb_approval_actions')->where('id', $action->id)->update([
+                'from_level' => $map($action->from_level), 'to_level' => $map($action->to_level),
+                'returned_to_level' => $map($action->returned_to_level ?? null),
+            ]);
+        }
+        if ($forward) {
+            $actorId = DB::table('cb_item_approvers')->insertGetId([
+                'approval_item_id' => $item->id, 'approver_id' => $forward->actor_id, 'approver_level' => 1,
+                'is_optional' => 0, 'approval_status' => 'Approved', 'assigned_at' => $forward->action_timestamp,
+                'actioned_at' => $forward->action_timestamp, 'created_at' => now(), 'updated_at' => now(),
+            ]);
+            // Preserve the event's person, timestamp and sequence; the audit below retains its original level labels.
+            DB::table('cb_approval_actions')->where('id', $forward->id)->update([
+                'item_approver_id' => $actorId,
+                'from_level' => 1, 'to_level' => 2, 'action' => 'Forwarded',
+            ]);
+        }
+        $hadReview = $actions->contains(fn ($a) => (int) $a->from_level >= 1 && in_array($a->action, ['Approved', 'Returned', 'Rejected'], true));
+        $level = (int) $item->current_level === 1 ? ($forward || $hadReview ? 2 : 1) : $map($item->current_level);
+        DB::table('cb_approval_items')->where('id', $item->id)->update(['current_level' => $level, 'total_levels' => 3, 'updated_at' => now()]);
+        DB::table('workflow_approvers_changes_log')->insert([
+            'workflow_id' => $workflowId, 'action' => 'Pending return levels translated', 'changed_on' => now(),
+            'details' => json_encode(['previous_item' => $item, 'previous_actors' => $actors, 'previous_actions' => $actions,
+                'current_level' => $level, 'total_levels' => 3, 'note' => 'Zone review moved 1 to 2; IA review moved 2 to 3. Existing IA verification does not automatically grant final approval.']),
+        ]);
+        $this->line('Updated pending return ' . $item->item_reference . ' to level ' . $level . ' of 3.');
     }
 }

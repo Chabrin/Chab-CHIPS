@@ -13,8 +13,8 @@ use Illuminate\Support\Facades\DB;
  * everybody holding a role ('role:ID'). Who may act is worked out when the return is opened or acted on, from the
  * workflow as it is then, so changing an approver or the holder of a position works on returns already waiting.
  *
- * A return waiting for approval has one row in cb_approval_items. cb_item_approvers only records who acted: the user who
- * generated the return (level 0) and each user who checked or approved it at a level. Nobody who has not acted is saved.
+ * A return waiting for approval has one row in cb_approval_items. cb_item_approvers records the field officer who
+ * forwarded at level 1 and each user who reviewed it. Older histories also retain the original level 0 initiator.
  * In the normal review path, the forwarding user cannot approve the return or act again at a higher level.
  * Directors and the Chief Accountant use the separate, explicitly audited direct-final-approval path.
  */
@@ -22,6 +22,7 @@ class ReturnApprovalWorkflowService
 {
     const WORKFLOW_NAME = 'returns_approval';
     const ITEM_TYPE = 'return_summary';
+    const SEAT_FIELD_OFFICER = 'field_officer';
     const SEAT_ZONE_MANAGER = 'zone_manager';
     const SEAT_ROLE_PREFIX = 'role:';
 
@@ -91,8 +92,8 @@ class ReturnApprovalWorkflowService
      * @return int|string|null
      */
     public static function seatOf(int $approverId, ?string $positionType, int $roleId) {
-        if ($positionType === self::SEAT_ZONE_MANAGER) {
-            return self::SEAT_ZONE_MANAGER;
+        if (in_array($positionType, [self::SEAT_ZONE_MANAGER, self::SEAT_FIELD_OFFICER], true)) {
+            return $positionType;
         }
         if ($positionType === 'role') {
             return $roleId > 0 ? self::SEAT_ROLE_PREFIX . $roleId : null;
@@ -170,6 +171,8 @@ class ReturnApprovalWorkflowService
         foreach ($this->levels()[$level] ?? [] as $seat) {
             if (is_int($seat)) {
                 $ids[] = $seat;
+            } elseif ($seat === self::SEAT_FIELD_OFFICER) {
+                $ids = array_merge($ids, $this->fieldOfficerUserIds((string) $approvalItem->item_reference));
             } elseif ($seat === self::SEAT_ZONE_MANAGER) {
                 $ids = array_merge($ids, $this->zoneManagerUserIds((string) $approvalItem->item_reference));
             } elseif (str_starts_with($seat, self::SEAT_ROLE_PREFIX)) {
@@ -192,6 +195,9 @@ class ReturnApprovalWorkflowService
         foreach ($this->levels()[$level] ?? [] as $seat) {
             if (is_int($seat)) {
                 $labels[] = (string) (DB::table('josya_users')->where('id', $seat)->value('name') ?? ('User ' . $seat));
+            } elseif ($seat === self::SEAT_FIELD_OFFICER) {
+                $names = DB::table('josya_users')->whereIn('id', $this->fieldOfficerUserIds((string) $approvalItem->item_reference))->pluck('name')->all();
+                $labels[] = 'Field Officer' . (empty($names) ? ' (none set)' : ' - ' . implode(', ', $names));
             } elseif ($seat === self::SEAT_ZONE_MANAGER) {
                 $names = DB::table('josya_users')->whereIn('id', $this->zoneManagerUserIds((string) $approvalItem->item_reference))->pluck('name')->all();
                 $labels[] = 'Zone Manager' . (empty($names) ? ' (none set)' : ' - ' . implode(', ', $names));
@@ -222,6 +228,13 @@ class ReturnApprovalWorkflowService
         }
 
         return DB::table('sys_user_staff_links')->whereIn('staff_id', $staffIds)->pluck('user_id')->map(fn ($id) => (int) $id)->all();
+    }
+
+    public function fieldOfficerUserIds(string $returnCode): array {
+        return DB::table('cb_returns_summary as rs')
+            ->join('sys_pm_properties as p', 'p.reference_number', '=', 'rs.property_code')
+            ->join('sys_user_staff_links as l', 'l.staff_id', '=', 'p.field_officer_id')
+            ->where('rs.return_code', $returnCode)->pluck('l.user_id')->map(fn ($id) => (int) $id)->unique()->values()->all();
     }
 
     /**
@@ -299,14 +312,17 @@ class ReturnApprovalWorkflowService
      * @return string|null
      */
     public function actorRefusal(object $approvalItem, int $level, int $userId): ?string {
+        if ((string) DB::table('cb_returns_summary')->where('id', $approvalItem->item_id)->value('return_code') !== (string) $approvalItem->item_reference) {
+            return 'Approval records do not match this return. Review the records before approving.';
+        }
         $access = app(ReturnAccessService::class);
+        if ($level === 1) return 'The assigned field officer completes level 1 using Forward to zone manager.';
         if (!$access->canApproveDirectly($userId)) {
             $roles = $access->roles($userId);
-            if ($level === 1 && (!in_array('zone_manager', $roles, true) || !in_array($userId, $this->zoneManagerUserIds((string) $approvalItem->item_reference), true))) {
-                return 'Only the property\'s zone manager can verify the return at level 1.';
+            if ($level === 2 && (!in_array('zone_manager', $roles, true) || !in_array($userId, $this->zoneManagerUserIds((string) $approvalItem->item_reference), true))) {
+                return 'Only the property\'s zone manager can verify the return at level 2.';
             }
-            if ($level === 2 && !in_array('internal_auditor', $roles, true)) return 'Only an internal auditor can verify the return at level 2.';
-            if ($level >= 3) return 'Final approval is reserved for directors and the chief accountant.';
+            if ($level === 3 && !in_array('internal_auditor', $roles, true)) return 'Only an internal auditor can give final approval at level 3.';
         }
         $isEligible = in_array($userId, $this->eligibleUserIds($approvalItem, $level), true);
 
@@ -433,105 +449,8 @@ class ReturnApprovalWorkflowService
     }
 
     /**
-     * Send the unapproved returns of a period for approval: one approval item per return, with an Initiated action by the
-     * user who generated it. Nobody is assigned: who may act is worked out from the workflow when a return is opened.
-     * An item left behind by a return that no longer exists, whose id a new return has since taken, is replaced; the
-     * check is the return code stored on the item.
-     *
-     * @param string $returnPeriod YYYYMM
-     * @param int $userId the user who generated the returns
-     * @param string|null $ipAddress the generating user's address, for the action log
-     * @param int|null $propertyId only this property's return, or every return of the period when null
-     * @param int|null $returnId only this one return (with its property), when a single return is forwarded
-     * @return int the number of approval items created
-     */
-    public function createItems(string $returnPeriod, int $userId, ?string $ipAddress, ?int $propertyId = null, ?int $returnId = null): int {
-        $this->assertZoneManagers($returnPeriod, $propertyId);
-
-        $levelCount = $this->totalLevels();
-        $propertyFilter = $propertyId ? " AND rs.property_code = (SELECT reference_number FROM sys_pm_properties WHERE id = ?)" : "";
-        $filterBindings = $propertyId ? [$propertyId] : [];
-        if ($returnId) {
-            $propertyFilter .= " AND rs.id = ?";
-            $filterBindings[] = $returnId;
-        }
-
-        // Replace stale items: same return id, different return code
-        $staleIds = "SELECT ai.id FROM cb_approval_items ai
-                JOIN cb_returns_summary rs ON rs.id = ai.item_id
-                WHERE ai.item_type = '" . self::ITEM_TYPE . "' AND rs.return_period = ? AND ai.item_reference <> rs.return_code {$propertyFilter}";
-        $staleBindings = array_merge([$returnPeriod], $filterBindings);
-        DB::delete("DELETE FROM cb_approval_actions WHERE approval_item_id IN ({$staleIds})", $staleBindings);
-        DB::delete("DELETE FROM cb_item_approvers WHERE approval_item_id IN ({$staleIds})", $staleBindings);
-        DB::delete("DELETE FROM cb_approval_items WHERE id IN ({$staleIds})", $staleBindings);
-
-        $created = DB::affectingStatement("
-            INSERT INTO cb_approval_items (
-                item_type, item_id, item_reference, status,
-                current_level, total_levels, initiated_by, initiated_at,
-                created_at, updated_at
-            )
-            SELECT '" . self::ITEM_TYPE . "', rs.id, rs.return_code, 'Pending', 1, ?, ?, NOW(), NOW(), NOW()
-            FROM cb_returns_summary rs
-            WHERE rs.return_period = ?
-              AND rs.approved_status = 0
-              AND EXISTS (SELECT 1 FROM sys_pm_properties p WHERE p.reference_number = rs.property_code)
-              {$propertyFilter}
-              AND NOT EXISTS (
-                  SELECT 1 FROM cb_approval_items ai
-                  WHERE ai.item_type = '" . self::ITEM_TYPE . "' AND ai.item_id = rs.id
-              )
-        ", array_merge([$levelCount, $userId, $returnPeriod], $filterBindings));
-
-        // The user who generated each new return is saved at level 0, and the Initiated action points to that row
-        DB::statement("
-            INSERT INTO cb_item_approvers (
-                approval_item_id, approver_id, approver_level,
-                is_optional, approval_status, assigned_at,
-                created_at, updated_at
-            )
-            SELECT ai.id, ai.initiated_by, 0, 0, 'Created', NOW(), NOW(), NOW()
-            FROM cb_approval_items ai
-            JOIN cb_returns_summary rs ON rs.id = ai.item_id AND ai.item_type = '" . self::ITEM_TYPE . "' AND rs.return_code = ai.item_reference
-            WHERE rs.return_period = ?
-              {$propertyFilter}
-              AND NOT EXISTS (
-                  SELECT 1 FROM cb_approval_actions aa
-                  WHERE aa.approval_item_id = ai.id AND aa.action = 'Initiated'
-              )
-              AND NOT EXISTS (
-                  SELECT 1 FROM cb_item_approvers ia
-                  WHERE ia.approval_item_id = ai.id AND ia.approver_level = 0
-              )
-        ", array_merge([$returnPeriod], $filterBindings));
-
-        DB::statement("
-            INSERT INTO cb_approval_actions (
-                item_approver_id, approval_item_id, actor_id,
-                from_level, to_level, action, comments,
-                action_timestamp, ip_address, sequence_number, is_current,
-                created_at, updated_at
-            )
-            SELECT MIN(ia.id), ai.id, ?, 0, 1, 'Initiated', 'Forwarded to the manager for approval', NOW(), ?, 1, 1, NOW(), NOW()
-            FROM cb_item_approvers ia
-            JOIN cb_approval_items ai ON ai.id = ia.approval_item_id
-            JOIN cb_returns_summary rs ON rs.id = ai.item_id AND ai.item_type = '" . self::ITEM_TYPE . "' AND rs.return_code = ai.item_reference
-            WHERE rs.return_period = ?
-              AND ia.approver_level = 0
-              {$propertyFilter}
-              AND NOT EXISTS (
-                  SELECT 1 FROM cb_approval_actions aa
-                  WHERE aa.approval_item_id = ai.id AND aa.action = 'Initiated'
-              )
-            GROUP BY ai.id
-        ", array_merge([$userId, $ipAddress, $returnPeriod], $filterBindings));
-
-        return $created;
-    }
-
-    /**
      * Why a return cannot be forwarded to the manager, or null when it can: it must be a property return that is not
-     * approved or paid and has not been forwarded already. The zone and the menu are checked by the caller.
+     * approved or paid, and either a draft or waiting at field officer level 1. The menu is checked by the caller.
      *
      * @param object $return a cb_returns_summary row
      * @return string|null
@@ -543,7 +462,11 @@ class ReturnApprovalWorkflowService
         if ((int) $return->approved_status === 1 || (int) $return->paid_status === 1) {
             return 'This return is already approved.';
         }
-        if ($this->isForwarded((int) $return->id)) {
+        $item = DB::table('cb_approval_items')->where('item_type', self::ITEM_TYPE)->where('item_id', $return->id)->first();
+        if ($item && (string) ($item->item_reference ?? '') !== (string) $return->return_code) {
+            return 'Approval records do not match this return. Review the return before forwarding.';
+        }
+        if ($item && (!in_array($item->status, ['Pending', 'InProgress'], true) || (int) $item->current_level !== 1)) {
             return 'This return has already been forwarded.';
         }
 
@@ -574,7 +497,7 @@ class ReturnApprovalWorkflowService
     }
 
     /**
-     * Forward one return to the manager: it gets its approval item, from level 1, with the forwarding user saved at level 0.
+     * Forward one return to the manager: forwarding completes field officer level 1 and opens zone manager level 2.
      * The first person who has to act is the zone manager, so a zone with no manager login refuses it with a message.
      *
      * @param object $return a cb_returns_summary row
@@ -597,9 +520,33 @@ class ReturnApprovalWorkflowService
             throw new ReturnApprovalException('Only the assigned field officer can forward this property\'s returns.');
         }
 
-        if ($this->createItems((string) $return->return_period, $userId, $ipAddress, $propertyId, (int) $return->id) === 0) {
-            throw new ReturnApprovalException('This return could not be forwarded.');
-        }
+        DB::transaction(function () use ($return, $userId, $ipAddress, $propertyId) {
+            $locked = DB::table('cb_returns_summary')->where('id', $return->id)->lockForUpdate()->first();
+            if (!$locked || ($message = $this->forwardRefusal($locked))) throw new ReturnApprovalException($message ?? 'Return not found.');
+            $access = app(ReturnAccessService::class);
+            if (!$access->canForward($userId) || !$access->fieldOfficerOwnsProperty($userId, $propertyId)) throw new ReturnApprovalException('Only the assigned field officer can forward this property\'s returns.');
+            $total = $this->totalLevels();
+            if ($total !== 3 || ($this->levels()[1] ?? []) !== [self::SEAT_FIELD_OFFICER]) throw new ReturnApprovalException('Configure the field officer, zone manager and internal auditor return workflow first.');
+            $item = DB::table('cb_approval_items')->where('item_type', self::ITEM_TYPE)->where('item_id', $locked->id)->lockForUpdate()->first();
+            if (!$item) {
+                $id = DB::table('cb_approval_items')->insertGetId([
+                    'item_type' => self::ITEM_TYPE, 'item_id' => $locked->id, 'item_reference' => $locked->return_code,
+                    'status' => 'Pending', 'current_level' => 1, 'total_levels' => $total, 'initiated_by' => $userId,
+                    'initiated_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+                ]);
+                $item = DB::table('cb_approval_items')->where('id', $id)->first();
+            }
+            $actor = $this->recordActor((int) $item->id, 1, $userId, 'Approved');
+            $this->assertSomeoneCanAct($item, 2);
+            DB::table('cb_approval_actions')->insert([
+                'approval_item_id' => $item->id, 'item_approver_id' => $actor, 'actor_id' => $userId,
+                'from_level' => 1, 'to_level' => 2, 'action' => 'Forwarded', 'comments' => 'Field officer completed level 1 and forwarded to the zone manager.',
+                'action_timestamp' => now(), 'ip_address' => $ipAddress,
+                'sequence_number' => (int) DB::table('cb_approval_actions')->where('approval_item_id', $item->id)->max('sequence_number') + 1,
+                'is_current' => 1, 'created_at' => now(), 'updated_at' => now(),
+            ]);
+            DB::table('cb_approval_items')->where('id', $item->id)->update(['current_level' => 2, 'total_levels' => $total, 'status' => 'InProgress', 'updated_at' => now()]);
+        });
     }
 
     /**
@@ -609,6 +556,7 @@ class ReturnApprovalWorkflowService
      * @return string Verify or Approve
      */
     public function actionLabel(int $level): string {
+        if ($level === 1) return 'Forward to zone manager';
         return self::labelFor($level, $this->totalLevels());
     }
 

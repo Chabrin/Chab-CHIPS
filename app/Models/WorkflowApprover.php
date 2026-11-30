@@ -56,6 +56,9 @@ class WorkflowApprover extends Model
      * Who the row stands for: the named user, the manager of the return's zone, or everyone holding a role.
      */
     public function getDisplayNameAttribute(): string {
+        if ($this->position_type === 'field_officer') {
+            return 'Field Officer (assigned to the property)';
+        }
         if ($this->position_type === 'zone_manager') {
             return "Zone Manager (of the return's zone)";
         }

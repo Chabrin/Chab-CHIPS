@@ -17,12 +17,15 @@ class ReturnForwardTest extends TestCase
             $table->increments('id');
             $table->string('item_type')->nullable();
             $table->integer('item_id')->nullable();
+            $table->string('item_reference')->nullable();
+            $table->string('status')->nullable();
+            $table->integer('current_level')->nullable();
         });
     }
 
     private function row(array $over = []): object
     {
-        return (object) array_merge(['id' => 11, 'return_type' => 'MAINRETURN', 'property_code' => '594A', 'approved_status' => 0, 'paid_status' => 0], $over);
+        return (object) array_merge(['id' => 11, 'return_code' => 'RETURN-11', 'return_type' => 'MAINRETURN', 'property_code' => '594A', 'approved_status' => 0, 'paid_status' => 0], $over);
     }
 
     public function test_a_draft_property_return_can_be_forwarded(): void
@@ -32,7 +35,7 @@ class ReturnForwardTest extends TestCase
 
     public function test_a_return_that_was_already_forwarded_is_refused(): void
     {
-        DB::table('cb_approval_items')->insert(['item_type' => 'return_summary', 'item_id' => 11]);
+        DB::table('cb_approval_items')->insert(['item_type' => 'return_summary', 'item_id' => 11, 'item_reference' => 'RETURN-11', 'status' => 'InProgress', 'current_level' => 2]);
 
         $service = new ReturnApprovalWorkflowService();
         $this->assertTrue($service->isForwarded(11));

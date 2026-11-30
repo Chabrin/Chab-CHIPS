@@ -332,10 +332,10 @@
                                     <div class="alert alert-warning">
                                         <i class="fa fa-info-circle me-2"></i><span id="approvals-no-workflow-msg">No approval workflow found</span>
                                     </div>
-                                    <button type="button" class="btn btn-primary btn-sm" id="forward-btn" style="display: none;">
-                                        <i class="fa fa-share me-1"></i> Forward to zone manager
-                                    </button>
                                 </div>
+                                <button type="button" class="btn btn-primary btn-sm" id="forward-btn" style="display: none;">
+                                    <i class="fa fa-share me-1"></i> Forward to zone manager
+                                </button>
                             </div><!-- /approvals-content -->
                         </div><!-- /tab-content -->
 
@@ -733,6 +733,7 @@
             $('#approvals-loader').show();
             $('#approvals-main-content').hide();
             $('#approvals-no-workflow').hide();
+            $('#forward-btn').hide();
 
             $.ajax({
                 url: summaryBaseUrl + '/' + encodeURIComponent(currentEncId) + '/approvals',
@@ -776,6 +777,7 @@
                             }
                         }
                         $('#approvals-main-content').show();
+                        $('#forward-btn').toggle(!!data.can_forward);
                         approvalsLoaded = true;
                     } else {
                         $('#approvals-no-workflow-msg').text(response.message || 'No approval workflow found');
@@ -794,12 +796,8 @@
         function renderCompactTimeline(timeline) {
             var html = '<div class="timeline-steps">';
             timeline.forEach(function(item, idx) {
-                var hasApproved = item.actions && item.actions.some(function(a) {
-                    return a.action === 'Approved';
-                });
-                var hasReturned = item.actions && item.actions.some(function(a) {
-                    return a.action === 'Returned' || a.action === 'Rejected';
-                });
+                var hasApproved = item.status === 'Approved';
+                var hasReturned = item.status === 'Rejected';
                 var icon = '';
                 if (hasApproved) icon = '<i class="fa fa-check-circle" style="color:#28a745;font-size:1.1rem;"></i>';
                 else if (hasReturned) icon = '<i class="fa fa-times-circle" style="color:#dc3545;font-size:1.1rem;"></i>';
@@ -853,7 +851,7 @@
                 allActions.forEach(function(a, idx) {
                     if (idx > 0) html += '<hr style="margin:10px 0;border:0;border-top:1px solid #e9ecef;">';
                     var actionIcon = '';
-                    if (a.action === 'Approved') actionIcon = '<i class="fa fa-check-circle" style="color:#28a745;font-size:0.75rem;"></i> ';
+                    if (a.action === 'Approved' || a.action === 'Forwarded') actionIcon = '<i class="fa fa-check-circle" style="color:#28a745;font-size:0.75rem;"></i> ';
                     else if (a.action === 'Returned' || a.action === 'Rejected') actionIcon = '<i class="fa fa-times-circle" style="color:#dc3545;font-size:0.75rem;"></i> ';
                     else if (a.action === 'Initiated') actionIcon = '<i class="fa fa-play-circle" style="color:#3598db;font-size:0.75rem;"></i> ';
 

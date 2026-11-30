@@ -29,7 +29,7 @@ class ReturnListPostgresTest extends TestCase
         DB::statement('ALTER TABLE cb_returns_summary ADD COLUMN transaction_ref text');
         DB::statement('ALTER TABLE sys_pm_clients ADD COLUMN names text');
         DB::table('sys_pm_clients')->where('id', 1)->update(['names' => 'Test Landlord']);
-        DB::statement('CREATE TEMP TABLE cb_approval_items (id bigint, item_type text, item_id bigint, status text, current_level int, total_levels int) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE cb_approval_items (id bigint, item_type text, item_id bigint, item_reference text, status text, current_level int, total_levels int) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE cb_approval_actions (id bigint, approval_item_id bigint, actor_id bigint, action text, comments text, from_level int, returned_to_level int, action_timestamp timestamp, sequence_number int) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE josya_users (id bigint, name text) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE cb_roles (id bigint, name text) ON COMMIT DROP');
@@ -45,7 +45,7 @@ class ReturnListPostgresTest extends TestCase
             $this->record(4, 'MASTER-1', 'MASTERRETURN', '', 275, 0),
         ]);
         DB::table('cb_approval_items')->insert(['id' => 20, 'item_type' => 'return_summary', 'item_id' => 2,
-            'status' => 'InProgress', 'current_level' => 2, 'total_levels' => 3]);
+            'item_reference' => 'CHILD-2', 'status' => 'InProgress', 'current_level' => 2, 'total_levels' => 3]);
     }
 
     private function record(int $id, string $code, string $type, string $property, float $net, int $approved, ?string $parent = null): array
@@ -226,5 +226,33 @@ class ReturnListPostgresTest extends TestCase
         $this->assertStringNotContainsString('Zone Reviewer', json_encode($result));
         $this->assertStringNotContainsString('CHILD-2', json_encode($result));
         $this->assertSame($before, DB::table('cb_returns_summary')->orderBy('id')->get()->toJson());
+    }
+
+    public function test_field_officer_draft_context_shows_level_one_and_the_assigned_person(): void
+    {
+        $this->configureWorkflow();
+        DB::table('workflow_approvers')->where('id', 1)->update(['approver_id' => null, 'position_type' => 'field_officer']);
+        DB::table('sys_pm_properties')->where('reference_number', 'P1')->update(['field_officer_id' => 11]);
+        DB::table('sys_user_staff_links')->insert(['staff_id' => 11, 'user_id' => 101]);
+        $result = app(ReturnListContextService::class)->enrich($this->present(), 3);
+        $master = collect($result['data'])->firstWhere('group', 'merged');
+        $draft = $master['children'][0];
+        $this->assertSame([1, 2, 3], $result['approval_levels']);
+        $this->assertSame('draft', $draft['status_key']);
+        $this->assertSame(1, $draft['current_level']);
+        $this->assertSame(3, $draft['total_levels']);
+        $this->assertSame('Field Officer - First Reviewer', $draft['next_approver']);
+        $this->assertStringContainsString('Level 1 of 3', $draft['status_note']);
+    }
+
+    public function test_mismatched_legacy_approvals_show_review_instead_of_an_incorrect_level(): void
+    {
+        DB::table('cb_approval_items')->where('id', 20)->update(['item_reference' => 'DIFFERENT-RETURN', 'total_levels' => 4]);
+        $master = collect($this->present()['data'])->firstWhere('group', 'merged');
+        $row = $master['children'][1];
+        $this->assertSame('review', $row['status_key']);
+        $this->assertNull($row['current_level']);
+        $this->assertFalse($row['is_draft']);
+        $this->assertStringContainsString('do not match', $row['status_note']);
     }
 }

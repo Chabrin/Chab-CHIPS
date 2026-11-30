@@ -40,7 +40,7 @@ class ReturnPermissionsPostgresTest extends TestCase
             is_optional int, approval_status text, assigned_at timestamp, actioned_at timestamp, created_at timestamp, updated_at timestamp) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE cb_approval_actions (id bigserial PRIMARY KEY, approval_item_id bigint, item_approver_id bigint, actor_id bigint,
             action text, from_level int, to_level int, comments text, action_timestamp timestamp, sequence_number int, is_current int, ip_address text,
-            created_at timestamp, updated_at timestamp) ON COMMIT DROP');
+            returned_to_level int, returned_to_approver_id bigint, created_at timestamp, updated_at timestamp) ON COMMIT DROP');
         foreach ([1 => 'directors', 2 => 'accountant', 3 => 'field_officer', 4 => 'property_manager', 5 => 'zone_manager', 6 => 'internal_auditor', 7 => 'assistant_accountant'] as $id => $name) {
             DB::table('cb_roles')->insert(['id' => $id, 'name' => $name, 'is_global' => in_array($id, [1, 2, 4])]);
             DB::table('cb_role_user')->insert(['user_id' => $id, 'role_id' => $id]);
@@ -51,9 +51,9 @@ class ReturnPermissionsPostgresTest extends TestCase
         DB::table('sys_set_zones')->insert(['id' => 10, 'zone_manager_id' => 50]);
         DB::table('approval_workflows')->insert(['id' => 1, 'workflow_name' => 'returns_approval', 'status' => 1]);
         DB::table('workflow_approvers')->insert([
-            ['id' => 1, 'workflow_id' => 1, 'approval_level' => 1, 'approver_id' => null, 'position_type' => 'zone_manager', 'role_id' => null, 'is_active' => 1],
-            ['id' => 2, 'workflow_id' => 1, 'approval_level' => 2, 'approver_id' => null, 'position_type' => 'role', 'role_id' => 6, 'is_active' => 1],
-            ['id' => 3, 'workflow_id' => 1, 'approval_level' => 3, 'approver_id' => null, 'position_type' => 'role', 'role_id' => 1, 'is_active' => 1],
+            ['id' => 1, 'workflow_id' => 1, 'approval_level' => 1, 'approver_id' => null, 'position_type' => 'field_officer', 'role_id' => null, 'is_active' => 1],
+            ['id' => 2, 'workflow_id' => 1, 'approval_level' => 2, 'approver_id' => null, 'position_type' => 'zone_manager', 'role_id' => null, 'is_active' => 1],
+            ['id' => 3, 'workflow_id' => 1, 'approval_level' => 3, 'approver_id' => null, 'position_type' => 'role', 'role_id' => 6, 'is_active' => 1],
         ]);
         DB::statement("SELECT setval(pg_get_serial_sequence('workflow_approvers', 'id'), 3)");
         DB::table('cb_returns_summary')->insert(['id' => 1, 'return_code' => 'RETURN-1', 'return_type' => 'MAINRETURN', 'property_code' => 'P1',
@@ -155,14 +155,17 @@ class ReturnPermissionsPostgresTest extends TestCase
         $service->approve(1, 1, null, null);
     }
 
-    public function test_normal_review_is_zone_manager_then_internal_auditor_and_field_officer_cannot_finalize(): void
+    public function test_normal_review_is_field_officer_forwarding_then_zone_manager_then_final_auditor(): void
     {
         $id = $this->item(1);
         $workflow = app(ReturnApprovalWorkflowService::class);
         $item = DB::table('cb_approval_items')->where('id', $id)->first();
-        $this->assertNull($workflow->actorRefusal($item, 1, 5));
+        $this->assertNotNull($workflow->actorRefusal($item, 1, 5));
+        $this->assertNotNull($workflow->actorRefusal($item, 1, 3));
         $this->assertNotNull($workflow->actorRefusal($item, 1, 6));
-        $this->assertNull($workflow->actorRefusal($item, 2, 6));
+        $this->assertNull($workflow->actorRefusal($item, 2, 5));
+        $this->assertNotNull($workflow->actorRefusal($item, 2, 6));
+        $this->assertNull($workflow->actorRefusal($item, 3, 6));
         $this->assertNotNull($workflow->actorRefusal($item, 2, 3));
         $this->assertNotNull($workflow->actorRefusal($item, 3, 3));
     }
@@ -198,11 +201,12 @@ class ReturnPermissionsPostgresTest extends TestCase
 
     public function test_workflow_setup_is_explicit_repeatable_and_preserves_return_records(): void
     {
+        $this->legacyPolicy();
         $before = DB::table('cb_returns_summary')->orderBy('id')->get()->toJson();
         $this->artisan('returns:configure-approval-policy')->assertExitCode(0);
         $this->assertSame(0, DB::table('workflow_approvers_changes_log')->count());
         $this->artisan('returns:configure-approval-policy', ['--apply' => true])->assertExitCode(0);
-        $this->assertSame([1 => ['zone_manager'], 2 => ['role:6'], 3 => ['role:1', 'role:2']], app(ReturnApprovalWorkflowService::class)->levels());
+        $this->assertSame([1 => ['field_officer'], 2 => ['zone_manager'], 3 => ['role:6']], app(ReturnApprovalWorkflowService::class)->levels());
         $this->artisan('returns:configure-approval-policy', ['--apply' => true])->assertExitCode(0);
         $this->assertSame(1, DB::table('workflow_approvers_changes_log')->count());
         $this->assertSame($before, DB::table('cb_returns_summary')->orderBy('id')->get()->toJson());
@@ -231,26 +235,207 @@ class ReturnPermissionsPostgresTest extends TestCase
         $this->assertSame(0, DB::table('cb_approval_items')->count());
     }
 
-    public function test_zone_manager_and_auditor_reviews_advance_one_level_and_cannot_finalize(): void
+    public function test_zone_manager_verifies_and_internal_auditor_gives_final_approval(): void
     {
         $currentUser = 5;
         Auth::shouldReceive('id')->andReturnUsing(function () use (&$currentUser) { return $currentUser; });
         Auth::shouldReceive('user')->andReturnUsing(function () use (&$currentUser) { return (object) ['name' => 'Actor ' . $currentUser]; });
-        $item = $this->item(1);
+        app(ReturnApprovalWorkflowService::class)->forward(ReturnSummary::findOrFail(1), 3, '127.0.0.1');
+        $item = DB::table('cb_approval_items')->value('id');
         $posting = Mockery::mock(ReturnPostingService::class);
-        $posting->shouldNotReceive('postApproval');
+        $posting->shouldReceive('postApproval')->once()->withArgs(fn ($return, $user) => (int) $return->approved_status === 1 && $user === 6);
+        $posting->shouldReceive('finaliseMasterIfReady')->once();
         $controller = new ReturnsApprovalController(app(ReturnApprovalWorkflowService::class), $posting);
-        $response = $controller->approveReturn(encrypt(1), Request::create('/unused', 'POST'));
-        $this->assertSame(200, $response->getStatusCode(), json_encode($response->getData(true)));
-        $this->assertSame(2, DB::table('cb_approval_items')->where('id', $item)->value('current_level'));
-        $currentUser = 6;
         $response = $controller->approveReturn(encrypt(1), Request::create('/unused', 'POST'));
         $this->assertSame(200, $response->getStatusCode(), json_encode($response->getData(true)));
         $this->assertSame(3, DB::table('cb_approval_items')->where('id', $item)->value('current_level'));
         $this->assertSame(2, (int) ReturnSummary::findOrFail(1)->approved_status);
-        $currentUser = 3;
+        $currentUser = 6;
+        $response = $controller->approveReturn(encrypt(1), Request::create('/unused', 'POST'));
+        $this->assertSame(200, $response->getStatusCode(), json_encode($response->getData(true)));
+        $this->assertSame(3, DB::table('cb_approval_items')->where('id', $item)->value('current_level'));
+        $this->assertSame(1, (int) ReturnSummary::findOrFail(1)->approved_status);
+        $this->assertSame('Approved', DB::table('cb_approval_items')->where('id', $item)->value('status'));
+        $this->assertSame([1, 2, 3], DB::table('cb_item_approvers')->orderBy('approver_level')->pluck('approver_level')->all());
+        $this->assertSame(['Forwarded', 'Approved', 'Approved'], DB::table('cb_approval_actions')->orderBy('sequence_number')->pluck('action')->all());
+    }
+
+    private function legacyPolicy(): void
+    {
+        DB::table('workflow_approvers')->where('id', 1)->update(['position_type' => 'zone_manager']);
+        DB::table('workflow_approvers')->where('id', 2)->update(['position_type' => 'role', 'role_id' => 6]);
+        DB::table('workflow_approvers')->where('id', 3)->update(['role_id' => 1]);
+    }
+
+    public function test_forwarding_completes_level_one_without_approving_the_return_and_cannot_repeat(): void
+    {
+        $workflow = app(ReturnApprovalWorkflowService::class);
+        $return = ReturnSummary::findOrFail(1);
+        $workflow->forward($return, 3, '127.0.0.1');
+        $item = DB::table('cb_approval_items')->first();
+        $this->assertSame(2, (int) $item->current_level);
+        $this->assertSame(3, (int) $item->total_levels);
+        $this->assertSame(0, (int) $return->fresh()->approved_status);
+        $this->assertSame(1, (int) DB::table('cb_item_approvers')->value('approver_level'));
+        $this->assertSame('Approved', DB::table('cb_item_approvers')->value('approval_status'));
+        $this->assertSame('Forwarded', DB::table('cb_approval_actions')->value('action'));
+        $this->assertSame([3], $workflow->fieldOfficerUserIds('RETURN-1'));
+        $this->assertStringContainsString('Actor 3', $workflow->levelLabel($item, 1));
+        $this->expectException(ReturnApprovalException::class);
+        $workflow->forward($return, 3, null);
+    }
+
+    public function test_returned_level_one_can_be_forwarded_again_only_by_the_assigned_field_officer(): void
+    {
+        $workflow = app(ReturnApprovalWorkflowService::class);
+        $return = ReturnSummary::findOrFail(1);
+        $workflow->forward($return, 3, null);
+        Auth::shouldReceive('id')->andReturn(5);
+        $controller = new ReturnsApprovalController($workflow, Mockery::mock(ReturnPostingService::class));
+        $response = $controller->rejectReturn(encrypt(1), Request::create('/unused', 'POST', ['reason' => 'Check the deductions', 'return_to_level' => 1]));
+        $this->assertSame(200, $response->getStatusCode(), json_encode($response->getData(true)));
+        $this->assertSame(1, DB::table('cb_approval_items')->value('current_level'));
+        $this->assertNull($workflow->forwardRefusal($return->fresh()));
+        try { $workflow->forward($return->fresh(), 5, null); $this->fail('Zone manager forwarded'); }
+        catch (ReturnApprovalException $e) { $this->assertStringContainsString('assigned field officer', $e->getMessage()); }
+        $workflow->forward($return->fresh(), 3, null);
+        $this->assertSame(2, DB::table('cb_approval_items')->value('current_level'));
+        $this->assertSame(3, DB::table('cb_approval_items')->value('initiated_by'));
+        $this->assertSame(['Forwarded', 'Returned', 'Forwarded'], DB::table('cb_approval_actions')->orderBy('sequence_number')->pluck('action')->all());
+        $this->assertSame(0, (int) $return->fresh()->approved_status);
+    }
+
+    public function test_pending_migration_retains_completed_reviews_and_requires_ia_final_confirmation(): void
+    {
+        $this->legacyPolicy();
+        $id = $this->item(3);
+        $time = '2026-11-20 10:00:00';
+        foreach ([1 => 5, 2 => 6] as $level => $user) {
+            $actor = DB::table('cb_item_approvers')->insertGetId(['approval_item_id' => $id, 'approver_id' => $user,
+                'approver_level' => $level, 'approval_status' => 'Approved', 'actioned_at' => $time]);
+            DB::table('cb_approval_actions')->insert(['approval_item_id' => $id, 'item_approver_id' => $actor, 'actor_id' => $user,
+                'from_level' => $level, 'to_level' => $level + 1, 'action' => 'Approved', 'comments' => 'Reviewed ' . $level,
+                'action_timestamp' => $time, 'sequence_number' => $level]);
+        }
+        $this->artisan('returns:configure-approval-policy', ['--apply' => true])->assertExitCode(0);
+        $this->assertSame([2, 3], DB::table('cb_item_approvers')->orderBy('id')->pluck('approver_level')->all());
+        $this->assertSame(['Approved', 'Approved'], DB::table('cb_item_approvers')->orderBy('id')->pluck('approval_status')->all());
+        $this->assertSame(['Reviewed 1', 'Reviewed 2'], DB::table('cb_approval_actions')->orderBy('id')->pluck('comments')->all());
+        $this->assertSame([$time, $time], DB::table('cb_item_approvers')->orderBy('id')->pluck('actioned_at')->all());
+        $item = DB::table('cb_approval_items')->first();
+        $this->assertSame(3, (int) $item->current_level);
+        $this->assertSame('InProgress', $item->status);
+        $this->assertSame(0, (int) ReturnSummary::findOrFail(1)->approved_status);
+        $this->assertNull(app(ReturnApprovalWorkflowService::class)->actorRefusal($item, 3, 6));
+        Auth::shouldReceive('id')->andReturn(6);
+        $controller = new ReturnsApprovalController(app(ReturnApprovalWorkflowService::class), Mockery::mock(ReturnPostingService::class));
+        $data = $controller->getReturnApprovals(encrypt(1))->getData(true)['data'];
+        $this->assertTrue($data['can_approve']);
+        $this->assertSame('Pending', $data['timeline'][2]['status']);
+        $this->assertSame('Approve', $data['action_label']);
+        $this->artisan('returns:configure-approval-policy', ['--apply' => true])->assertExitCode(0);
+        $this->assertSame(2, DB::table('workflow_approvers_changes_log')->count());
+        $snapshot = json_decode(DB::table('workflow_approvers_changes_log')->where('action', 'Pending return levels translated')->value('details'), true);
+        $this->assertSame(1, $snapshot['previous_actors'][0]['approver_level']);
+        $this->assertSame(2, $snapshot['previous_actors'][1]['approver_level']);
+    }
+
+    public function test_old_drafts_stay_at_field_officer_level_but_recorded_field_forwarding_counts(): void
+    {
+        $this->legacyPolicy();
+        $id = $this->item(1);
+        DB::table('cb_approval_items')->where('id', $id)->update(['initiated_by' => 1]);
+        $this->artisan('returns:configure-approval-policy', ['--apply' => true])->assertExitCode(0);
+        $this->assertSame(1, DB::table('cb_approval_items')->value('current_level'));
+        $this->assertSame(0, DB::table('cb_item_approvers')->count());
+        // Recreate the old policy to exercise a recorded field officer forwarding separately.
+        DB::table('workflow_approvers')->where('is_active', 1)->update(['is_active' => 0]);
+        DB::table('workflow_approvers')->whereIn('id', [1, 2, 3])->update(['is_active' => 1]);
+        DB::table('cb_approval_actions')->insert(['approval_item_id' => $id, 'actor_id' => 3, 'from_level' => 0, 'to_level' => 1,
+            'action' => 'Initiated', 'comments' => 'Forwarded to the manager for approval', 'sequence_number' => 1, 'action_timestamp' => '2026-11-20 10:00:00']);
+        $this->artisan('returns:configure-approval-policy', ['--apply' => true])->assertExitCode(0);
+        $this->assertSame(2, DB::table('cb_approval_items')->value('current_level'));
+        $this->assertSame(1, DB::table('cb_item_approvers')->value('approver_level'));
+        $this->assertSame('2026-11-20 10:00:00', DB::table('cb_item_approvers')->value('actioned_at'));
+        $this->assertSame('Forwarded', DB::table('cb_approval_actions')->value('action'));
+    }
+
+    public function test_migration_leaves_paid_approved_and_mismatched_historical_items_untouched(): void
+    {
+        $this->legacyPolicy();
+        $id = $this->item(2);
+        DB::table('cb_returns_summary')->where('id', 1)->update(['approved_status' => 1, 'paid_status' => 1]);
+        $before = DB::table('cb_approval_items')->first();
+        $this->artisan('returns:configure-approval-policy', ['--apply' => true])->assertExitCode(0);
+        $this->assertEquals($before, DB::table('cb_approval_items')->first());
+        DB::table('workflow_approvers')->where('is_active', 1)->update(['is_active' => 0]);
+        DB::table('workflow_approvers')->whereIn('id', [1, 2, 3])->update(['is_active' => 1]);
+        DB::table('cb_returns_summary')->where('id', 1)->update(['approved_status' => 0, 'paid_status' => 0]);
+        DB::table('cb_approval_items')->where('id', $id)->update(['item_reference' => 'OLD-RETURN', 'total_levels' => 4]);
+        $before = DB::table('cb_approval_items')->first();
+        $this->artisan('returns:configure-approval-policy', ['--apply' => true])->assertExitCode(0);
+        $this->assertEquals($before, DB::table('cb_approval_items')->first());
+    }
+
+    public function test_field_officer_sees_forwarding_again_for_a_return_at_level_one(): void
+    {
+        $this->item(1);
+        Auth::shouldReceive('id')->andReturn(3);
+        $controller = Mockery::mock(ReturnsApprovalController::class, [app(ReturnApprovalWorkflowService::class), Mockery::mock(ReturnPostingService::class)])
+            ->makePartial()->shouldAllowMockingProtectedMethods();
+        $controller->shouldReceive('canForwardMenu')->once()->andReturn(true);
+        $data = $controller->getReturnApprovals(encrypt(1))->getData(true)['data'];
+        $this->assertTrue($data['can_forward']);
+        $this->assertFalse($data['can_approve']);
+        $this->assertSame('Forward to zone manager', $data['action_label']);
+    }
+
+    public function test_ia_final_approval_rolls_back_when_accounting_posting_fails(): void
+    {
+        $this->item(3);
+        Auth::shouldReceive('id')->andReturn(6);
+        Auth::shouldReceive('user')->andReturn((object) ['name' => 'Actor 6']);
+        $posting = Mockery::mock(ReturnPostingService::class);
+        $posting->shouldReceive('postApproval')->once()->andThrow(new ClientAccountException('Accounting setup incomplete'));
+        $posting->shouldNotReceive('finaliseMasterIfReady');
+        $controller = new ReturnsApprovalController(app(ReturnApprovalWorkflowService::class), $posting);
+        $response = $controller->approveReturn(encrypt(1), Request::create('/unused', 'POST'));
+        $this->assertSame(422, $response->getStatusCode());
+        $this->assertSame(0, (int) ReturnSummary::findOrFail(1)->approved_status);
+        $this->assertSame('InProgress', DB::table('cb_approval_items')->value('status'));
+        $this->assertSame(0, DB::table('cb_approval_actions')->count());
+        $this->assertSame(0, DB::table('cb_item_approvers')->count());
+    }
+
+    public function test_old_return_to_zone_manager_translates_to_level_two_with_reason_preserved(): void
+    {
+        $this->legacyPolicy();
+        $id = $this->item(1);
+        DB::table('cb_approval_actions')->insert(['approval_item_id' => $id, 'actor_id' => 6, 'from_level' => 2, 'to_level' => 1,
+            'returned_to_level' => 1, 'action' => 'Returned', 'comments' => 'Review commission', 'sequence_number' => 2]);
+        $this->artisan('returns:configure-approval-policy', ['--apply' => true])->assertExitCode(0);
+        $this->assertSame(2, DB::table('cb_approval_items')->value('current_level'));
+        $action = DB::table('cb_approval_actions')->first();
+        $this->assertSame(3, (int) $action->from_level);
+        $this->assertSame(2, (int) $action->to_level);
+        $this->assertSame(2, (int) $action->returned_to_level);
+        $this->assertSame('Review commission', $action->comments);
+    }
+
+    public function test_mismatched_legacy_history_cannot_supply_approval_permissions(): void
+    {
+        $id = $this->item(3);
+        DB::table('cb_approval_items')->where('id', $id)->update(['item_reference' => 'DIFFERENT-RETURN']);
+        Auth::shouldReceive('id')->andReturn(6);
+        $workflow = app(ReturnApprovalWorkflowService::class);
+        $posting = Mockery::mock(ReturnPostingService::class);
+        $posting->shouldNotReceive('postApproval');
+        $controller = new ReturnsApprovalController($workflow, $posting);
+        $response = $controller->getReturnApprovals(encrypt(1));
+        $this->assertSame(422, $response->getStatusCode());
         $response = $controller->approveReturn(encrypt(1), Request::create('/unused', 'POST'));
         $this->assertSame(403, $response->getStatusCode());
-        $this->assertSame(2, DB::table('cb_approval_actions')->count());
+        $this->assertSame(0, DB::table('cb_approval_actions')->count());
+        $this->assertSame(0, (int) ReturnSummary::findOrFail(1)->approved_status);
     }
 }
