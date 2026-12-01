@@ -469,6 +469,52 @@ class ReturnPermissionsPostgresTest extends TestCase
         $this->assertSame(0, (int) ReturnSummary::findOrFail(1)->approved_status);
     }
 
+    public function test_displaced_approval_repair_clears_confirmed_collisions_without_removing_history(): void
+    {
+        DB::statement('ALTER TABLE cb_approval_items ADD CONSTRAINT unique_item UNIQUE (item_type, item_id)');
+        DB::table('cb_returns_summary')->delete();
+        $drafts = [
+            1 => ['R2202612LAN-0070455G', 'MINIRETURN', 0, 0, 'R1202604LAN-00002391B'],
+            2 => ['R1202612LAN-0070455G', 'MAINRETURN', 0, 0, 'R1202605LAN-00002391B'],
+            3 => ['R1202612LAN-0070456G', 'MAINRETURN', 1, 0, 'R1202605LAN-00002392B'],
+            4 => ['R1202612LAN-0070457G', 'MAINRETURN', 0, 1, 'R1202605LAN-00002393B'],
+            5 => ['R3202612LAN-0070455G', 'MINIRETURN', 0, 0, 'R4202612LAN-0070455G'],
+            6 => ['LEGACY-DRAFT-REFERENCE', 'MAINRETURN', 0, 0, 'LEGACY-REFERENCE'],
+            8 => ['R1202612LAN-0070459G', 'MAINRETURN', 0, 0, 'R1202605LAN-00002395B'],
+            9 => ['R2202612LAN-0070460G', 'MINIRETURN', 0, 0, 'R1202604UNKNOWN257E'],
+        ];
+        foreach ($drafts as $id => [$code, $type, $approved, $voucher, $oldReference]) {
+            DB::table('cb_returns_summary')->insert([
+                'id' => $id, 'return_id' => $id, 'return_code' => $code, 'return_period' => 202612, 'return_type' => $type,
+                'property_code' => substr($code, -3), 'landlord_code' => 'LAN-00704',
+                'approved_status' => $approved, 'paid_status' => 0, 'voucher_generated' => $voucher,
+            ]);
+            DB::table('cb_approval_items')->insert(['item_type' => 'return_summary', 'item_id' => $id, 'item_reference' => $oldReference, 'status' => 'Pending']);
+        }
+        DB::table('cb_returns_summary')->insert(['id' => 7, 'return_id' => 7, 'return_code' => $drafts[6][4], 'return_period' => 202605]);
+        DB::table('cb_approval_items')->insert(['item_type' => 'return_summary', 'item_id' => 999, 'item_reference' => $drafts[8][0]]);
+        DB::table('cb_approval_items')->insert(['item_type' => 'return_summary', 'item_id' => 90000, 'item_reference' => 'OLD-ORPHAN']);
+        $historical = DB::table('cb_approval_items')->where('item_id', 1)->sole();
+        DB::table('cb_approval_actions')->insert(['approval_item_id' => $historical->id, 'action' => 'Initiated', 'comments' => 'Old history']);
+        $history = DB::table('cb_approval_actions')->get()->toJson();
+
+        $migration = require database_path('migrations/2026_12_01_110000_archive_displaced_return_approvals.php');
+        $migration->up();
+        $migration->up();
+
+        $this->assertSame([1, 2, 6, 9], DB::table('cb_approval_items')->where('item_type', 'archived_return_summary')->orderBy('item_id')->pluck('item_id')->all());
+        $this->assertSame([3, 4, 5, 8, 999, 90000], DB::table('cb_approval_items')->where('item_type', 'return_summary')->orderBy('item_id')->pluck('item_id')->all());
+        $this->assertSame($drafts[6][4], DB::table('cb_approval_items')->where('item_id', 6)->value('item_reference'));
+        $this->assertSame($history, DB::table('cb_approval_actions')->get()->toJson());
+        $this->assertSame(90001, DB::table('cb_returns_summary')->insertGetId(['return_code' => 'NEW-RETURN']));
+
+        Auth::shouldReceive('id')->andReturn(1);
+        $controller = new ReturnsApprovalController(app(ReturnApprovalWorkflowService::class), Mockery::mock(ReturnPostingService::class));
+        $response = $controller->getReturnApprovals(encrypt(1));
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertTrue($response->getData(true)['data']['direct_approval']);
+    }
+
     private function flexiblePermissionTables(): void
     {
         DB::statement('ALTER TABLE cb_roles ADD COLUMN display_name text');

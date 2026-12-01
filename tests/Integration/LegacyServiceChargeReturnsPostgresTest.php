@@ -49,7 +49,7 @@ class LegacyServiceChargeReturnsPostgresTest extends TestCase
 
     private function cleanupTables(): void
     {
-        DB::statement('CREATE TEMP TABLE cb_approval_items (id bigint, item_id bigint, item_type text) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE cb_approval_items (id bigint, item_id bigint, item_type text, item_reference text) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE cb_approval_actions (approval_item_id bigint) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE cb_item_approvers (approval_item_id bigint) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE cb_landlord_account (id bigint, return_code text, is_recovered integer, recovery_year integer, recovery_month integer, recovery_server_time timestamp) ON COMMIT DROP');
@@ -153,7 +153,14 @@ class LegacyServiceChargeReturnsPostgresTest extends TestCase
         $this->cleanupTables();
         $generator = $this->generator();
         $generator->run();
+        $draft = DB::table('cb_returns_summary')->where('property_code', 'P2')->sole();
+        DB::table('cb_approval_items')->insert([
+            'id' => 20, 'item_id' => $draft->id, 'item_type' => 'return_summary', 'item_reference' => 'OLDER-RETURN',
+        ]);
+        DB::table('cb_approval_actions')->insert(['approval_item_id' => 20]);
         $generator->regenerate();
+        $this->assertSame('OLDER-RETURN', DB::table('cb_approval_items')->where('id', 20)->value('item_reference'));
+        $this->assertTrue(DB::table('cb_approval_actions')->where('approval_item_id', 20)->exists());
         $this->assertSame(1, DB::table('cb_returns_clients')->where('invoice_id', 4)->count());
         $this->assertSame(1000.0, (float) DB::table('cb_returns_clients')->where('invoice_id', 4)->sum('net_amount'));
         DB::table('sys_pm_debtors_invoices')->where('id', 4)->update(['current_balance' => 0]);

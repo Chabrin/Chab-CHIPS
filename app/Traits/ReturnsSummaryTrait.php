@@ -278,6 +278,7 @@ trait ReturnsSummaryTrait
         $items = "SELECT ai.id FROM cb_approval_items ai
             JOIN cb_returns_summary rs ON rs.id = ai.item_id
             WHERE ai.item_type = 'return_summary'
+              AND ai.item_reference = rs.return_code
               AND rs.return_period = ?
               AND rs.approved_status != 1
               AND rs.return_code IN ({$placeholders})";
