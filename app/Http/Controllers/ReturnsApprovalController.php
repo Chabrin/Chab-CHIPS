@@ -503,9 +503,9 @@ class ReturnsApprovalController extends Controller
                     'success' => false,
                     'draft' => $draft,
                     'can_forward' => (bool) $canForward,
-                    'forward_label' => $this->returnApprovals->actionLabel(1, (object) ['item_id' => $returnSummary->id, 'item_reference' => $returnSummary->return_code]),
+                    'forward_label' => $draft ? $this->returnApprovals->forwardLabel((object) ['item_id' => $returnSummary->id, 'item_reference' => $returnSummary->return_code]) : null,
                     'message' => $draft
-                        ? 'Level 1: the assigned field officer must forward this return for approval.'
+                        ? 'The assigned field officer must forward this return for approval.'
                         : 'No approval workflow found for this return'
                 ]);
             }
@@ -532,10 +532,12 @@ class ReturnsApprovalController extends Controller
             $actionsByLevel = DB::table('cb_approval_actions as action')
                 ->leftJoin('josya_users as author', 'author.id', '=', 'action.actor_id')
                 ->where('action.approval_item_id', $approvalItem->id)
-                ->where(fn ($q) => $q->where('action.from_level', '>=', 1)->orWhere('action.comments', 'like', 'Direct final approval%'))
+                ->where(fn ($q) => $q->where('action.from_level', '>=', 1)->orWhere('action.comments', 'like', 'Direct final approval%')
+                    ->orWhere(fn ($q) => $q->where('action.action', 'Forwarded')->where('action.from_level', 0)))
                 ->orderBy('action.sequence_number', 'asc')
                 ->get(['action.*', 'author.name as actor_name'])
-                ->groupBy(fn ($action) => str_starts_with((string) $action->comments, 'Direct final approval') ? $action->to_level : $action->from_level);
+                ->groupBy(fn ($action) => str_starts_with((string) $action->comments, 'Direct final approval') || (int) $action->from_level === 0
+                    ? $action->to_level : $action->from_level);
             $wasDirectlyApproved = $approvalItem->status === 'Approved' && $actionsByLevel->flatten(1)
                 ->contains(fn ($action) => str_starts_with((string) $action->comments, 'Direct final approval'));
 
@@ -627,7 +629,7 @@ class ReturnsApprovalController extends Controller
                     'payout' => number_format((float) $returnSummary->net_balance, 2),
                     'approved' => (int) $returnSummary->approved_status === 1,
                     'action_label' => $directApproval ? 'Approve directly' : $this->returnApprovals->actionLabel($currentLevel, $approvalItem),
-                    'forward_label' => $this->returnApprovals->actionLabel(1, $approvalItem),
+                    'forward_label' => $canForward ? $this->returnApprovals->forwardLabel($approvalItem) : null,
                     'direct_approval' => $directApproval,
                     'can_forward' => (bool) $canForward,
                     'can_approve' => $canApprove,

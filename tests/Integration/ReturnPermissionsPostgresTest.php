@@ -519,7 +519,7 @@ class ReturnPermissionsPostgresTest extends TestCase
         return $return;
     }
 
-    public function test_flexible_migration_upgrades_the_old_policy_and_preserves_pending_reviews(): void
+    public function test_flexible_migration_keeps_pending_reviews_on_the_old_route_and_publishes_the_new_route(): void
     {
         $this->legacyPolicy();
         $item = $this->item(2);
@@ -531,36 +531,105 @@ class ReturnPermissionsPostgresTest extends TestCase
             'action_timestamp' => '2026-11-20 10:00:00', 'sequence_number' => 1,
         ]);
 
+        $oldItem = DB::table('cb_approval_items')->find($item);
+        $oldReview = DB::table('cb_approval_actions')->sole();
+        $oldApprover = DB::table('cb_item_approvers')->find($actor);
+        $oldPolicy = DB::table('workflow_approvers')->orderBy('id')->get()->toJson();
         $setup = $this->enableFlexibleReturns();
 
         $this->assertSame([1 => ['field_officer'], 2 => ['zone_manager'], 3 => ['role:6']], $setup->current()->levels());
-        $this->assertSame(1, ReturnSummary::findOrFail(1)->return_workflow_version_id);
-        $this->assertSame(0, (int) ReturnSummary::findOrFail(1)->approved_status);
-        $this->assertSame(3, (int) DB::table('cb_approval_items')->where('id', $item)->value('current_level'));
-        $review = DB::table('cb_approval_actions')->sole();
-        $this->assertSame('Zone review', $review->comments);
-        $this->assertSame('2026-11-20 10:00:00', $review->action_timestamp);
-        $this->assertSame(2, (int) $review->from_level);
-        $this->assertSame(5, (int) $review->actor_id);
-        $this->assertSame(2, DB::table('workflow_approvers_changes_log')->count());
+        $return = ReturnSummary::findOrFail(1);
+        $this->assertSame([1 => ['zone_manager'], 2 => ['role:6'], 3 => ['role:1']], $setup->forReturn($return)->levels());
+        $this->assertSame(0, (int) $return->approved_status);
+        $this->assertEquals($oldItem, DB::table('cb_approval_items')->find($item));
+        $this->assertEquals($oldReview, DB::table('cb_approval_actions')->sole());
+        $this->assertEquals($oldApprover, DB::table('cb_item_approvers')->find($actor));
+        $this->assertSame($oldPolicy, DB::table('workflow_approvers')->orderBy('id')->get()->toJson());
+
+        $new = $this->newFlexibleReturn();
+        $workflow->forward($new, 3, null);
+        $this->assertSame($setup->current()->id, $new->return_workflow_version_id);
+        $this->assertSame(2, DB::table('cb_approval_items')->where('item_id', $new->id)->value('current_level'));
+
+        Auth::shouldReceive('id')->andReturn(6);
+        Auth::shouldReceive('user')->andReturn((object) ['name' => 'Actor 6']);
+        $controller = new ReturnsApprovalController($workflow, Mockery::mock(ReturnPostingService::class));
+        $response = $controller->approveReturn(encrypt(1), Request::create('/unused', 'POST'));
+        $this->assertSame(200, $response->getStatusCode(), json_encode($response->getData(true)));
+        $this->assertSame(3, DB::table('cb_approval_items')->where('id', $item)->value('current_level'));
+        $this->assertSame(2, (int) $return->fresh()->approved_status);
     }
 
-    public function test_flexible_migration_does_not_replace_an_unknown_approval_policy(): void
+    public function test_legacy_draft_starts_at_the_first_reviewer_on_its_custom_route(): void
     {
         $this->legacyPolicy();
         DB::table('workflow_approvers')->where('id', 2)->update(['role_id' => 4]);
-        $before = DB::table('workflow_approvers')->orderBy('id')->get()->toJson();
+        $setup = $this->enableFlexibleReturns();
+        $workflow = app(ReturnApprovalWorkflowService::class);
+        $return = ReturnSummary::findOrFail(1);
+        $this->assertSame([1 => ['zone_manager'], 2 => ['role:4'], 3 => ['role:1']], $setup->forReturn($return)->levels());
 
-        try {
-            $this->enableFlexibleReturns();
-            $this->fail('Expected the migration to refuse the unknown approval policy.');
-        } catch (\RuntimeException $e) {
-            $this->assertStringContainsString('Cannot automatically upgrade', $e->getMessage());
-        }
+        $workflow->forward($return, 3, null);
+        $item = DB::table('cb_approval_items')->sole();
+        $this->assertSame(1, $item->current_level);
+        $this->assertSame(0, DB::table('cb_approval_actions')->sole()->from_level);
+        $this->assertSame('Verify', $workflow->actionLabel(1, $item));
+        $this->assertNull($workflow->actorRefusal($item, 1, 5));
+        $this->assertNotNull($workflow->actorRefusal($item, 1, 4));
+        $this->assertNotNull($workflow->forwardRefusal($return));
+    }
 
-        $this->assertSame($before, DB::table('workflow_approvers')->orderBy('id')->get()->toJson());
-        $this->assertSame(0, DB::table('workflow_approvers_changes_log')->count());
-        $this->assertFalse(app(\App\Services\ReturnApprovalSetupService::class)->available());
+    public function test_migration_leaves_unmatched_legacy_levels_for_review_without_blocking_new_returns(): void
+    {
+        $this->legacyPolicy();
+        $id = $this->item(4);
+        DB::table('cb_approval_items')->where('id', $id)->update(['total_levels' => 4]);
+        $this->enableFlexibleReturns();
+        $this->assertNotNull($this->newFlexibleReturn()->return_workflow_version_id);
+
+        $item = DB::table('cb_approval_items')->find($id);
+        $this->assertSame(4, $item->current_level);
+        $this->expectException(ReturnApprovalException::class);
+        $this->expectExceptionMessage('recorded levels do not match its saved workflow');
+        app(ReturnApprovalWorkflowService::class)->effectiveLevel($item);
+    }
+
+    public function test_named_legacy_reviewer_keeps_access_to_assigned_returns_only(): void
+    {
+        $this->legacyPolicy();
+        DB::table('workflow_approvers')->where('id', 2)->update(['position_type' => null, 'role_id' => null, 'approver_id' => 7]);
+        $id = $this->item(2);
+        $setup = $this->enableFlexibleReturns();
+        DB::table('cb_sub_module_permissions')->insert(['role_id' => 7, 'sub_module_id' => 98]);
+        DB::table('cb_role_user')->insert(['user_id' => 8, 'role_id' => 7]);
+        DB::table('josya_users')->insert(['id' => 8, 'name' => 'Actor 8']);
+        $this->newFlexibleReturn();
+
+        $this->assertSame([1], array_map('intval', $setup->reviewReturnIds(7, 2026, 11)));
+        $this->assertSame([], $setup->reviewReturnIds(8, 2026, 11));
+        $item = DB::table('cb_approval_items')->find($id);
+        $workflow = app(ReturnApprovalWorkflowService::class);
+        $this->assertNull($workflow->actorRefusal($item, 2, 7));
+        $this->assertNotNull($workflow->actorRefusal($item, 2, 8));
+    }
+
+    public function test_corrected_legacy_return_is_forwarded_back_to_its_first_reviewer(): void
+    {
+        $this->legacyPolicy();
+        $id = $this->item(1);
+        DB::table('cb_returns_summary')->where('id', 1)->update(['paid_owner_correction_pending' => true]);
+        DB::table('cb_approval_actions')->insert(['approval_item_id' => $id, 'action' => 'Returned', 'from_level' => 3, 'to_level' => 1, 'sequence_number' => 1]);
+        $this->enableFlexibleReturns();
+        $workflow = app(ReturnApprovalWorkflowService::class);
+        $return = ReturnSummary::findOrFail(1);
+        $item = DB::table('cb_approval_items')->find($id);
+        $this->assertNotNull($workflow->actorRefusal($item, 1, 5));
+        $this->assertNull($workflow->forwardRefusal($return));
+
+        $workflow->forward($return, 3, null);
+        $this->assertSame(1, DB::table('cb_approval_items')->find($id)->current_level);
+        $this->assertNull($workflow->actorRefusal($item, 1, 5));
+        $this->assertNotNull($workflow->forwardRefusal($return));
     }
 
     public function test_flexible_migration_preserves_financial_fields_and_current_approval_history(): void
