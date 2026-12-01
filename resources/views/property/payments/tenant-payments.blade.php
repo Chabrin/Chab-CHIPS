@@ -86,7 +86,7 @@
                         <thead>
                             <tr>
                                 <th scope="col">#</th>
-                                <th scope="col">Date</th>
+                                <th scope="col">Payment date</th>
                                 <th scope="col">Tenant</th>
                                 <th scope="col">Narration</th>
                                 <th scope="col" class="text-end">Allocated amount</th>
@@ -165,12 +165,12 @@
             columns: [
                 { data: null, defaultContent: '', orderable: false, searchable: false },
                 {
-                    data: 'date_time',
+                    data: 'payment_date',
                     className: 'text-nowrap',
                     render: function(value, type) {
                         if (type === 'sort' || type === 'type') {
-                            const match = /^(\d{2})-(\d{2})-(\d{4}) (\d{2}:\d{2})$/.exec(value || '');
-                            return match ? match[3] + match[2] + match[1] + match[4] : '';
+                            const match = /^(\d{2})-(\d{2})-(\d{4})$/.exec(value || '');
+                            return match ? match[3] + match[2] + match[1] : '';
                         }
                         return type === 'display' ? text.display(value) : value;
                     }

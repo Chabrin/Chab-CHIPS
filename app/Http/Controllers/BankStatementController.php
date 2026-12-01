@@ -7,6 +7,7 @@ use App\Services\BankStatement\BankStatementBanks;
 use App\Services\BankStatement\BankStatementConfirmationService;
 use App\Services\BankStatement\BankStatementManualMatchService;
 use App\Services\BankStatement\BankStatementUploadService;
+use App\Services\BankStatement\PaymentReceiptService;
 use App\Services\ErrorDispatcher;
 use App\Traits\ChecksMenuAccess;
 use Illuminate\Http\Request;
@@ -189,7 +190,7 @@ class BankStatementController extends Controller
             $rows = $query->orderBy('l.row_no')->forPage($page, 100)->get([
                 'l.id', 'l.row_no', 'l.matched_at', 'mb.name as matched_by_name', 'l.' . $definition['date'] . ' as date', 'l.' . $definition['ref'] . ' as reference', 'l.' . $definition['amount'] . ' as amount',
                 'l.' . $definition['text'] . ' as description', 'l.unit_code', 'l.payer_name', 'l.match_status', 'l.match_note', 't.names as tenant',
-                'p.receipt_number', 'l.receipt_status',
+                'p.receipt_number', 'p.extract_id as receipt_upload_id', 'l.receipt_status',
             ]);
 
             return response()->json([
@@ -213,6 +214,9 @@ class BankStatementController extends Controller
                     'tenant' => $row->tenant,
                     'receipt_number' => $row->receipt_number,
                     'receipt_status' => $row->receipt_status,
+                    'receipt_url' => $row->match_status === 'Paid' && (int) $row->receipt_upload_id === (int) $id && filled($row->receipt_number)
+                        ? route('tenant.bank-statements.receipt', ['id' => $id, 'line' => $row->id], false)
+                        : null,
                     'status' => $row->match_status,
                     'note' => $row->match_note,
                 ])->values(),
@@ -290,6 +294,34 @@ class BankStatementController extends Controller
         }
 
         return Storage::disk('local')->download($upload->file_path, $upload->file_name ?: basename($upload->file_path));
+    }
+
+    /** Download the existing receipt for a posted statement payment. */
+    public function downloadReceipt(int $id, int $line, PaymentReceiptService $receipts) {
+        if (!$this->menuAllowed(self::MENU_URL)) {
+            return $this->denied();
+        }
+
+        $bank = DB::table('cb_bank_statement_uploads')->where('id', $id)->value('bank');
+        $definition = BankStatementBanks::all()[$bank] ?? null;
+        abort_unless($definition, 404);
+
+        $payment = DB::table($definition['table'] . ' as l')
+            ->join('sys_pm_tenants_payments as p', 'p.id', '=', 'l.payment_id')
+            ->where('l.upload_id', $id)
+            ->whereColumn('p.extract_id', 'l.upload_id')
+            ->where('l.id', $line)
+            ->where('l.match_status', 'Paid')
+            ->first(['p.id', 'p.receipt_number']);
+        abort_unless($payment && filled($payment->receipt_number), 404);
+
+        $fileNumber = preg_replace('/[^A-Za-z0-9_-]/', '_', $payment->receipt_number);
+
+        return response($receipts->pdf($receipts->receiptData($payment->id)), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="Receipt_' . $fileNumber . '.pdf"',
+            'Cache-Control' => 'private, no-store',
+        ]);
     }
 
     /**

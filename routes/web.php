@@ -1170,6 +1170,7 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::post('/ajax/tenant/bank-statements/confirmers', [App\Http\Controllers\BankStatementController::class, 'saveConfirmers'])->name('ajax.tenant.bank-statements.confirmers.save');
     Route::get('/ajax/tenant/bank-statements/{id}/lines', [App\Http\Controllers\BankStatementController::class, 'lines'])->name('ajax.tenant.bank-statements.lines')->whereNumber('id');
     Route::get('/tenant/bank-statements/{id}/download', [App\Http\Controllers\BankStatementController::class, 'download'])->name('tenant.bank-statements.download')->whereNumber('id');
+    Route::get('/tenant/bank-statements/{id}/lines/{line}/receipt', [App\Http\Controllers\BankStatementController::class, 'downloadReceipt'])->name('tenant.bank-statements.receipt')->whereNumber(['id', 'line']);
     Route::post('/ajax/tenant/bank-statements/{id}/confirm', [App\Http\Controllers\BankStatementController::class, 'confirm'])->name('ajax.tenant.bank-statements.confirm')->whereNumber('id');
     Route::post('/ajax/tenant/bank-statements/{id}/retry', [App\Http\Controllers\BankStatementController::class, 'retry'])->name('ajax.tenant.bank-statements.retry')->whereNumber('id');
     Route::delete('/ajax/tenant/bank-statements/{id}', [App\Http\Controllers\BankStatementController::class, 'destroy'])->name('ajax.tenant.bank-statements.destroy')->whereNumber('id');

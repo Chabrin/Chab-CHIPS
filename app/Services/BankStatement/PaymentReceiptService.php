@@ -4,6 +4,7 @@ namespace App\Services\BankStatement;
 
 use App\Services\Comms\EmailService;
 use App\Services\InvoiceBillingService;
+use App\Services\VoucherPrintService;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -109,6 +110,7 @@ class PaymentReceiptService
             'receipt_number' => $payment->receipt_number,
             'payment_date' => Carbon::parse($payment->payment_date)->format('d M Y'),
             'amount' => (float) $payment->amount,
+            'amount_in_words' => trim(VoucherPrintService::amountInWords((float) $payment->amount), '* '),
             'reference' => $payment->reference,
             'bank' => $bank ? (BankStatementBanks::all()[$bank]['label'] ?? $bank) : null,
             'tenant_id' => (int) $payment->tenant_id,

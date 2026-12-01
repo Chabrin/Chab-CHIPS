@@ -15,7 +15,7 @@ class BankStatementBanks
     /**
      * Every bank template the system can read, keyed by the short name stored on an upload.
      *
-     * @return array<string, array{label: string, columns: string[], table: string, parser: string, ref: string, amount: string, date: string, text: string}>
+     * @return array<string, array{label: string, columns: string[], table: string, parser: string, ref: string, amount: string, date: string, text: string, method: string}>
      */
     public static function all(): array {
         return [
@@ -28,6 +28,7 @@ class BankStatementBanks
                 'amount' => 'tran_amt',
                 'date' => 'tran_date',
                 'text' => 'tran_particular',
+                'method' => 'mode_of_payment',
             ],
             'coop' => [
                 'label' => 'Co-operative Bank',
@@ -38,6 +39,7 @@ class BankStatementBanks
                 'amount' => 'amount',
                 'date' => 'posting_date',
                 'text' => 'narration',
+                'method' => 'payment_method',
             ],
         ];
     }

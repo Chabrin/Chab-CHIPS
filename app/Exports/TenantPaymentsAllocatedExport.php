@@ -35,7 +35,7 @@ class TenantPaymentsAllocatedExport implements FromCollection, WithHeadings, Wit
     {
         return $this->payments->map(function ($p) {
             return [
-                'date_time' => $p->date_time ? $p->date_time->format('d-m-Y H:i') : '-',
+                'payment_date' => $p->payment_date?->format('d-m-Y') ?? '-',
                 'tenant_name' => $p->tenant->names ?? '-',
                 'narration' => $p->narration ?? '-',
                 'amount' => $p->amount,
@@ -54,7 +54,7 @@ class TenantPaymentsAllocatedExport implements FromCollection, WithHeadings, Wit
     public function headings(): array
     {
         return [
-            'Date',
+            'Payment Date',
             'Tenant',
             'Narration',
             'Allocated Amt',
