@@ -29,7 +29,7 @@ class ReturnListService
         if (!$item && (int) $return->approved_status === 0) {
             return array_replace($state, ['status_key' => 'draft', 'stage' => 'Draft', 'is_draft' => true,
                 'current_level' => 1, 'total_levels' => $configuredLevels,
-                'status_note' => 'Level 1' . ($configuredLevels ? ' of ' . $configuredLevels : '') . ' - field officer forwarding required']);
+                'status_note' => 'The assigned field officer must forward this return.']);
         }
         if ($item && in_array($item->status, ['Pending', 'InProgress'], true)) {
             $returned = ($lastAction->action ?? '') === 'Returned';

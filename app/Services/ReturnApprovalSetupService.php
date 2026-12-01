@@ -54,7 +54,13 @@ class ReturnApprovalSetupService
     public function userCanReview(int $userId): bool
     {
         if (!DB::table('josya_users')->where('id', $userId)->where(fn ($q) => $q->where('block', 0)->orWhereNull('block'))->exists()) return false;
-        return DB::table('cb_role_user')->where('user_id', $userId)->pluck('role_id')->contains(fn ($role) => $this->roleCanReview((int) $role));
+        $roles = DB::table('cb_role_user')->where('user_id', $userId)->pluck('role_id');
+        if ($roles->contains(fn ($role) => $this->roleCanReview((int) $role))) return true;
+
+        return $roles->contains(fn ($role) => TenantReviewAccess::roleHasPage((int) $role, self::REVIEW_PAGE))
+            && DB::table('cb_permission_user as grant')->join('cb_permissions as p', 'p.id', '=', 'grant.permission_id')
+                ->where('p.name', self::REVIEW_PERMISSION)->where('grant.user_id', $userId)
+                ->whereIn('grant.user_type', [User::class, (new User)->getMorphClass()])->exists();
     }
 
     public function publish(array $roleIds, int $expectedVersion, User $user): ReturnApprovalWorkflowVersion
@@ -84,9 +90,10 @@ class ReturnApprovalSetupService
     public function reviewReturnIds(int $userId, int $year, int $month): array
     {
         if (!$this->available() || !$this->userCanReview($userId)) return [];
-        $roles = DB::table('cb_role_user')->where('user_id', $userId)->pluck('role_id')->map(fn ($id) => (int) $id)->all();
-        $versions = ReturnApprovalWorkflowVersion::get()->filter(fn ($v) => collect(array_slice($v->steps, 1))->contains(fn ($s) =>
-            $s['scope'] === 'role' && in_array((int) ($s['role_id'] ?? 0), $roles, true)))->pluck('id');
+        $seats = DB::table('cb_role_user')->where('user_id', $userId)->pluck('role_id')->map(fn ($id) => 'role:' . $id)->all();
+        $seats[] = $userId;
+        $versions = ReturnApprovalWorkflowVersion::get()->filter(fn ($v) => collect($v->levels())->flatten()
+            ->contains(fn ($seat) => in_array($seat, $seats, true)))->pluck('id');
         return DB::table('cb_returns_summary')->where('year', $year)->where('month', $month)
             ->whereIn('return_workflow_version_id', $versions)->where('return_type', '!=', 'MASTERRETURN')->pluck('id')->map(fn ($id) => (int) $id)->all();
     }
