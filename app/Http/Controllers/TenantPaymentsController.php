@@ -10,7 +10,11 @@ use App\Models\TenantPaymentAllocated;
 use App\Models\DebtorInvoice;
 use App\Models\Client;
 use App\Models\Property;
+use App\Services\BankStatement\BankStatementBanks;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Auth;
@@ -571,18 +575,11 @@ class TenantPaymentsController extends Controller
      */
     public function searchAllocatedPayments(Request $request)
     {
-        $request->validate(self::ALLOCATED_PAYMENT_FILTER_RULES);
+        $filters = $request->validate(self::ALLOCATED_PAYMENT_FILTER_RULES);
+        Property::findOrFail($filters['property_id']);
 
         try {
-            $query = TenantPaymentAllocated::with('tenant.tenantRecord')
-                ->where('property_id', $request->property_id)
-                ->where('current_status_id', 1)
-                ->whereDate('date_time', '>=', $request->date_from)
-                ->whereDate('date_time', '<=', $request->date_to)
-                ->orderBy('date_time', 'asc')
-                ->orderBy('id', 'asc');
-
-            $payments = $query->get();
+            $payments = $this->allocatedPayments($filters);
 
             return response()->json([
                 'success' => true,
@@ -620,20 +617,12 @@ class TenantPaymentsController extends Controller
      */
     public function exportAllocatedPayments(Request $request)
     {
-        $request->validate(self::ALLOCATED_PAYMENT_FILTER_RULES);
+        $filters = $request->validate(self::ALLOCATED_PAYMENT_FILTER_RULES);
+        $property = Property::findOrFail($filters['property_id']);
 
         try {
-            $property = Property::find($request->property_id);
             $propertyName = $property->property_name ?? 'Unknown';
-
-            $payments = TenantPaymentAllocated::with('tenant.tenantRecord')
-                ->where('property_id', $request->property_id)
-                ->where('current_status_id', 1)
-                ->whereDate('date_time', '>=', $request->date_from)
-                ->whereDate('date_time', '<=', $request->date_to)
-                ->orderBy('date_time', 'asc')
-                ->orderBy('id', 'asc')
-                ->get();
+            $payments = $this->allocatedPayments($filters);
 
             $fileName = 'Allocated_Payments_' . str_replace(' ', '_', $propertyName) . '_' . $request->date_from . '_to_' . $request->date_to . '.xlsx';
 
@@ -642,6 +631,67 @@ class TenantPaymentsController extends Controller
             Log::error('Error exporting allocated payments: ' . $e->getMessage());
             return redirect()->back()->with('error', 'Failed to export payments');
         }
+    }
+
+    /** @return Collection<int, TenantPaymentAllocated> */
+    private function allocatedPayments(array $filters): Collection
+    {
+        $from = $filters['date_from'];
+        $to = $filters['date_to'];
+        $propertyId = $filters['property_id'];
+        $legacy = TenantPaymentAllocated::query()
+            ->where('property_id', $propertyId)
+            ->where('current_status_id', 1)
+            ->whereDate('date_time', '>=', $from)
+            ->whereDate('date_time', '<=', $to)
+            ->get();
+
+        // A paid line identifies the bank import. Reading allocations keeps one row per invoice paid.
+        $banks = BankStatementBanks::all();
+        $bankAllocations = DB::table('sys_pm_tenants_payments_invoices as a')
+            ->join('sys_pm_tenants_payments as p', 'p.id', '=', 'a.payment_id')
+            ->join('cb_bank_statement_uploads as s', 's.id', '=', 'p.extract_id')
+            ->join('sys_pm_debtors_invoices as i', 'i.id', '=', 'a.invoice_id')
+            ->where(function (Builder $query) use ($propertyId) {
+                $query->where('i.property_id', $propertyId)->orWhere(function (Builder $fallback) use ($propertyId) {
+                    $fallback->whereNull('i.property_id')->where('a.property_id', $propertyId);
+                });
+            })
+            ->whereDate('a.date_time', '>=', $from)
+            ->whereDate('a.date_time', '<=', $to)
+            ->where(function (Builder $query) use ($banks) {
+                foreach ($banks as $key => $bank) {
+                    $query->orWhere(function (Builder $source) use ($key, $bank) {
+                        $source->where('s.bank', $key)->whereExists(function (Builder $lines) use ($bank) {
+                            $lines->selectRaw('1')->from($bank['table'] . ' as l')
+                                ->whereColumn('l.upload_id', 's.id')
+                                ->whereColumn('l.payment_id', 'p.id')
+                                ->where('l.match_status', 'Paid');
+                        });
+                    });
+                }
+            })
+            ->get([
+                'a.id', 'a.date_time', 'a.amount_allocated as amount', 'p.tenant_id', 'p.payment_date',
+                'p.amount as trans_amount', 'p.reference', 'p.receipt_number', 'p.narration as payment_narration',
+                'i.narration', 'i.return_type_id as pay_for', 's.bank',
+            ]);
+
+        $bankRows = TenantPaymentAllocated::hydrate($bankAllocations->map(function ($row) use ($banks) {
+            $paymentDate = $row->payment_date ? Carbon::parse($row->payment_date) : null;
+
+            return array_replace((array) $row, [
+                'narration' => $row->narration ?: $row->payment_narration,
+                'payment_mode' => 'Bank statement',
+                'payment_channel' => $banks[$row->bank]['label'],
+                'trans_remarks' => implode(' · ', array_filter([$row->receipt_number, $row->reference], 'filled')),
+                'payment_year' => $paymentDate?->year,
+                'payment_month' => $paymentDate?->format('F'),
+            ]);
+        })->all());
+
+        return $legacy->concat($bankRows)->sortBy([['date_time', 'asc'], ['id', 'asc']])->values()
+            ->load('tenant.tenantRecord');
     }
 
     /**
