@@ -87,6 +87,7 @@ class RiskMetrics
             'average_headcount' => $this->averageHeadcount(),
             'tenure' => $this->tenure(),
             'hr_ratio' => $this->hrRatio(),
+            'employee_normal_hours' => $this->employeeNormalHours(),
             'normal_hours' => $this->normalHours(),
             'absenteeism' => $this->absenteeism(),
             'overtime_hours_pct' => $this->overtimeHours(),
@@ -331,6 +332,12 @@ class RiskMetrics
 
             return Staff::whereIn('id', $ids)->get()->mapWithKeys(fn (Staff $staff) => [$staff->id => ['staff' => $staff] + $this->performance->figures($staff, $from, $to, $today)]);
         })();
+    }
+
+    /** Not worked out from records: the hours the document sets for one employee, shown as written. */
+    private function employeeNormalHours(): array
+    {
+        return $this->value(52.0, '52 h a week (226 h a month, 2,711 h a year)');
     }
 
     private function normalHours(): array

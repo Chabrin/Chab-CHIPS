@@ -73,6 +73,7 @@ class RiskComplianceHttpTest extends TestCase
         return [
             'scorecard' => ['risk.scorecard'], 'metric' => ['risk.metric', ['key' => 'tenure']], 'checklist' => ['risk.checklist'], 'targets' => ['risk.targets'],
             'finance' => ['risk.finance'], 'exits' => ['risk.exits'], 'pdf' => ['risk.export.pdf'], 'excel' => ['risk.export.excel'],
+            'metric pdf' => ['risk.metric.pdf', ['key' => 'tenure']], 'metric excel' => ['risk.metric.excel', ['key' => 'tenure']],
         ];
     }
 
@@ -141,6 +142,73 @@ class RiskComplianceHttpTest extends TestCase
         $needAction = collect($card)->whereIn('status', ['red', 'amber'])->filter(fn ($m) => $m['action'])->count();
         $this->assertGreaterThan(0, $needAction);
         $this->assertSame($needAction, substr_count($html, '<strong>What to do:</strong>'));
+    }
+
+    public function test_each_card_is_titled_with_the_hr_metric_name_and_asks_its_question_underneath(): void
+    {
+        $this->actingWith(self::READ);
+        $card = app(RiskMetrics::class)->scorecard(\App\Services\Risk\RiskPeriod::yearToDate())['metrics'];
+
+        $html = $this->get(route('risk.scorecard'))->assertOk()->getContent();
+
+        foreach ($card as $metric) {
+            $titleThenQuestion = '~metric-name">' . preg_quote(e($metric['name']), '~') . '</div>\s*<div>' . preg_quote(e($metric['question']), '~') . '</div>~';
+            $this->assertMatchesRegularExpression($titleThenQuestion, $html, $metric['key']);
+        }
+        // One title for every metric, both on the cards and in the list of what is not measured yet
+        $this->assertSame(count($card), substr_count($html, 'metric-name"'));
+    }
+
+    public function test_each_summary_count_jumps_to_what_it_counts_and_an_empty_one_is_not_a_link(): void
+    {
+        $this->actingWith(self::READ);
+        $words = ['red' => 'need action', 'amber' => 'to watch', 'green' => 'on target', 'info' => 'for information', 'grey' => 'not measured yet'];
+
+        // This year, and a year long ago so that some counts are zero
+        foreach ([['period' => 'ytd'], ['period' => 'custom', 'from' => '2020-01-01', 'to' => '2020-12-31']] as $query) {
+            $card = app(RiskMetrics::class)->scorecard(\App\Services\Risk\RiskPeriod::fromInput($query))['metrics'];
+            $counts = RiskMetrics::counts($card);
+            $html = $this->get(route('risk.scorecard', $query))->assertOk()->getContent();
+
+            foreach ($words as $status => $text) {
+                $found = preg_match('~<a href="#([a-z0-9_\-]+)" class="badge risk-count [^"]*"[^>]*>\s*' . $counts[$status] . ' ' . $text . '~', $html, $link);
+                // "Need action" always has somewhere to go: its section says so when nothing needs action
+                if ($counts[$status] === 0 && $status !== 'red') {
+                    $this->assertSame(0, $found, "{$status}: there is nothing to jump to");
+                    $this->assertMatchesRegularExpression('~<span class="badge [^"]*">\s*0 ' . $text . '~', $html, $status);
+
+                    continue;
+                }
+                $this->assertSame(1, $found, "{$status} is a link");
+                $this->assertSame(1, substr_count($html, 'id="' . $link[1] . '"'), "{$status} jumps to a place that is on the page");
+            }
+
+            // The "for information" cards come together after the green ones, and their count lands on the first of them
+            $places = fn (string $status) => collect($card)->where('status', $status)->keys()->map(fn ($key) => strpos($html, 'id="metric-' . $key . '"'));
+            if ($counts['info'] > 0) {
+                $this->assertStringContainsString('<a href="#metric-' . collect($card)->where('status', 'info')->keys()->first() . '"', $html);
+                if ($counts['green'] > 0) {
+                    $this->assertLessThan($places('info')->min(), $places('green')->max());
+                }
+            }
+        }
+        $this->assertStringContainsString('scroll-margin-top', $html, 'a jump does not hide its target under the top bar');
+        $this->assertStringContainsString('means there is no target number', $html, 'the page says what "for information" means');
+    }
+
+    public function test_what_has_no_data_looks_grey_and_not_the_themes_terracotta_secondary_colour(): void
+    {
+        $this->actingWith(self::READ);
+
+        $scorecard = $this->get(route('risk.scorecard'))->assertOk()->getContent();
+        $checklist = $this->get(route('risk.checklist'))->assertOk()->getContent();
+
+        $this->assertMatchesRegularExpression('~class="badge [^"]*bg-risk-grey[^"]*"[^>]*>\s*\d+ not measured yet~', $scorecard);
+        $this->assertStringContainsString('<span class="badge bg-risk-grey">Needs data</span>', $checklist);
+        foreach (['scorecard' => $scorecard, 'checklist' => $checklist] as $page => $html) {
+            $this->assertStringContainsString('.badge.bg-risk-grey { background-color: #6c757d', $html, "the {$page} defines the grey it uses");
+            $this->assertDoesNotMatchRegularExpression('~class="badge bg-secondary~', $html, $page);
+        }
     }
 
     public function test_what_to_do_is_the_first_sentence_of_the_action_and_the_full_action_is_in_the_details(): void
@@ -277,6 +345,60 @@ class RiskComplianceHttpTest extends TestCase
         $this->assertStringContainsString('Left with no exit date', $html);
     }
 
+    public function test_the_checklist_is_an_overview_that_opens_one_list_at_a_time_with_counts_that_jump(): void
+    {
+        $this->actingWith(self::READ);
+        $checks = app(\App\Services\Risk\ComplianceChecklist::class)->run();
+        $counts = \App\Services\Risk\ComplianceChecklist::counts($checks);
+
+        $html = $this->get(route('risk.checklist'))->assertOk()->getContent();
+
+        // Every list starts closed, so the page is short
+        $this->assertDoesNotMatchRegularExpression('~<details class="risk-check[^>]*\sopen[\s>]~', $html);
+        // The theme fades any text in a card header, so the check titles are not in one
+        $this->assertStringNotContainsString('<summary class="card-header', $html);
+
+        foreach (['high' => 'priority-high', 'medium' => 'priority-medium', 'low' => 'priority-low', 'total' => 'to-fix'] as $key => $place) {
+            if ($counts[$key] > 0) {
+                $this->assertStringContainsString('<a href="#' . $place . '"', $html, $key);
+                $this->assertSame(1, substr_count($html, 'id="' . $place . '"'), "{$key} jumps to a place that is on the page");
+            } else {
+                $this->assertStringNotContainsString('<a href="#' . $place . '"', $html, "{$key}: there is nothing to jump to");
+            }
+        }
+
+        $attention = collect($checks)->where('state', 'attention');
+        $this->assertGreaterThan(0, $attention->count());
+        $this->assertSame($attention->count(), substr_count($html, '<details class="risk-check'), 'one list for each check with something to fix');
+        foreach ($attention as $check) {
+            $this->assertSame(1, substr_count($html, 'id="check-' . $check['key'] . '"'), $check['key']);
+            // Nothing is lost when a repeated line is said once: every different line is still on the page
+            foreach (collect($check['rows'])->pluck('detail')->unique() as $detail) {
+                $this->assertStringContainsString(e($detail), $html, $check['key']);
+            }
+        }
+    }
+
+    public function test_the_pages_use_our_own_words_and_never_quote_or_mention_the_hr_document(): void
+    {
+        $this->actingWith(self::EVERYTHING);
+        $quoting = '~the document|document says|document\'s|HR wrote|Document: ~i';
+
+        foreach (['risk.scorecard', 'risk.targets', 'risk.checklist', 'risk.finance', 'risk.exits'] as $route) {
+            $html = html_entity_decode($this->get(route($route))->assertOk()->getContent(), ENT_QUOTES);
+            $this->assertDoesNotMatchRegularExpression($quoting, $html, $route);
+        }
+        $targets = app(\App\Services\Risk\RiskTargets::class);
+        foreach (\App\Services\Risk\RiskMetricDefinitions::all() as $key => $definition) {
+            // What a page or a download shows about a metric, whether or not it has a figure today
+            foreach ([$definition['judged_on'], $definition['formula_note'] ?? '', $definition['needs'] ?? '', $definition['action'], $targets->describe($key)] as $shown) {
+                $this->assertStringNotContainsStringIgnoringCase('document', $shown, $key);
+            }
+        }
+        // What a target is measured against is still said, now that the quoted line is gone
+        $this->assertStringContainsString('Measured as:', $this->get(route('risk.targets'))->getContent());
+    }
+
     // ── the targets ─────────────────────────────────────────────────────
 
     public function test_the_targets_page_shows_each_metric_with_the_documents_numbers_and_what_can_be_changed(): void
@@ -287,9 +409,9 @@ class RiskComplianceHttpTest extends TestCase
 
         $this->assertStringContainsString('Targets and definitions', $html);
         $this->assertStringContainsString('name="green_high"', $html);
-        $this->assertStringContainsString('Document: 15', $html);
+        $this->assertStringContainsString('Default: 15', $html);
         $this->assertStringContainsString('Red when any team is over', $html);
-        $this->assertStringContainsString('No number to set', $html, 'the metrics the document gives no number for');
+        $this->assertStringContainsString('No target to set', $html, 'the metrics with no target number');
         $this->assertStringContainsString('Nothing has been changed', $html);
     }
 
@@ -302,11 +424,11 @@ class RiskComplianceHttpTest extends TestCase
         $response->assertRedirect();
         $this->assertStringContainsString('The numbers for Employee Turnover Rate were saved.', session('success'));
         $html = $this->get(route('risk.targets'))->getContent();
-        $this->assertStringContainsString('changed from the document', $html);
+        $this->assertStringContainsString('changed from default', $html);
         $this->assertStringContainsString('green under 12%, red over 18%, red when any team is over 30%', $html);
         $this->assertStringContainsString('Recent changes to the numbers', $html);
         $this->assertStringContainsString('green high', $html);
-        $this->assertStringContainsString('Go back to the document', $html);
+        $this->assertStringContainsString('Go back to the default numbers', $html);
     }
 
     public function test_numbers_that_make_no_sense_are_refused_with_the_reason_shown(): void
@@ -328,10 +450,10 @@ class RiskComplianceHttpTest extends TestCase
 
         $this->post(route('risk.targets.reset', 'absenteeism'))->assertRedirect();
 
-        $this->assertStringContainsString('is back to the numbers in the document', session('success'));
+        $this->assertStringContainsString('is back to the default numbers', session('success'));
         $this->assertSame(0, DB::table('risk_metric_targets')->count());
         $this->post(route('risk.targets.reset', 'absenteeism'))->assertRedirect();
-        $this->assertStringContainsString('already uses the numbers in the document', session('success'));
+        $this->assertStringContainsString('already uses the default numbers', session('success'));
         $this->post(route('risk.targets.reset', 'nonsense'))->assertNotFound();
     }
 
@@ -430,6 +552,70 @@ class RiskComplianceHttpTest extends TestCase
         $this->assertStringContainsString('risk-and-compliance-2026-11-25.xlsx', $excel->headers->get('Content-Disposition'));
     }
 
+    public function test_every_see_who_list_downloads_as_a_pdf_and_as_excel_for_the_period_on_screen(): void
+    {
+        $this->actingWith(self::READ);
+        $listed = 0;
+
+        foreach (array_keys(\App\Services\Risk\RiskMetricDefinitions::all()) as $key) {
+            if (!app(RiskMetrics::class)->detail($key, \App\Services\Risk\RiskPeriod::yearToDate())) {
+                continue;
+            }
+            $listed++;
+            $name = \Illuminate\Support\Str::slug(\App\Services\Risk\RiskMetricDefinitions::get($key)['name']);
+
+            $page = $this->get(route('risk.metric', ['key' => $key, 'period' => 'last_month']))->assertOk()->getContent();
+            $this->assertStringContainsString(e(route('risk.metric.pdf', ['key' => $key, 'period' => 'last_month'])), $page, "{$key}: the PDF button keeps the period");
+            $this->assertStringContainsString(e(route('risk.metric.excel', ['key' => $key, 'period' => 'last_month'])), $page, "{$key}: the Excel button keeps the period");
+
+            $pdf = $this->get(route('risk.metric.pdf', ['key' => $key, 'period' => 'last_month']))->assertOk();
+            $this->assertStringContainsString("{$name}-2026-10-31.pdf", $pdf->headers->get('Content-Disposition'), $key);
+            $this->assertStringStartsWith('%PDF', $pdf->getContent(), $key);
+
+            $excel = $this->get(route('risk.metric.excel', ['key' => $key]))->assertOk();
+            $this->assertStringContainsString('spreadsheetml', $excel->headers->get('Content-Type'), $key);
+            $this->assertStringContainsString("{$name}-2026-11-25.xlsx", $excel->headers->get('Content-Disposition'), $key);
+        }
+        $this->assertSame(13, $listed, 'every metric with a See who button');
+    }
+
+    public function test_the_excel_of_a_see_who_list_holds_that_list_with_amounts_as_numbers_and_no_formulas(): void
+    {
+        $this->actingWith(self::READ);
+        $detail = app(RiskMetrics::class)->detail('tenure', \App\Services\Risk\RiskPeriod::yearToDate());
+        $this->assertNotEmpty($detail['rows']);
+        \Maatwebsite\Excel\Facades\Excel::fake();
+
+        $this->get(route('risk.metric.excel', ['key' => 'tenure']))->assertOk();
+
+        \Maatwebsite\Excel\Facades\Excel::assertDownloaded('length-of-service-tenure-2026-11-25.xlsx', function (\App\Exports\GenericReportExport $export) use ($detail) {
+            $rows = $export->array();
+            $this->assertSame('Length of Service (Tenure): who is behind the figure', $rows[0][0]);
+            $this->assertStringStartsWith('Figure: ', $rows[2][0]);
+            $this->assertStringContainsString('Confidential', $rows[4][0]);
+            $this->assertSame($detail['columns'], $rows[6]);
+            $this->assertCount(count($detail['rows']), array_slice($rows, 7), 'one line for each person on the page, and nothing from other metrics');
+
+            return true;
+        });
+
+        $cell = new \ReflectionMethod(\App\Http\Controllers\RiskComplianceController::class, 'excelCell');
+        $this->assertSame(30000.0, $cell->invoke(null, '30,000'));
+        $this->assertSame(1711910.5, $cell->invoke(null, '1,711,910.5'));
+        $this->assertSame('001', $cell->invoke(null, '001'), 'a staff number keeps its zeros');
+        $this->assertSame(' =1+1', $cell->invoke(null, '=1+1'), 'text from a record never becomes a formula');
+    }
+
+    public function test_a_metric_without_a_list_has_nothing_to_download(): void
+    {
+        $this->actingWith(self::READ);
+
+        foreach (['hc_roi', 'employee_normal_hours', 'nope'] as $key) {
+            $this->get(route('risk.metric.pdf', ['key' => $key]))->assertNotFound();
+            $this->get(route('risk.metric.excel', ['key' => $key]))->assertNotFound();
+        }
+    }
+
     public function test_the_pdf_page_carries_the_scorecard_the_readiness_and_the_checklist(): void
     {
         $card = app(RiskMetrics::class)->scorecard(\App\Services\Risk\RiskPeriod::yearToDate());
@@ -475,6 +661,6 @@ class RiskComplianceHttpTest extends TestCase
 
     public static function views(): array
     {
-        return array_map(fn ($view) => [$view], ['risk/scorecard', 'risk/metric', 'risk/checklist', 'risk/targets', 'risk/finance', 'risk/exits', 'risk/pdf', 'risk/not-ready', 'risk/partials/nav']);
+        return array_map(fn ($view) => [$view], ['risk/scorecard', 'risk/metric', 'risk/metric-pdf', 'risk/checklist', 'risk/targets', 'risk/finance', 'risk/exits', 'risk/pdf', 'risk/not-ready', 'risk/partials/nav']);
     }
 }

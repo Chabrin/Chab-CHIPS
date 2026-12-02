@@ -15,6 +15,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Maatwebsite\Excel\Facades\Excel;
 
 /**
@@ -140,7 +141,7 @@ class RiskComplianceController extends Controller
 
         $changed = $this->targets->reset($key, Auth::id());
 
-        return redirect()->to(route('risk.targets') . '#metric-' . $key)->with('success', $changed > 0 ? RiskMetricDefinitions::get($key)['name'] . ' is back to the numbers in the document.' : 'It already uses the numbers in the document.');
+        return redirect()->to(route('risk.targets') . '#metric-' . $key)->with('success', $changed > 0 ? RiskMetricDefinitions::get($key)['name'] . ' is back to the default numbers.' : 'It already uses the default numbers.');
     }
 
     // ── the finance figures ─────────────────────────────────────────────
@@ -210,6 +211,85 @@ class RiskComplianceController extends Controller
         }
 
         return redirect()->route('risk.exits', array_filter(['show' => $request->input('show')]))->with('success', $message);
+    }
+
+    // ── one metric's "See who" list, to take away ───────────────────────
+
+    private const STATUS_WORDS = ['green' => 'On target', 'amber' => 'Watch', 'red' => 'Needs action', 'info' => 'For information', 'grey' => 'Needs data'];
+
+    public function exportMetricPdf(Request $request, string $key)
+    {
+        $this->allow('read_risk_compliance');
+        if (!$this->tablesReady()) {
+            return $this->notReady();
+        }
+        $report = $this->metricReport($request, $key);
+
+        return Pdf::loadView('risk.metric-pdf', $report)->setPaper('a4', 'landscape')->download($report['filename'] . '.pdf');
+    }
+
+    public function exportMetricExcel(Request $request, string $key)
+    {
+        $this->allow('read_risk_compliance');
+        if (!$this->tablesReady()) {
+            return $this->notReady();
+        }
+        $report = $this->metricReport($request, $key);
+        $columns = $report['detail']['columns'];
+        $blank = array_fill(0, count($columns), '');
+        $line = fn (string $text) => array_replace($blank, [0 => $text]);
+
+        // The column headings are the 7th row
+        $rows = [
+            $line($report['detail']['title'] . ': who is behind the figure'),
+            $line('Period: ' . $report['period']->label() . ' (as at ' . $report['as_of']->format('d M Y') . ')'),
+            $line('Figure: ' . $report['metric']['display'] . ' - ' . $report['statusWord']),
+            $line($report['detail']['intro']),
+            $line('Confidential staff information. Printed by ' . $report['printedBy'] . ' on ' . $report['printedAt']->format('d M Y H:i')),
+            $blank,
+            $columns,
+        ];
+        foreach ($report['detail']['rows'] as $row) {
+            $rows[] = array_map(fn ($cell) => self::excelCell($cell), $row);
+        }
+        if (!$report['detail']['rows']) {
+            $rows[] = $line('There is nobody to list for this period.');
+        }
+        $widths = [];
+        foreach (array_keys($columns) as $index) {
+            $widths[chr(ord('A') + $index)] = $index === 0 ? 38 : 22;
+        }
+
+        return Excel::download(new GenericReportExport($rows, 7, count($columns), $widths), $report['filename'] . '.xlsx');
+    }
+
+    /** What a "See who" page shows, with the figure it stands behind, for the two downloads. */
+    private function metricReport(Request $request, string $key): array
+    {
+        $period = RiskPeriod::fromInput($request->query());
+        $detail = $this->metrics->detail($key, $period);
+        abort_unless($detail, 404);
+        $card = $this->metrics->scorecard($period);
+        $metric = $card['metrics'][$key];
+
+        return [
+            'period' => $period, 'detail' => $detail, 'metric' => $metric, 'statusWord' => self::STATUS_WORDS[$metric['status']], 'as_of' => $card['as_of'],
+            'printedBy' => Auth::user()?->name ?? 'unknown', 'printedAt' => now(),
+            'filename' => Str::slug($detail['title']) . '-' . $period->to->format('Y-m-d'),
+        ];
+    }
+
+    /** A cell for Excel: amounts written with commas become numbers that can be added up, and text from a record can never run as a formula. */
+    private static function excelCell($cell)
+    {
+        if (!is_string($cell)) {
+            return $cell;
+        }
+        if (preg_match('/^\d{1,3}(,\d{3})+(\.\d+)?$/', $cell)) {
+            return (float) str_replace(',', '', $cell);
+        }
+
+        return str_starts_with($cell, '=') ? ' ' . $cell : $cell;
     }
 
     // ── the report ──────────────────────────────────────────────────────

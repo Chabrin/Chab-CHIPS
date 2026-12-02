@@ -9,7 +9,11 @@
                     <h5 class="mb-0">{{ $detail['title'] }}: who is behind the figure</h5>
                     <small class="text-muted">{{ $period->label() }}</small>
                 </div>
-                <a href="{{ route('risk.scorecard', $period->query()) }}" class="btn btn-light btn-sm ms-auto">Back to the scorecard</a>
+                <div class="ms-auto d-flex flex-wrap gap-2">
+                    <a href="{{ route('risk.metric.pdf', ['key' => $key] + $period->query()) }}" class="btn btn-outline-primary btn-sm">Download PDF</a>
+                    <a href="{{ route('risk.metric.excel', ['key' => $key] + $period->query()) }}" class="btn btn-outline-secondary btn-sm">Download Excel</a>
+                    <a href="{{ route('risk.scorecard', $period->query()) }}" class="btn btn-light btn-sm">Back to the scorecard</a>
+                </div>
             </div>
             <div class="card-body">
                 <p class="text-muted">{{ $detail['intro'] }}</p>

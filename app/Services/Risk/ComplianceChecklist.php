@@ -207,7 +207,7 @@ class ComplianceChecklist
     {
         $cap = self::TWO_WEEK_CAP_HOURS;
         $title = 'Over ' . $cap . ' hours in two weeks';
-        $why = 'The document sets ' . $cap . ' hours as the most in two consecutive weeks.';
+        $why = $cap . ' hours is the most anyone should work in two consecutive weeks.';
         $since = $today->subDays(90);
         $records = DB::table('sys_hr_employees_attendance_255_repeat as r')->join('sys_hr_employees_attendance as a', 'a.id', '=', 'r.parent_id')
             ->whereBetween('r.date', [$since->toDateString() . ' 00:00:00', $today->toDateString() . ' 23:59:59'])->get(['a.employee_id', 'r.date', 'r.time_in', 'r.time_out', 'r.hours']);

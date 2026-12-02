@@ -2,12 +2,22 @@
 @section('content')
 @php
     // colour = the bootstrap colour; label = the word shown; edge = the colour of the card's left edge
-    $badge = ['green' => ['success', 'On target', '#28a745'], 'amber' => ['warning', 'Watch', '#f0ad4e'], 'red' => ['danger', 'Needs action', '#dc3545'], 'info' => ['info', 'For information', '#17a2b8'], 'grey' => ['secondary', 'Needs data', '#adb5bd']];
+    $badge = ['green' => ['success', 'On target', '#28a745'], 'amber' => ['warning', 'Watch', '#f0ad4e'], 'red' => ['danger', 'Needs action', '#dc3545'], 'info' => ['info', 'For information', '#17a2b8'], 'grey' => ['risk-grey', 'Needs data', '#adb5bd']];
     $metricsByStatus = collect($card['metrics'])->groupBy('status');
     $actionCards = $metricsByStatus->get('red', collect());
     $watchCards = $metricsByStatus->get('amber', collect());
-    $fineCards = collect($card['metrics'])->whereIn('status', ['green', 'info']);
+    // Green first, so the "for information" cards sit together and their count can jump to them
+    $infoCards = $metricsByStatus->get('info', collect());
+    $fineCards = $metricsByStatus->get('green', collect())->concat($infoCards);
     $notMeasured = $metricsByStatus->get('grey', collect());
+    // The counts at the top: [status, words, colour, the place on the page it jumps to (none when there is nothing there)]
+    $summary = [
+        ['red', 'need action', 'bg-danger text-white', 'section-needs-action'],
+        ['amber', 'to watch', 'bg-warning text-dark', $watchCards->isNotEmpty() ? 'section-watch' : null],
+        ['green', 'on target', 'bg-success text-white', $counts['green'] > 0 ? 'section-on-target' : null],
+        ['info', 'for information', 'bg-info text-white', $infoCards->isNotEmpty() ? 'metric-' . $infoCards->first()['key'] : null],
+        ['grey', 'not measured yet', 'bg-risk-grey text-white', $notMeasured->isNotEmpty() ? 'section-not-measured' : null],
+    ];
     $readinessColour = ['ok' => 'success', 'info' => 'info', 'warning' => 'warning'];
     $firstSentence = fn ($text) => trim((string) (preg_split('/(?<=[.!?])\s/', trim((string) $text))[0] ?? ''));
     $groupNames = $groups;
@@ -53,19 +63,23 @@
                         </form>
 
                         <div class="d-flex flex-wrap gap-2 mb-3">
-                            <span class="badge bg-danger fs-6 fw-normal">{{ $counts['red'] }} need action</span>
-                            <span class="badge bg-warning text-dark fs-6 fw-normal">{{ $counts['amber'] }} to watch</span>
-                            <span class="badge bg-success fs-6 fw-normal">{{ $counts['green'] }} on target</span>
-                            <span class="badge bg-info fs-6 fw-normal">{{ $counts['info'] }} for information</span>
-                            <span class="badge bg-secondary fs-6 fw-normal">{{ $counts['grey'] }} not measured yet</span>
+                            @foreach($summary as [$status, $words, $classes, $target])
+                                @if($target)
+                                    <a href="#{{ $target }}" class="badge risk-count {{ $classes }} fs-6 fw-normal text-decoration-none" title="Go to these cards">{{ $counts[$status] }} {{ $words }} &darr;</a>
+                                @else
+                                    <span class="badge {{ $classes }} fs-6 fw-normal opacity-50">{{ $counts[$status] }} {{ $words }}</span>
+                                @endif
+                            @endforeach
                         </div>
 
                         <details class="mb-2">
                             <summary class="fw-semibold">How to read this page</summary>
                             <ul class="mt-2 mb-0 small">
-                                <li>Each card asks one question about our people, and answers it with a number and a colour.</li>
+                                <li>Each card is named after an HR measure. The question under the name is answered with a number and a colour.</li>
                                 <li><strong>Red</strong> means act. <strong>Amber</strong> means keep an eye on it. <strong>Green</strong> means on target.</li>
+                                <li><strong>Blue (for information)</strong> means there is no target number, so the figure is shown without being called good or bad.</li>
                                 <li><strong>Grey</strong> means we do not have the data to answer yet, so nothing is guessed.</li>
+                                <li>Press a coloured count above to jump straight to those cards.</li>
                                 <li>Press <strong>Details</strong> to see how a figure is worked out, and <strong>See who</strong> to list the staff behind it.</li>
                                 <li>The figures are only as good as the records. Fix records on the Compliance checklist, and leavers' dates on Exit dates.</li>
                             </ul>
@@ -76,7 +90,7 @@
                             <ul class="list-unstyled mt-2 mb-0">
                                 @foreach($card['readiness'] as $item)
                                     <li class="py-1">
-                                        <span class="badge bg-{{ $readinessColour[$item['level']] ?? 'secondary' }} me-1">{{ $item['label'] }}</span>
+                                        <span class="badge bg-{{ $readinessColour[$item['level']] ?? 'risk-grey' }} me-1">{{ $item['label'] }}</span>
                                         {{ $item['detail'] }}
                                         @if($item['where'])<a href="{{ route($item['where']) }}" class="ms-1 small">Open</a>@endif
                                     </li>
@@ -88,11 +102,11 @@
             </div>
         </div>
 
-        @foreach([['Needs action', $actionCards, 'Nothing needs action in this period.'], ['Keep an eye on', $watchCards, null], ['On target, and for information', $fineCards, null]] as [$heading, $cards, $emptyText])
+        @foreach([['section-needs-action', 'Needs action', $actionCards, 'Nothing needs action in this period.'], ['section-watch', 'Keep an eye on', $watchCards, null], ['section-on-target', 'On target, and for information', $fineCards, null]] as [$anchor, $heading, $cards, $emptyText])
             @continue($cards->isEmpty() && !$emptyText)
             <div class="row mb-3">
                 <div class="col-sm-12">
-                    <div class="card">
+                    <div class="card risk-jump" id="{{ $anchor }}">
                         <div class="card-header card-no-border"><h5 class="mb-0">{{ $heading }} <span class="text-muted fs-6">({{ $cards->count() }})</span></h5></div>
                         <div class="card-body pt-0">
                             @if($cards->isEmpty())
@@ -110,10 +124,11 @@
                                     // A red card with a figure that looks fine (turnover under 20% but a small team over 25%) says why on its face
                                     $why = in_array($metric['status'], ['red', 'amber'], true) && $metric['note'] ? $firstSentence($metric['note']) : '';
                                 @endphp
-                                <div class="border rounded p-3 mb-2" id="metric-{{ $metric['key'] }}" style="border-left:6px solid {{ $edge }} !important;@if($metric['status'] === 'red') background:#fdecea;@endif">
+                                <div class="border rounded p-3 mb-2 risk-jump" id="metric-{{ $metric['key'] }}"style="border-left:6px solid {{ $edge }} !important;@if($metric['status'] === 'red') background:#fdecea;@endif">
                                     <div class="d-flex flex-wrap align-items-start gap-3">
                                         <div class="flex-grow-1" style="min-width:240px;">
-                                            <div class="fw-semibold">{{ $metric['question'] }}</div>
+                                            <div class="fw-semibold fs-5 metric-name">{{ $metric['name'] }}</div>
+                                            <div>{{ $metric['question'] }}</div>
                                             @if($metric['plain'])<div class="small text-muted">{{ $metric['plain'] }}</div>@endif
                                         </div>
                                         <div class="text-end">
@@ -127,13 +142,12 @@
                                         <details class="small flex-grow-1">
                                             <summary>Details</summary>
                                             <div class="mt-1">
-                                                <div class="text-muted">{{ $metric['name'] }} &middot; {{ $groupNames[$metric['group']] ?? '' }}</div>
+                                                <div class="text-muted">{{ $groupNames[$metric['group']] ?? '' }}</div>
                                                 @if($inBrackets)<div><strong>This figure:</strong> {{ $headline }} {{ $inBrackets }}</div>@endif
                                                 @if($metric['note'])<div class="text-muted">{{ $metric['note'] }}</div>@endif
                                                 <div><strong>Formula:</strong> {{ $metric['formula'] }}</div>
-                                                <div><strong>Judged on:</strong> {{ $metric['judged_on'] }}</div>
-                                                <div><strong>Target:</strong> {{ $metric['target_text'] }}</div>
-                                                <div><strong>Judged against:</strong> {{ $metric['target_now'] }}@if($metric['custom_target']) <span class="badge bg-light text-dark border">changed</span>@endif</div>
+                                                <div><strong>Measured as:</strong> {{ $metric['judged_on'] }}</div>
+                                                <div><strong>Target:</strong> {{ $metric['target_now'] }}@if($metric['custom_target']) <span class="badge bg-light text-dark border">changed</span>@endif</div>
                                                 @if($metric['formula_note'])<div class="text-warning-emphasis"><strong>Formula note:</strong> {{ $metric['formula_note'] }}</div>@endif
                                                 @if($metric['action'] && in_array($metric['status'], ['red', 'amber'], true))<div class="text-danger"><strong>Action:</strong> {{ $metric['action'] }}</div>@endif
                                                 <div><strong>{{ $savedMonth }} (saved):</strong>
@@ -155,25 +169,25 @@
         @if($notMeasured->isNotEmpty())
             <div class="row mb-3">
                 <div class="col-sm-12">
-                    <div class="card">
+                    <div class="card risk-jump" id="section-not-measured">
                         <div class="card-header card-no-border"><h5 class="mb-0">Not measured yet <span class="text-muted fs-6">({{ $notMeasured->count() }})</span></h5></div>
                         <div class="card-body pt-0">
                             <p class="small text-muted">These need information we do not hold yet. They show <strong>Needs data</strong> instead of a zero, so nobody reads them wrongly.</p>
                             <div class="table-responsive">
                                 <table class="table table-sm align-middle mb-0">
-                                    <thead><tr><th>Question</th><th>What is missing</th></tr></thead>
+                                    <thead><tr><th>Measure</th><th>What is missing</th></tr></thead>
                                     <tbody>
                                         @foreach($notMeasured as $metric)
                                             <tr id="metric-{{ $metric['key'] }}">
                                                 <td>
-                                                    <div class="fw-semibold">{{ $metric['question'] }}</div>
-                                                    <div class="small text-muted">{{ $metric['name'] }} &middot; {{ $groupNames[$metric['group']] ?? '' }}</div>
+                                                    <div class="fw-semibold metric-name">{{ $metric['name'] }}</div>
+                                                    <div>{{ $metric['question'] }}</div>
+                                                    <div class="small text-muted">{{ $groupNames[$metric['group']] ?? '' }}</div>
                                                     <details class="small text-muted">
                                                         <summary>Details</summary>
                                                         <div><strong>Formula:</strong> {{ $metric['formula'] }}</div>
-                                                        <div><strong>Judged on:</strong> {{ $metric['judged_on'] }}</div>
-                                                        <div><strong>Target:</strong> {{ $metric['target_text'] }}</div>
-                                                        <div><strong>Judged against:</strong> {{ $metric['target_now'] }}@if($metric['custom_target']) <span class="badge bg-light text-dark border">changed</span>@endif</div>
+                                                        <div><strong>Measured as:</strong> {{ $metric['judged_on'] }}</div>
+                                                        <div><strong>Target:</strong> {{ $metric['target_now'] }}@if($metric['custom_target']) <span class="badge bg-light text-dark border">changed</span>@endif</div>
                                                         @if($metric['formula_note'])<div class="text-warning-emphasis"><strong>Formula note:</strong> {{ $metric['formula_note'] }}</div>@endif
                                                     </details>
                                                 </td>

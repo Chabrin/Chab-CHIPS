@@ -353,6 +353,8 @@ Route::middleware('throttle:5,1')->group(function () {
     // Risk and Compliance (HR METRICS document): the scorecard, the compliance checklist, the targets, the finance figures and the exit dates
     Route::get('/hr/risk-compliance', [App\Http\Controllers\RiskComplianceController::class, 'scorecard'])->name('risk.scorecard');
     Route::get('/hr/risk-compliance/metric/{key}', [App\Http\Controllers\RiskComplianceController::class, 'metric'])->name('risk.metric');
+    Route::get('/hr/risk-compliance/metric/{key}/export/pdf', [App\Http\Controllers\RiskComplianceController::class, 'exportMetricPdf'])->name('risk.metric.pdf');
+    Route::get('/hr/risk-compliance/metric/{key}/export/excel', [App\Http\Controllers\RiskComplianceController::class, 'exportMetricExcel'])->name('risk.metric.excel');
     Route::get('/hr/risk-compliance/checklist', [App\Http\Controllers\RiskComplianceController::class, 'checklist'])->name('risk.checklist');
     Route::get('/hr/risk-compliance/targets', [App\Http\Controllers\RiskComplianceController::class, 'targets'])->name('risk.targets');
     Route::post('/hr/risk-compliance/targets', [App\Http\Controllers\RiskComplianceController::class, 'saveTarget'])->name('risk.targets.save');

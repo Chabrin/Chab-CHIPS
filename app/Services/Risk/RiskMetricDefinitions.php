@@ -12,7 +12,7 @@ namespace App\Services\Risk;
  *   higher   green when over green_low, red when under red_low, amber between
  *   band     green from green_low to green_high, red below red_low or above red_high (a null red limit never turns it red), amber otherwise
  *   change   green while the month-over-month change stays within green_high percent, red beyond it
- *   season   annual leave: red over red_high; from 30 Nov green at green_low or more, otherwise amber; from 30 Sep red under red_low
+ *   season   annual leave: red over red_high; from 30 Sep red under red_low (and for the rest of the year); from 30 Nov amber until green_low
  *   info     shown, not judged (the document gives no number)
  */
 class RiskMetricDefinitions
@@ -53,6 +53,7 @@ class RiskMetricDefinitions
         'early_turnover' => ['Are new people leaving in their first year?', 'Of the people we hired, how many left before completing one year.'],
         'absenteeism' => ['How much work time is lost to absence?', 'The days staff were absent, out of all the days they were meant to work.'],
         'hr_ratio' => ['Do we have enough HR staff?', 'How many HR staff there are for every 100 employees.'],
+        'employee_normal_hours' => ['How many hours should one employee work?', 'HR\'s standard: 52 hours a week over 6 days, 226 a month over 4 weeks, 2,711 a year over 52 weeks.'],
         'normal_hours' => ['How many hours is the team expected to work?', 'The total normal working hours of all staff. It is the base for the overtime figures.'],
         'overtime_hours_pct' => ['Is overtime getting too high?', 'Overtime hours as a share of normal working hours.'],
         'capacity' => ['Are staff over- or under-used?', 'The hours actually worked, compared with the most they are allowed to work.'],
@@ -96,9 +97,7 @@ class RiskMetricDefinitions
                 'targets' => ['green_high' => 25, 'red_high' => null],
                 'target_text' => 'Target under 25 days for specialised office roles and under 14 days for vital roles such as field officers and zone managers; over 21 days for vital roles needs action.',
                 'action' => 'Implement an active pre-vetted local talent pool to prevent properties being neglected or rental collections lost.',
-                'needs' => 'Application and offer dates (a recruitment log, not built yet).',
-                'formula_note' => 'The document\'s KPI line says "percentage of offers accepted", which belongs to Offer Acceptance Rate. The formula (days) is followed.',
-            ],
+                'needs' => 'Application and offer dates (a recruitment log, not built yet).',            ],
             'offer_acceptance' => [
                 'group' => 'recruitment', 'name' => 'Offer Acceptance Rate', 'unit' => 'percent', 'shape' => 'higher',
                 'formula' => 'Accepted job offers ÷ Total job offers extended × 100',
@@ -142,9 +141,7 @@ class RiskMetricDefinitions
                 'targets' => ['green_low' => 80, 'red_low' => 70],
                 'target_text' => 'Target is over 80% satisfaction. Below 70% in any department or overall schedules focus groups.',
                 'action' => 'Schedule focus groups to separate systemic issues from localised leadership or workload bottlenecks.',
-                'needs' => 'Survey responses (a survey tool, not built yet).',
-                'formula_note' => 'The first version of the formula had no denominator; the document now divides by the number of respondents.',
-            ],
+                'needs' => 'Survey responses (a survey tool, not built yet).',            ],
             'retention' => [
                 'group' => 'retention', 'name' => 'Employee Retention Rate', 'unit' => 'percent', 'shape' => 'higher',
                 'formula' => '(Headcount at end of the period − Number of departures in the period) ÷ Headcount at start of period × 100',
@@ -153,7 +150,7 @@ class RiskMetricDefinitions
                 'target_text' => 'Target is over 85% annually. A drop below 80% requires an extensive review of the organisational culture, incentive structures and workplace tools.',
                 'action' => 'Review organisational culture, incentive structures and the workplace tools given to frontline employees.',
                 'needs' => 'Exit dates and hire dates.',
-                'formula_note' => 'As written, the end headcount still includes people hired during the period. The formula is followed as HR wrote it.',
+                'formula_note' => 'The end headcount still includes people hired during the period, so the figure can go over 100%.',
             ],
             'early_turnover' => [
                 'group' => 'retention', 'name' => 'Early Turnover Rate', 'unit' => 'percent', 'shape' => 'lower',
@@ -182,15 +179,24 @@ class RiskMetricDefinitions
                 'action' => 'Implement self-service HR software modules for site staff.',
                 'needs' => 'Staff holding an HR position (set in config/risk.php).',
             ],
+            'employee_normal_hours' => [
+                'group' => 'operations', 'name' => 'Employee Normal Work Hours', 'unit' => 'hours', 'shape' => 'info',
+                'formula' => '52 hours per week spread across 6 working days; 226 hours per month spread across 4 weeks; 2,711 hours per year spread across 52 weeks',
+                'judged_on' => 'Not judged. These are the standard hours for one employee.',
+                'targets' => [],
+                'target_text' => 'No target: this is the standard for one employee\'s working hours.',
+                'action' => '',
+                'needs' => 'Nothing: these are fixed standard hours.',
+                'formula_note' => '226 hours a month and 2,711 hours a year do not match 52 hours a week exactly (4 weeks give 208; 52 weeks give 2,704). The other hours figures use the working calendar (weekdays 8 to 5, Saturday 9 to 4, public holidays not counted), where a full week is 52 hours.',
+            ],
             'normal_hours' => [
                 'group' => 'operations', 'name' => 'Organizational Normal Work Hours', 'unit' => 'hours', 'shape' => 'info',
-                'formula' => 'Σ (Individual employee normal work hours). Employee normal hours: 52 hours per week across 6 working days; 226 per month; 2,711 per year',
+                'formula' => 'Σ (Individual employee normal work hours)',
                 'judged_on' => 'Normal hours of the staff in the period (weekdays 8 to 5, Saturday 9 to 4, public holidays not counted).',
                 'targets' => [],
                 'target_text' => 'No threshold: this is the base for overtime and capacity.',
                 'action' => '',
                 'needs' => 'Staff employed in the period.',
-                'formula_note' => '226 hours a month and 2,711 hours a year do not match 52 hours a week exactly (4 weeks give 208; 52 weeks give 2,704). The working calendar is used as it is.',
             ],
             'overtime_hours_pct' => [
                 'group' => 'operations', 'name' => 'Overtime Utilization Rate', 'unit' => 'percent', 'shape' => 'lower',
@@ -218,7 +224,7 @@ class RiskMetricDefinitions
                 'target_text' => 'Target is under 8% of total payroll. Over 12% is financially inefficient compared with additional part-time or shift-based staff.',
                 'action' => 'Consider part-time or shift-based personnel instead of overtime.',
                 'needs' => 'An overtime pay line in payroll (payroll has none yet).',
-                'formula_note' => 'This is the second "overtime percentage" in the document; the first one (overtime hours) is shown as Overtime Utilization Rate.',
+                'formula_note' => 'This one is about overtime pay. Overtime hours are shown as Overtime Utilization Rate.',
             ],
             'hr_cost_per_employee' => [
                 'group' => 'financial', 'name' => 'Average Cost of HR per Employee', 'unit' => 'kes', 'shape' => 'info',
@@ -245,9 +251,7 @@ class RiskMetricDefinitions
                 'targets' => ['green_low' => 1.4, 'red_low' => 1.2],
                 'target_text' => 'Target benchmark is over 1.4. Below 1.2 means labour expenditure is outpacing company profit margins.',
                 'action' => 'Immediate structural reviews of commission rates or headcount structures.',
-                'needs' => 'Gross revenue and total operating expenses in Finance Inputs, and payroll for the period.',
-                'formula_note' => 'The document leaves a bracket open in the numerator. It is closed after "Total Human Capital Expenses".',
-            ],
+                'needs' => 'Gross revenue and total operating expenses in Finance Inputs, and payroll for the period.',            ],
             'health_cost' => [
                 'group' => 'financial', 'name' => 'Health Care Costs per Employee', 'unit' => 'kes', 'shape' => 'info',
                 'formula' => '(Total private health insurance costs + WIBA cover premiums) ÷ Total number of employees signed up for health care',
@@ -287,7 +291,7 @@ class RiskMetricDefinitions
             'leave_liability' => [
                 'group' => 'leave', 'name' => 'Leave Liability (Accrual)', 'unit' => 'percent', 'shape' => 'lower',
                 'formula' => 'Sum of unutilised leave days per employee × Daily salary rate',
-                'judged_on' => 'The liability as a percentage of annual payroll (basic pay of the staff employed × 12). Daily rate = monthly basic ÷ days in the month, as payroll works out a day.',
+                'judged_on' => 'The liability as a percentage of annual payroll (basic pay of the staff employed × 12). Daily rate = monthly basic ÷ days in the month, as payroll works out a day. Annual payroll is the base until HR confirms.',
                 'targets' => ['green_high' => 5, 'red_high' => 12],
                 'target_text' => 'The document says under 5% of monthly payroll, and 12% accrued leave for "use it or lose it". Annual payroll is used as the base until HR confirms.',
                 'action' => 'Enforce a "use it or lose it" policy to encourage 100% leave utilisation.',

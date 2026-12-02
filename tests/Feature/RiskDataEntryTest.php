@@ -335,11 +335,11 @@ class RiskDataEntryTest extends TestCase
         $this->redTenure();
         $this->assertFalse(app(RiskMetrics::class)->hasSnapshot('2026-10'));
 
-        $this->artisan('risk:check-metrics')->expectsOutputToContain('Saved the figures of 2026-10 (24 metrics)')->assertSuccessful();
+        $this->artisan('risk:check-metrics')->expectsOutputToContain('Saved the figures of 2026-10 (25 metrics)')->assertSuccessful();
         $this->artisan('risk:check-metrics')->doesntExpectOutputToContain('Saved the figures')->assertSuccessful();
 
         $this->assertTrue(app(RiskMetrics::class)->hasSnapshot('2026-10'));
-        $this->assertSame(24, DB::table('risk_metric_snapshots')->where('period', '2026-10')->count());
+        $this->assertSame(25, DB::table('risk_metric_snapshots')->where('period', '2026-10')->count());
     }
 
     public function test_a_dry_run_saves_nothing_and_the_command_waits_for_the_tables_and_is_scheduled(): void

@@ -161,7 +161,10 @@ class RiskTargets
         };
     }
 
-    /** Annual leave: over the top limit is red; from 30 Nov it should have reached the target; from 30 Sep it should not be under the floor; earlier, no rule. */
+    /**
+     * Annual leave: over the top limit is red; from 30 Sep it should not be under the floor (red, and it stays red for the rest of the
+     * year, so missing both dates never looks milder); from 30 Nov it should also have reached the target (amber until it has); earlier, no rule.
+     */
     private static function seasonStatus(float $value, array $target, CarbonImmutable $on): string
     {
         if ($target['red_high'] !== null && $value > $target['red_high']) {
@@ -169,14 +172,14 @@ class RiskTargets
         }
         $afterNovember = $on->month === 12 || ($on->month === 11 && $on->day >= 30);
         $afterSeptember = $on->month >= 10 || ($on->month === 9 && $on->day >= 30);
-        if ($afterNovember) {
-            return $target['green_low'] === null || $value >= $target['green_low'] ? 'green' : 'amber';
+        if (!$afterSeptember) {
+            return 'info';
         }
-        if ($afterSeptember) {
-            return $target['red_low'] !== null && $value < $target['red_low'] ? 'red' : 'green';
+        if ($target['red_low'] !== null && $value < $target['red_low']) {
+            return 'red';
         }
 
-        return 'info';
+        return $afterNovember && $target['green_low'] !== null && $value < $target['green_low'] ? 'amber' : 'green';
     }
 
     /** The numbers of a metric in words, for the pages. */
@@ -196,7 +199,7 @@ class RiskTargets
             'change' => $t['green_high'] !== null ? 'green while the monthly change is within ' . $fmt($t['green_high']) . '%, otherwise red' : 'not judged',
             'season' => implode(', ', array_filter([$t['green_low'] !== null ? 'by 30 Nov green at ' . $fmt($t['green_low']) . '% or more' : null, $t['red_low'] !== null ? 'by 30 Sep red under ' . $fmt($t['red_low']) . '%' : null,
                 $t['red_high'] !== null ? 'red over ' . $fmt($t['red_high']) . '%' : null])),
-            default => 'not judged: the document gives no number',
+            default => 'not judged: no target number',
         };
     }
 

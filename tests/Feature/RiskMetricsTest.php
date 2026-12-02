@@ -178,6 +178,11 @@ class RiskMetricsTest extends TestCase
             'under 50 by the end of Sep is red' => ['2026-09-30', 49.0, 'red'], 'on target in October' => ['2026-10-15', 60.0, 'green'],
             'late November under 95 is amber' => ['2026-11-30', 90.0, 'amber'], 'late November at 95 is green' => ['2026-11-30', 95.0, 'green'],
             'December at 100 is green' => ['2026-12-10', 100.0, 'green'], 'before 30 Nov uses the Sep rule' => ['2026-11-29', 55.0, 'green'],
+            // Missing the September floor must not turn milder once the November date arrives
+            'nothing taken on 29 Nov is red' => ['2026-11-29', 0.0, 'red'], 'nothing taken on 30 Nov is still red' => ['2026-11-30', 0.0, 'red'],
+            'nothing taken in December is still red' => ['2026-12-31', 0.0, 'red'], 'just under the floor after 30 Nov is red' => ['2026-12-01', 49.9, 'red'],
+            'on the floor after 30 Nov is amber' => ['2026-11-30', 50.0, 'amber'], 'just under the target after 30 Nov is amber' => ['2026-12-15', 94.9, 'amber'],
+            'under the floor before 30 Sep has no rule' => ['2026-09-29', 0.0, 'info'], 'over 100 in December is red' => ['2026-12-31', 100.5, 'red'],
         ];
     }
 
@@ -250,7 +255,7 @@ class RiskMetricsTest extends TestCase
 
         $this->assertEqualsWithDelta(50.0, $retention['value'], 0.0001, '(end headcount 4 − departures 2) ÷ start headcount 4 × 100');
         $this->assertSame('red', $retention['status']);
-        $this->assertStringContainsString('As written', $retention['formula_note']);
+        $this->assertStringContainsString('can go over 100%', $retention['formula_note']);
     }
 
     public function test_retention_can_pass_100_because_the_formula_counts_new_hires_in_the_end_headcount(): void
@@ -447,7 +452,7 @@ class RiskMetricsTest extends TestCase
         $card = $this->card();
 
         $this->assertSame(array_keys(RiskMetricDefinitions::all()), array_keys($card));
-        $this->assertCount(24, $card);
+        $this->assertCount(25, $card);
         foreach ($card as $key => $metric) {
             $this->assertNotSame('', $metric['formula'], $key);
             $this->assertNotSame('', $metric['target_text'], $key);
@@ -457,6 +462,21 @@ class RiskMetricsTest extends TestCase
         $this->assertSame('Total number of departures during the period ÷ Average headcount during the period × 100', $card['turnover']['formula']);
         $this->assertSame('(Headcount at end of the period − Number of departures in the period) ÷ Headcount at start of period × 100', $card['retention']['formula']);
         $this->assertSame('green under 15%, red over 20%, red when any team is over 25%', $card['turnover']['target_now']);
+    }
+
+    public function test_employee_normal_work_hours_is_shown_exactly_as_the_document_sets_it_and_is_not_judged(): void
+    {
+        $card = $this->card();
+        $metric = $card['employee_normal_hours'];
+
+        $this->assertSame('Employee Normal Work Hours', $metric['name']);
+        $this->assertSame('52 hours per week spread across 6 working days; 226 hours per month spread across 4 weeks; 2,711 hours per year spread across 52 weeks', $metric['formula']);
+        $this->assertSame('52 h a week (226 h a month, 2,711 h a year)', $metric['display']);
+        $this->assertSame('info', $metric['status']);
+        $this->assertSame('not judged: no target number', $metric['target_now']);
+        // The document lists it just before the organisation's total
+        $keys = array_keys($card);
+        $this->assertSame(array_search('normal_hours', $keys) - 1, array_search('employee_normal_hours', $keys));
     }
 
     public function test_every_metric_has_a_question_and_a_one_line_answer_in_everyday_words(): void
@@ -477,7 +497,7 @@ class RiskMetricsTest extends TestCase
     {
         $counts = RiskMetrics::counts($this->card());
 
-        $this->assertSame(24, array_sum($counts));
+        $this->assertSame(25, array_sum($counts));
         $this->assertGreaterThan(0, $counts['red']);
         $this->assertGreaterThan(0, $counts['grey']);
     }
@@ -536,16 +556,16 @@ class RiskMetricsTest extends TestCase
         $metrics = app(RiskMetrics::class);
         $this->assertFalse($metrics->hasSnapshot('2026-10'));
 
-        $this->assertSame(24, $metrics->snapshot('2026-10'));
+        $this->assertSame(25, $metrics->snapshot('2026-10'));
 
         $this->assertTrue($metrics->hasSnapshot('2026-10'));
         $saved = $metrics->snapshotOf('2026-10');
-        $this->assertCount(24, $saved);
+        $this->assertCount(25, $saved);
         $this->assertSame('grey', $saved['hc_roi']->status);
         $this->assertSame('Needs data', json_decode($saved['hc_roi']->detail, true)['display']);
 
         // Running it again for the same month does not add rows
         $metrics->snapshot('2026-10');
-        $this->assertSame(24, DB::table('risk_metric_snapshots')->where('period', '2026-10')->count());
+        $this->assertSame(25, DB::table('risk_metric_snapshots')->where('period', '2026-10')->count());
     }
 }
