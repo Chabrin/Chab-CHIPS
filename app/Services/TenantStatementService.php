@@ -3,6 +3,9 @@
 namespace App\Services;
 
 use App\Models\TenantAccountTransaction;
+use App\Services\BankStatement\BankStatementBanks;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 
 class TenantStatementService
 {
@@ -84,6 +87,7 @@ class TenantStatementService
         $totalDebit = 0.0;
         $totalCredit = 0.0;
         $transactions = $ledger->orderBy('date_time')->orderBy('id')->get();
+        $payments = $this->paymentDetails($transactions, $tenantId);
 
         foreach ($transactions as $txn) {
             $isDebit = strtoupper($txn->dr_cr ?? '') === 'DR';
@@ -92,11 +96,15 @@ class TenantStatementService
             $totalDebit += $debit;
             $totalCredit += $credit;
             $balance += $credit - $debit;
+            $legacyReceipt = trim((string) $txn->receipt_number);
+            $payment = !$isDebit && $legacyReceipt === '' ? $payments->get($txn->payment_id) : null;
 
             $entries[] = [
                 'date' => $txn->date_time,
                 'reference' => self::referenceOf($isDebit, $txn->invoice_number, $txn->receipt_number, $txn->entry_ref),
                 'narration' => self::narrationOf($isDebit, $txn->narration, $txn->invoice_number, $txn->payment_mode),
+                'payment_mode' => $isDebit ? null : (trim((string) $txn->payment_mode) ?: ($payment->payment_mode ?? null)),
+                'receipt_number' => $isDebit ? null : ($legacyReceipt !== '' ? $legacyReceipt : ($payment->receipt_number ?? null)),
                 'debit' => $debit,
                 'credit' => $credit,
                 'type' => $isDebit ? 'invoice' : 'payment',
@@ -117,5 +125,39 @@ class TenantStatementService
                 'closing_balance' => round($balance, 2),
             ],
         ];
+    }
+
+    private function paymentDetails(Collection $transactions, int $tenantId): Collection
+    {
+        // Migrated receipt rows already have their receipt. Their payment IDs belong to the legacy receipts table.
+        $paymentIds = $transactions->filter(fn ($txn) => strtoupper((string) $txn->dr_cr) === 'CR' && blank($txn->receipt_number))
+            ->pluck('payment_id')->filter()->unique();
+        if ($paymentIds->isEmpty()) {
+            return collect();
+        }
+
+        $payments = DB::table('sys_pm_tenants_payments')->where('tenant_id', $tenantId)
+            ->whereIntegerInRaw('id', $paymentIds)->get(['id', 'receipt_number', 'extract_id'])->keyBy('id');
+        $bankPaymentIds = $payments->filter(fn ($payment) => $payment->extract_id)->keys();
+        if ($bankPaymentIds->isEmpty()) {
+            return $payments;
+        }
+
+        foreach (BankStatementBanks::all() as $key => $bank) {
+            $lines = DB::table($bank['table'] . ' as l')
+                ->join('cb_bank_statement_uploads as s', 's.id', '=', 'l.upload_id')
+                ->where('s.bank', $key)
+                ->where('l.match_status', 'Paid')->whereIntegerInRaw('l.payment_id', $bankPaymentIds)
+                ->get(['l.upload_id', 'l.payment_id', 'l.' . $bank['method'] . ' as method']);
+
+            foreach ($lines as $line) {
+                $payment = $payments->get($line->payment_id);
+                if ((int) $payment->extract_id === (int) $line->upload_id) {
+                    $payment->payment_mode = trim((string) $line->method) ?: $bank['label'];
+                }
+            }
+        }
+
+        return $payments;
     }
 }

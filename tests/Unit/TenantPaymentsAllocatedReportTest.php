@@ -20,7 +20,7 @@ class TenantPaymentsAllocatedReportTest extends TestCase
         DB::statement("CREATE TABLE {$prefix}sys_pm_clients (id integer PRIMARY KEY, names text)");
         DB::statement("CREATE TABLE {$prefix}cb_tenant_records (id integer PRIMARY KEY, names text)");
         DB::statement("CREATE TABLE {$prefix}sys_pm_tenants_payments_allocated (id integer PRIMARY KEY, property_id integer, tenant_id integer,
-            date_time timestamp, current_status_id integer, amount numeric, trans_amount numeric, narration text)");
+            date_time timestamp, payment_date timestamp, current_status_id integer, amount numeric, trans_amount numeric, narration text)");
         DB::statement("CREATE TABLE {$prefix}sys_pm_tenants_payments (id integer PRIMARY KEY, extract_id integer, tenant_id integer,
             payment_date date, amount numeric, reference text, receipt_number text, narration text)");
         DB::statement("CREATE TABLE {$prefix}sys_pm_tenants_payments_invoices (id integer PRIMARY KEY, property_id integer,
@@ -32,10 +32,12 @@ class TenantPaymentsAllocatedReportTest extends TestCase
         DB::table('sys_pm_clients')->insert(['id' => 5, 'names' => 'Tenant One']);
         DB::table('cb_tenant_records')->insert(['id' => 5, 'names' => 'Tenant One Updated']);
         DB::table('sys_pm_tenants_payments_allocated')->insert([
-            ['id' => 1, 'property_id' => 1, 'tenant_id' => 5, 'date_time' => '2026-11-01 00:00:00', 'current_status_id' => 1,
+            ['id' => 1, 'property_id' => 1, 'tenant_id' => 5, 'date_time' => '2026-12-01 00:00:00', 'payment_date' => '2026-11-01 09:00:00', 'current_status_id' => 1,
                 'amount' => 500, 'trans_amount' => 500, 'narration' => 'Historical allocation'],
-            ['id' => 2, 'property_id' => 1, 'tenant_id' => 5, 'date_time' => '2026-11-01 00:00:00', 'current_status_id' => 2,
+            ['id' => 2, 'property_id' => 1, 'tenant_id' => 5, 'date_time' => '2026-11-01 00:00:00', 'payment_date' => '2026-11-01 09:00:00', 'current_status_id' => 2,
                 'amount' => 999, 'trans_amount' => 999, 'narration' => 'Cancelled receipt'],
+            ['id' => 3, 'property_id' => 1, 'tenant_id' => 5, 'date_time' => '2026-11-01 00:00:00', 'payment_date' => null, 'current_status_id' => 1,
+                'amount' => 999, 'trans_amount' => 999, 'narration' => 'Missing payment date'],
         ]);
 
         foreach ([1 => 'coop', 2 => 'equity'] as $uploadId => $bank) {
@@ -47,6 +49,7 @@ class TenantPaymentsAllocatedReportTest extends TestCase
                 ['upload_id' => $uploadId, 'row_no' => 3, 'payment_id' => $uploadId, 'match_status' => 'Duplicate'],
             ]);
         }
+        DB::table('cb_coop_statement_lines')->insert(['upload_id' => 1, 'row_no' => 4, 'payment_id' => 4, 'match_status' => 'Paid']);
 
         DB::table('sys_pm_debtors_invoices')->insert([
             ['id' => 1, 'property_id' => 1, 'narration' => 'November rent', 'return_type_id' => 'RENT'],
@@ -54,10 +57,10 @@ class TenantPaymentsAllocatedReportTest extends TestCase
             ['id' => 3, 'property_id' => 2, 'narration' => 'Arrears at another property', 'return_type_id' => 'RENT'],
         ]);
 
-        foreach ([1 => 15000, 2 => 4000, 3 => 999] as $paymentId => $amount) {
+        foreach ([1 => [15000, '2026-11-18'], 2 => [4000, '2026-11-30'], 3 => [999, '2026-11-18'], 4 => [800, '2026-10-31']] as $paymentId => [$amount, $paymentDate]) {
             DB::table('sys_pm_tenants_payments')->insert([
-                'id' => $paymentId, 'extract_id' => $paymentId === 3 ? 1 : $paymentId, 'tenant_id' => 5,
-                'payment_date' => '2026-10-31', 'amount' => $amount, 'reference' => "BANK-$paymentId",
+                'id' => $paymentId, 'extract_id' => $paymentId === 2 ? 2 : 1, 'tenant_id' => 5,
+                'payment_date' => $paymentDate, 'amount' => $amount, 'reference' => "BANK-$paymentId",
                 'receipt_number' => "RCT-2026-0000$paymentId", 'narration' => 'Statement payment',
             ]);
         }
@@ -69,10 +72,11 @@ class TenantPaymentsAllocatedReportTest extends TestCase
             ['id' => 4, 'property_id' => 1, 'payment_id' => 2, 'invoice_id' => 1, 'date_time' => '2026-11-30 23:59:59', 'amount_allocated' => 3000],
             ['id' => 5, 'property_id' => 1, 'payment_id' => 2, 'invoice_id' => 1, 'date_time' => '2026-12-01 00:00:00', 'amount_allocated' => 1000],
             ['id' => 6, 'property_id' => 1, 'payment_id' => 3, 'invoice_id' => 1, 'date_time' => '2026-11-27 12:06:00', 'amount_allocated' => 999],
+            ['id' => 7, 'property_id' => 1, 'payment_id' => 4, 'invoice_id' => 1, 'date_time' => '2026-11-27 12:06:00', 'amount_allocated' => 800],
         ]);
     }
 
-    public function test_report_and_export_include_existing_bank_allocations_alongside_historical_records(): void
+    public function test_report_and_export_use_payment_dates_for_bank_and_historical_allocations(): void
     {
         $controller = app(TenantPaymentsController::class);
         $filters = ['property_id' => 1, 'date_from' => '2026-11-01', 'date_to' => '2026-11-30'];
@@ -80,17 +84,19 @@ class TenantPaymentsAllocatedReportTest extends TestCase
         $this->assertSame(200, $response->getStatusCode());
 
         $payments = $response->getData(true)['payments'];
-        $this->assertSame(['500.00', '10,000.00', '3,000.00', '3,000.00'], array_column($payments, 'amount'));
-        $this->assertSame(['500.00', '15,000.00', '15,000.00', '4,000.00'], array_column($payments, 'trans_amount'));
-        $this->assertSame(['-', 'Co-operative Bank', 'Co-operative Bank', 'Equity Bank'], array_column($payments, 'payment_channel'));
+        $this->assertSame(['500.00', '10,000.00', '3,000.00', '3,000.00', '1,000.00'], array_column($payments, 'amount'));
+        $this->assertSame(['500.00', '15,000.00', '15,000.00', '4,000.00', '4,000.00'], array_column($payments, 'trans_amount'));
+        $this->assertSame(['-', 'Co-operative Bank', 'Co-operative Bank', 'Equity Bank', 'Equity Bank'], array_column($payments, 'payment_channel'));
+        $this->assertSame(['01-11-2026', '18-11-2026', '18-11-2026', '30-11-2026', '30-11-2026'], array_column($payments, 'payment_date'));
         $this->assertSame('Tenant One Updated', $payments[1]['tenant_name']);
         $this->assertSame('RCT-2026-00001 · BANK-1', $payments[1]['trans_remarks']);
-        $this->assertSame('31-10-2026', $payments[1]['payment_date']);
+        $this->assertSame('27-11-2026 12:06', $payments[1]['date_time']);
 
         Excel::fake();
         $controller->exportAllocatedPayments(Request::create('/ajax/payments/allocated/export', 'GET', $filters));
         Excel::assertDownloaded('Allocated_Payments_Test_Property_2026-11-01_to_2026-11-30.xlsx', function (TenantPaymentsAllocatedExport $export) use ($payments) {
             $rows = $export->collection();
+            $this->assertSame(array_column($payments, 'payment_date'), $rows->pluck('payment_date')->all());
             $this->assertSame(array_column($payments, 'amount_raw'), $rows->pluck('amount')->all());
             $this->assertSame(array_column($payments, 'trans_remarks'), $rows->pluck('trans_remarks')->all());
 

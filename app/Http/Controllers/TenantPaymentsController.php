@@ -642,8 +642,8 @@ class TenantPaymentsController extends Controller
         $legacy = TenantPaymentAllocated::query()
             ->where('property_id', $propertyId)
             ->where('current_status_id', 1)
-            ->whereDate('date_time', '>=', $from)
-            ->whereDate('date_time', '<=', $to)
+            ->whereDate('payment_date', '>=', $from)
+            ->whereDate('payment_date', '<=', $to)
             ->get();
 
         // A paid line identifies the bank import. Reading allocations keeps one row per invoice paid.
@@ -657,8 +657,8 @@ class TenantPaymentsController extends Controller
                     $fallback->whereNull('i.property_id')->where('a.property_id', $propertyId);
                 });
             })
-            ->whereDate('a.date_time', '>=', $from)
-            ->whereDate('a.date_time', '<=', $to)
+            ->whereDate('p.payment_date', '>=', $from)
+            ->whereDate('p.payment_date', '<=', $to)
             ->where(function (Builder $query) use ($banks) {
                 foreach ($banks as $key => $bank) {
                     $query->orWhere(function (Builder $source) use ($key, $bank) {
@@ -690,7 +690,7 @@ class TenantPaymentsController extends Controller
             ]);
         })->all());
 
-        return $legacy->concat($bankRows)->sortBy([['date_time', 'asc'], ['id', 'asc']])->values()
+        return $legacy->concat($bankRows)->sortBy([['payment_date', 'asc'], ['id', 'asc']])->values()
             ->load('tenant.tenantRecord');
     }
 

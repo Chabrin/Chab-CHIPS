@@ -82,6 +82,7 @@ class BankStatementPageTest extends TestCase
         Schema::create('sys_pm_tenants_payments', function ($table) {
             $table->increments('id');
             $table->string('receipt_number')->nullable();
+            $table->integer('extract_id')->nullable();
         });
         Schema::create('cb_sub_modules', function ($table) {
             $table->increments('id');
@@ -188,7 +189,10 @@ class BankStatementPageTest extends TestCase
         foreach ([['Unmatched', 2], ['Paid', 3], ['Ambiguous', 4]] as [$status, $row]) {
             DB::table('cb_equity_statement_lines')->insert(['upload_id' => 1, 'row_no' => $row, 'match_status' => $status, 'created_at' => now(), 'updated_at' => now()]);
         }
-        DB::table('cb_equity_statement_lines')->where('row_no', 3)->update(['matched_by' => 20, 'matched_at' => '2026-11-13 17:05:00']);
+        $payment = DB::table('sys_pm_tenants_payments')->insertGetId(['receipt_number' => 'RCT-2026-00001', 'extract_id' => 1]);
+        DB::table('cb_equity_statement_lines')->where('row_no', 3)->update([
+            'matched_by' => 20, 'matched_at' => '2026-11-13 17:05:00', 'payment_id' => $payment, 'receipt_status' => 'NoEmail',
+        ]);
 
         $lines = fn () => collect(app(BankStatementController::class)->lines(new Request(), 1)->getData(true)['data'])->keyBy('row_no');
 
@@ -196,6 +200,8 @@ class BankStatementPageTest extends TestCase
         $this->assertFalse($lines()[2]['can_match']);
         $this->assertStringContainsString('Only nobody (not set) can match', $lines()[2]['match_hint']);
         $this->assertNull($lines()[3]['match_hint'], 'a Paid line has nothing to match, so no hint either');
+        $this->assertSame('/tenant/bank-statements/1/lines/2/receipt', $lines()[3]['receipt_url']);
+        $this->assertNull($lines()[2]['receipt_url']);
 
         app(\App\Services\BankStatement\BankStatementConfirmationService::class)->setConfirmerRoles([self::ROLE], 1);
 

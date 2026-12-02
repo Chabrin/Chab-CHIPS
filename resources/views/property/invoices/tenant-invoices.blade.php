@@ -245,6 +245,8 @@
                                         <th scope="col" aria-sort="descending">Date</th>
                                         <th scope="col">Reference</th>
                                         <th scope="col">Narration</th>
+                                        <th scope="col">Pay mode</th>
+                                        <th scope="col">Receipt no.</th>
                                         <th scope="col" class="r">Debit</th>
                                         <th scope="col" class="r">Credit</th>
                                         <th scope="col" class="r">Balance</th>
@@ -722,7 +724,7 @@
         function statementMessageRow(icon, text, attributes = '') {
             return `
                 <tr ${attributes}>
-                    <td colspan="6" class="empty">
+                    <td colspan="8" class="empty">
                         <span class="material-symbols-outlined d-block mb-1" aria-hidden="true" style="font-size: 40px; opacity: 0.35;">${icon}</span>
                         ${text}
                     </td>
@@ -748,7 +750,7 @@
 
             $('#statement_tbody').html(`
                 <tr>
-                    <td colspan="6" class="empty">
+                    <td colspan="8" class="empty">
                         <div class="spinner-border spinner-border-sm text-primary" role="status">
                             <span class="visually-hidden">Loading...</span>
                         </div>
@@ -784,6 +786,8 @@
                                     <td class="nowrap">${stmtEsc(entry.date_formatted)}</td>
                                     <td class="ref">${entry.reference === '-' ? '' : stmtEsc(entry.reference)}</td>
                                     <td>${stmtEsc(entry.narration)}</td>
+                                    <td>${stmtEsc(entry.payment_mode)}</td>
+                                    <td class="nowrap">${stmtEsc(entry.receipt_number)}</td>
                                     <td class="r dr">${entry.debit_formatted === '-' ? '' : stmtEsc(entry.debit_formatted)}</td>
                                     <td class="r cr">${entry.credit_formatted === '-' ? '' : stmtEsc(entry.credit_formatted)}</td>
                                     <td class="r ${entry.balance < 0 ? 'neg' : ''}">${stmtEsc(entry.balance_formatted)}</td>
@@ -813,19 +817,19 @@
 
                     const openingRow = summary.opening_balance === null ? '' : `
                         <tr class="totals">
-                            <td colspan="5">Opening balance</td>
+                            <td colspan="7">Opening balance</td>
                             <td class="r">${stmtMoney(summary.opening_balance)}</td>
                         </tr>
                     `;
                     $('#statement_tfoot').html(`${openingRow}
                         <tr class="totals">
-                            <td colspan="3">Period totals</td>
+                            <td colspan="5">Period totals</td>
                             <td class="r dr">${stmtMoney(summary.total_debit)}</td>
                             <td class="r cr">${stmtMoney(summary.total_credit)}</td>
                             <td class="r"></td>
                         </tr>
                         <tr class="final">
-                            <td colspan="5">Closing balance &mdash; ${closingNote}</td>
+                            <td colspan="7">Closing balance &mdash; ${closingNote}</td>
                             <td class="r">${stmtMoney(summary.closing_balance)}</td>
                         </tr>
                     `);

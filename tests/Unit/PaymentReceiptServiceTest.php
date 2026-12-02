@@ -2,6 +2,7 @@
 
 namespace Tests\Unit;
 
+use App\Models\User;
 use App\Services\BankStatement\PaymentReceiptService;
 use App\Services\Comms\EmailService;
 use Illuminate\Support\Facades\DB;
@@ -150,6 +151,46 @@ class PaymentReceiptServiceTest extends TestCase
         }
     }
 
+    public function test_staff_can_download_the_posted_receipt_without_a_tenant_email(): void
+    {
+        Schema::create('cb_sub_modules', function ($table) {
+            $table->increments('id');
+            $table->string('sub_module_url');
+        });
+        Schema::create('cb_role_user', function ($table) {
+            $table->integer('user_id');
+            $table->integer('role_id');
+        });
+        Schema::create('cb_sub_module_permissions', function ($table) {
+            $table->integer('role_id');
+            $table->integer('sub_module_id');
+        });
+        DB::table('cb_sub_modules')->insert(['id' => 1, 'sub_module_url' => '/tenant/bank-statements']);
+        DB::table('cb_role_user')->insert(['user_id' => 10, 'role_id' => 1]);
+        [$paymentId, $lineId] = $this->payment(null);
+        $this->withoutMiddleware()->actingAs((new User())->forceFill(['id' => 10]));
+        $url = route('tenant.bank-statements.receipt', ['id' => 1, 'line' => $lineId]);
+
+        $this->get($url)->assertRedirect('/dashboard');
+        DB::table('cb_sub_module_permissions')->insert(['role_id' => 1, 'sub_module_id' => 1]);
+
+        $email = Mockery::mock(EmailService::class);
+        $email->shouldReceive('send')->never();
+        $this->app->instance(EmailService::class, $email);
+
+        $response = $this->get($url)->assertOk()->assertHeader('Content-Type', 'application/pdf')
+            ->assertDownload('Receipt_RCT-2026-00007.pdf');
+        $this->assertStringStartsWith('%PDF', $response->getContent());
+        $this->assertSame(1, DB::table('sys_pm_tenants_payments')->count());
+        $this->assertSame('RCT-2026-00007', DB::table('sys_pm_tenants_payments')->where('id', $paymentId)->value('receipt_number'));
+
+        DB::table('sys_pm_tenants_payments')->where('id', $paymentId)->update(['extract_id' => 2]);
+        $this->getJson($url)->assertNotFound();
+        DB::table('sys_pm_tenants_payments')->where('id', $paymentId)->update(['extract_id' => 1]);
+        DB::table('cb_equity_statement_lines')->where('id', $lineId)->update(['match_status' => 'Duplicate']);
+        $this->getJson($url)->assertNotFound();
+    }
+
     public function test_the_receipt_shows_what_was_applied_and_what_is_held_as_credit(): void
     {
         [$paymentId] = $this->payment('tenant@example.com', 5000.0, 3000.0);
@@ -157,6 +198,7 @@ class PaymentReceiptServiceTest extends TestCase
         $data = (new PaymentReceiptService(Mockery::mock(EmailService::class)))->receiptData($paymentId);
 
         $this->assertSame('RCT-2026-00007', $data['receipt_number']);
+        $this->assertSame('FIVE THOUSAND SHILLINGS AND ZERO CENTS ONLY', $data['amount_in_words']);
         $this->assertSame('10 Nov 2026', $data['payment_date']);
         $this->assertSame('Equity Bank', $data['bank']);
         $this->assertSame('187G-8', $data['unit']);

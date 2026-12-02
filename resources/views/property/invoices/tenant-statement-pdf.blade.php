@@ -59,11 +59,13 @@
         <thead>
             <tr>
                 <th style="width: 11%;">DATE</th>
-                <th style="width: 31%;">REFERENCE</th>
-                <th style="width: 22%;">NARRATION</th>
+                <th style="width: 16%;">REFERENCE</th>
+                <th style="width: 16%;">NARRATION</th>
+                <th style="width: 11%;">PAY MODE</th>
+                <th style="width: 13%;">RECEIPT NO.</th>
                 <th class="r" style="width: 11%;">DR</th>
-                <th class="r" style="width: 12%;">CR</th>
-                <th class="r" style="width: 13%;">BALANCE</th>
+                <th class="r" style="width: 11%;">CR</th>
+                <th class="r" style="width: 11%;">BALANCE</th>
             </tr>
         </thead>
         <tbody>
@@ -72,18 +74,20 @@
                 <td>{{ $entry['date_formatted'] }}</td>
                 <td class="ref">{{ $entry['reference'] }}</td>
                 <td>{{ $entry['narration'] }}</td>
+                <td>{{ $entry['payment_mode'] }}</td>
+                <td class="ref">{{ $entry['receipt_number'] }}</td>
                 <td class="r dr">{{ $entry['debit_formatted'] === '-' ? '' : $entry['debit_formatted'] }}</td>
                 <td class="r cr">{{ $entry['credit_formatted'] === '-' ? '' : $entry['credit_formatted'] }}</td>
                 <td class="r {{ $entry['balance'] < 0 ? 'neg' : '' }}">{{ $entry['balance_formatted'] }}</td>
             </tr>
             @empty
             <tr>
-                <td colspan="6" class="empty">No transactions in this period.</td>
+                <td colspan="8" class="empty">No transactions in this period.</td>
             </tr>
             @endforelse
 
             <tr class="final">
-                <td colspan="3" style="text-align: right;">Closing Balance</td>
+                <td colspan="5" style="text-align: right;">Closing Balance</td>
                 <td class="r">{{ $totalDebit > 0 ? number_format($totalDebit, 2) : '' }}</td>
                 <td class="r">{{ $totalCredit > 0 ? number_format($totalCredit, 2) : '' }}</td>
                 <td class="r">{{ number_format($closingBalance, 2) }}</td>
