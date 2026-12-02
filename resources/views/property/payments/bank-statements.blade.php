@@ -391,6 +391,9 @@ $(function() {
         }
         var byHand = line.matched_by ? '<div class="bs-note">Matched by hand: ' + esc(line.matched_by) + (line.matched_at ? ', ' + esc(when(line.matched_at, true, true)) : '') + '</div>' : '';
         var receipt = esc(line.receipt_number) + (line.receipt_status ? '<div class="bs-note">' + esc(receiptText[line.receipt_status] || line.receipt_status) + '</div>' : '');
+        if (line.receipt_url) {
+            receipt += '<div class="bs-note"><a href="' + esc(line.receipt_url) + '">Download receipt (PDF)</a></div>';
+        }
 
         return '<tr>' +
             '<td class="bs-num">' + line.row_no + '</td>' +

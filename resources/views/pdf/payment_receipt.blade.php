@@ -16,8 +16,8 @@
 <body>
     @include('pdf.partials.letterhead', [
         'title' => 'PAYMENT RECEIPT',
-        'period' => $receipt_number,
-        'metaLines' => ['Date: ' . $payment_date],
+        'period' => 'Receipt No. ' . $receipt_number,
+        'metaLines' => ['Payment date: ' . $payment_date],
     ])
 
     <table class="cards">
@@ -40,7 +40,8 @@
                 <div class="card">
                     <div class="card-label">PAYMENT SUMMARY</div>
                     <table class="summary">
-                        <tr><td class="k">Amount received</td><td class="v cr">{{ number_format($amount, 2) }}</td></tr>
+                        <tr><td class="k">Amount received</td><td class="v cr">KES {{ number_format($amount, 2) }}</td></tr>
+                        <tr class="sub"><td colspan="2">{{ $amount_in_words }}</td></tr>
                         <tr><td class="k">Applied to invoices</td><td class="v">{{ number_format($allocated_total, 2) }}</td></tr>
                         <tr class="closing"><td class="k">Held as credit</td><td class="v">{{ number_format($credit, 2) }}</td></tr>
                     </table>
