@@ -34,7 +34,8 @@ class MergedReturnGenerationPostgresTest extends TestCase
         DB::statement('ALTER TABLE cb_returns_summary ADD COLUMN transaction_ref text, ADD COLUMN landlord_name text, ADD COLUMN client_id bigint,
             ADD COLUMN zone_id bigint, ADD COLUMN field_officer_id bigint, ADD COLUMN zone_supervisor_id bigint,
             ADD COLUMN zone_manager_id bigint, ADD COLUMN server_time timestamp, ADD COLUMN user_id bigint');
-        DB::statement('ALTER TABLE cb_returns_summary ALTER COLUMN voucher_generated TYPE bigint USING voucher_generated::bigint');
+        DB::statement('ALTER TABLE cb_returns_summary ALTER COLUMN voucher_generated TYPE int USING voucher_generated::int,
+            ALTER COLUMN voucher_generated SET DEFAULT 0, ALTER COLUMN voucher_generated SET NOT NULL');
         DB::statement('ALTER TABLE cb_returns_clients ALTER COLUMN amount_text TYPE text USING amount_text::text');
         DB::statement('ALTER TABLE sys_pm_clients ADD COLUMN names text');
         DB::statement('ALTER TABLE sys_pm_properties ADD COLUMN active int DEFAULT 1');
@@ -42,8 +43,8 @@ class MergedReturnGenerationPostgresTest extends TestCase
         DB::statement('CREATE TEMP TABLE cb_returns_merge_batches (id bigint PRIMARY KEY, batch_reference text, landlord_id bigint, landlord_name text, bank_detail_id bigint) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE cb_returns_merge_batch_items (id bigint, batch_id bigint, property_id bigint, landlord_ref text) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE cb_approval_items (id bigint, item_type text, item_id bigint, status text, current_level int, total_levels int) ON COMMIT DROP');
-        DB::statement('CREATE TEMP TABLE cb_payment_vouchers_headers_new (id bigint, voucher_status text, is_deleted int) ON COMMIT DROP');
-        DB::statement('CREATE TEMP TABLE cb_payment_vouchers_lines_new (id bigint, entry_id bigint, entry_number bigint, voucher_type text) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE cb_payment_vouchers_headers_new (id bigint, voucher_number varchar, voucher_status varchar, is_deleted smallint) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE cb_payment_vouchers_lines_new (id bigint, voucher_number varchar, entry_id varchar, entry_number int, voucher_type varchar) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE josya_users (id bigint, name text) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE cb_landlord_account (id bigint, client_id bigint, property_id bigint,
             debit_amount numeric(18,2), credit_amount numeric(18,2), entry_type_code text, entry_particulars text,
@@ -81,6 +82,10 @@ class MergedReturnGenerationPostgresTest extends TestCase
 
     public function test_preview_is_read_only_and_success_uses_approved_amounts_and_recovers_deductions_once(): void
     {
+        $voucherController = app(PaymentVouchersController::class);
+        $voucherRequest = Request::create('/test', 'GET', ['year' => 2026, 'month' => 11]);
+        $this->assertSame([], $voucherController->getApprovedReturns($voucherRequest)->getData(true)['data']);
+
         $state = $this->service()->readiness(1, '202611');
         $this->assertTrue($state['ready']);
         $this->assertSame(275.0, $state['net']);
@@ -96,6 +101,8 @@ class MergedReturnGenerationPostgresTest extends TestCase
         $this->assertSame(2, DB::table('cb_returns_clients')->where('return_code', $master->return_code)->where('entry_type', 'RETURN NET SUM')->count());
         $this->assertSame(1, (int) DB::table('cb_landlord_account')->value('is_recovered'));
         $this->assertSame(0, DB::table('cb_landlord_account')->where('entry_type_code', '0005')->count(), 'Merging must not repost property credits.');
+        $voucherRows = $voucherController->getApprovedReturns($voucherRequest)->getData(true)['data'];
+        $this->assertSame([$master->return_code], array_column($voucherRows, 'return_code'));
         $this->assertFalse($this->service()->readiness(1, '202611')['ready']);
         try {
             $this->service()->generate(1, '202611', 99, $state['preview_token']);
@@ -156,9 +163,11 @@ class MergedReturnGenerationPostgresTest extends TestCase
     public function test_live_voucher_lines_block_merging_even_if_the_summary_flag_is_stale(): void
     {
         $id = ReturnSummary::where('property_code', 'P2')->value('id');
-        DB::table('cb_payment_vouchers_headers_new')->insert(['id' => 10, 'voucher_status' => 'Pending', 'is_deleted' => 0]);
-        DB::table('cb_payment_vouchers_lines_new')->insert(['id' => 1, 'entry_id' => 10, 'entry_number' => $id, 'voucher_type' => 'client_returns']);
-        $this->assertFalse($this->service()->readiness(1, '202611')['ready']);
+        DB::table('cb_payment_vouchers_headers_new')->insert(['id' => 10, 'voucher_number' => 'PV20261100010', 'voucher_status' => 'Pending', 'is_deleted' => 0]);
+        DB::table('cb_payment_vouchers_lines_new')->insert(['id' => 1, 'voucher_number' => 'PV20261100010', 'entry_id' => '10', 'entry_number' => $id, 'voucher_type' => 'client_returns']);
+        $state = $this->service()->readiness(1, '202611');
+        $this->assertFalse($state['ready']);
+        $this->assertStringContainsString('already has a payment voucher', implode(' ', $state['blockers']));
     }
 
     public function test_deductions_changed_since_preview_require_another_review(): void
