@@ -40,7 +40,7 @@ class MergedReturnGenerationService
         $items = DB::table('cb_approval_items')->where('item_type', 'return_summary')
             ->whereIn('item_id', $returns->pluck('id'))->get()->keyBy('item_id');
         $voucherIds = DB::table('cb_payment_vouchers_lines_new as vl')
-            ->join('cb_payment_vouchers_headers_new as vh', 'vh.id', '=', 'vl.entry_id')
+            ->join('cb_payment_vouchers_headers_new as vh', 'vh.voucher_number', '=', 'vl.voucher_number')
             ->where('vl.voucher_type', 'client_returns')->whereIn('vl.entry_number', $returns->pluck('id'))
             ->where('vh.is_deleted', 0)->whereIn('vh.voucher_status', ['Pending', 'Approved'])
             ->pluck('vl.entry_number')->all();
