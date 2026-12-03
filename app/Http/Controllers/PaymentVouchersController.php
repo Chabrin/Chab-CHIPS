@@ -26,23 +26,33 @@ use App\Services\ClientLedgerService;
 use App\Services\ReturnVoucherBreakdownService;
 use App\Services\VoucherCancellationService;
 use App\Services\PaidOwnerReturnCorrectionService;
+use App\Services\ReturnBankChargeService;
+use App\Services\ReturnReconciliationService;
 use App\Exceptions\ClientAccountException;
 use Illuminate\Support\Facades\Crypt;
 use RuntimeException;
+use App\Traits\ChecksMenuAccess;
 
 class PaymentVouchersController extends Controller
 {
+    use ChecksMenuAccess;
+
     protected VoucherCancellationService $cancellation;
     protected ReturnVoucherBreakdownService $breakdown;
     protected ClientLedgerService $ledger;
+    protected ReturnBankChargeService $bankCharges;
+    protected ReturnReconciliationService $reconciliation;
 
     /**
-     * Inject the services behind cancelling a voucher, explaining a return's amount and viewing a landlord's account.
+     * Inject the services behind cancelling a voucher, explaining a return's amount, viewing a landlord's account, taking the
+     * banking services charge and checking a return has been reconciled.
      */
-    public function __construct(VoucherCancellationService $cancellation, ReturnVoucherBreakdownService $breakdown, ClientLedgerService $ledger) {
+    public function __construct(VoucherCancellationService $cancellation, ReturnVoucherBreakdownService $breakdown, ClientLedgerService $ledger, ReturnBankChargeService $bankCharges, ReturnReconciliationService $reconciliation) {
         $this->cancellation = $cancellation;
         $this->breakdown = $breakdown;
         $this->ledger = $ledger;
+        $this->bankCharges = $bankCharges;
+        $this->reconciliation = $reconciliation;
     }
 
     /**
@@ -740,6 +750,11 @@ class PaymentVouchersController extends Controller
      */
     public function createReturnVoucher(Request $request)
     {
+        // The banking services charge and the reconcile check come only from Returns to Reconcile, so they need its voucher menu
+        if (($request->boolean('charge_bank') || $request->boolean('via_reconcile')) && !$this->menuAllowed(ReturnsToReconcileController::VOUCHER_MENU_URL)) {
+            return response()->json(['success' => false, 'message' => 'You do not have permission to create return vouchers from Returns to Reconcile.'], 403);
+        }
+
         try {
             $validated = $request->validate([
                 'return_summary_id' => 'required|integer',
@@ -783,6 +798,21 @@ class PaymentVouchersController extends Controller
             }
 
             app(PaidOwnerReturnCorrectionService::class)->assertPayoutReady($return);
+
+            // From Returns to Reconcile only: the return must have been reconciled, and the banking services charge, when
+            // ticked, is taken off the return first so the voucher pays the net of it. The old Returns Vouchers tab sends neither.
+            $chargeLedgerId = null;
+
+            if ($request->boolean('via_reconcile') && $this->reconciliation->lateExpenses($return, false, true)->isNotEmpty()) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'This return has expenses posted after it was generated. Reconcile it first.'], 422);
+            }
+
+            if ($request->boolean('charge_bank')) {
+                $chargeLedgerId = $this->bankCharges->post($return, ReturnBankChargeService::defaultAmount(), (int) Auth::id());
+                $return->refresh();
+                $netBalance = round((float) $return->net_balance, 2);
+            }
 
             $splitTotal = round((float) collect($validated['split_entries'] ?? [])->sum('amount'), 2);
 
@@ -887,6 +917,10 @@ class PaymentVouchersController extends Controller
 
             // Update header with entry count
             $header->update(['entry_count' => $entryCount]);
+
+            if ($chargeLedgerId) {
+                $this->bankCharges->attachVoucher($chargeLedgerId, $voucherNumber);
+            }
 
             // Flag return summary as voucher generated
             ReturnSummary::where('id', $validated['return_summary_id'])

@@ -104,6 +104,17 @@ class VoucherCancellationServiceTest extends TestCase
             $table->integer('paid_status')->default(0);
             $table->integer('voucher_generated')->default(0);
         });
+        // Freeing a return also puts back the banking services charge taken when its voucher was created from Returns to Reconcile
+        Schema::create('cb_landlord_account', function ($table) {
+            $table->increments('id');
+            $table->string('pv_number')->nullable();
+            $table->string('entry_type_code')->nullable();
+            $table->string('payment_ref')->nullable();
+            $table->string('payment_ref_type')->nullable();
+            $table->string('return_code')->nullable();
+            $table->string('transaction_number')->nullable();
+            $table->decimal('debit_amount', 18, 2)->default(0);
+        });
         // Cheque books and approval requests are audited, and the audit trail is not what these tests are about
         Schema::create('cb_audit_logs', function ($table) {
             $table->increments('id');

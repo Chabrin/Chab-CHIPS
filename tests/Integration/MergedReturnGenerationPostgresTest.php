@@ -50,7 +50,7 @@ class MergedReturnGenerationPostgresTest extends TestCase
             debit_amount numeric(18,2), credit_amount numeric(18,2), entry_type_code text, entry_particulars text,
             entry_description text, payment_ref text, payment_ref_type text, entry_date timestamp, property_code text,
             is_recovered int DEFAULT 0, return_code text, year int, month int, advance_id bigint, schedule_id bigint,
-            recovery_year int, recovery_month int, recovery_server_time timestamp) ON COMMIT DROP');
+            recovery_year int, recovery_month int, recovery_server_time timestamp, transaction_number text, landlord_code text) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE sys_pm_clients_advances_requisitions (id bigint, voucher_id bigint) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE sys_gl_transactions (id bigint, trans_details text) ON COMMIT DROP');
         DB::table('josya_users')->insert(['id' => 99, 'name' => 'Generator']);
@@ -111,6 +111,72 @@ class MergedReturnGenerationPostgresTest extends TestCase
             $this->assertStringContainsString('already included', $e->getMessage());
         }
         $this->assertSame(1, ReturnSummary::where('return_type', 'MASTERRETURN')->count());
+    }
+
+    private function expensesOnTheAccount(): void
+    {
+        DB::table('cb_landlord_account')->insert([
+            // Banking services posted against a batch property: listed on the merged return
+            ['id' => 2, 'client_id' => 1, 'property_id' => 1, 'property_code' => 'P1', 'entry_type_code' => '0019', 'year' => 2026, 'month' => 11,
+                'debit_amount' => 10, 'entry_particulars' => 'Banking services - P1'],
+            // Caretaker salary paid for the landlord against a batch property: listed on the merged return too
+            ['id' => 3, 'client_id' => 1, 'property_id' => 1, 'property_code' => 'P1', 'entry_type_code' => '0015', 'year' => 2026, 'month' => 11,
+                'debit_amount' => 5, 'entry_particulars' => 'Caretaker salary - P1'],
+            // An advance against the other batch property: listed on the merged return too
+            ['id' => 4, 'client_id' => 1, 'property_id' => 2, 'property_code' => 'P2', 'entry_type_code' => '0009', 'year' => 2026, 'month' => 11,
+                'debit_amount' => 20, 'entry_particulars' => 'Advance - P2'],
+            // Registration fee against a property that is not in the batch: not this merged return's
+            ['id' => 5, 'client_id' => 1, 'property_id' => 99, 'property_code' => 'P99', 'entry_type_code' => '0023', 'year' => 2026, 'month' => 11,
+                'debit_amount' => 7, 'entry_particulars' => 'Registration fee - P99'],
+            // A confirmed recovery against a batch property: stays with that property's own return
+            ['id' => 6, 'client_id' => 1, 'property_id' => 1, 'property_code' => 'P1', 'entry_type_code' => '0024', 'year' => 2026, 'month' => 11,
+                'debit_amount' => 3, 'entry_particulars' => 'Recovery - P1'],
+        ]);
+    }
+
+    public function test_the_client_expenses_of_the_batch_properties_are_listed_on_the_merged_return(): void
+    {
+        $this->expensesOnTheAccount();
+
+        $state = $this->service()->readiness(1, '202611');
+        $this->assertTrue($state['ready']);
+        $this->assertSame(60.0, (float) $state['deductions'], 'The no-property fee (25), banking services (10), caretaker salary (5) and the advance (20).');
+        $this->assertSame(240.0, (float) $state['net']);
+
+        $ids = $this->service()->generate(1, '202611', 99, $state['preview_token']);
+        $master = ReturnSummary::findOrFail($ids[0]);
+        $this->assertSame(240.0, (float) $master->net_balance);
+
+        $lines = DB::table('cb_returns_clients')->where('return_code', $master->return_code)->where('entry_description', 'DEDUCTION')->orderBy('id')->pluck('narration')->all();
+        $this->assertSame(['Registration fee', 'Banking services - P1', 'Caretaker salary - P1', 'Advance - P2'], $lines);
+
+        foreach ([1, 2, 3, 4] as $id) {
+            $this->assertSame($master->return_code, DB::table('cb_landlord_account')->where('id', $id)->value('return_code'), "ledger row $id");
+            $this->assertSame(1, (int) DB::table('cb_landlord_account')->where('id', $id)->value('is_recovered'), "ledger row $id recovered");
+        }
+        $this->assertNull(DB::table('cb_landlord_account')->where('id', 5)->value('return_code'), 'A fee of a property outside the batch is not the merged return\'s.');
+        $this->assertNull(DB::table('cb_landlord_account')->where('id', 6)->value('return_code'), 'A recovery debit stays with its property\'s own return.');
+    }
+
+    public function test_a_batch_property_return_leaves_its_client_expenses_to_the_merged_return(): void
+    {
+        $this->expensesOnTheAccount();
+        DB::table('cb_returns_clients')->insert(['return_code' => 'R1202611LAN-OLDP1', 'return_period' => 202611, 'property_code' => 'P1', 'property_id' => 1,
+            'client_id' => 1, 'dr_cr' => 'CR', 'entry_type' => 'RENT CURRENT', 'net_amount' => 100, 'return_id' => 1]);
+        $generator = new class
+        {
+            use \App\Traits\ReturnsDeductionsTrait;
+
+            public function addDeductions(): int
+            {
+                return $this->insertAdvancePaymentLines('202611', '05-Dec-2026', 99, 2026, 11, 1, null, true);
+            }
+        };
+
+        $this->assertSame(1, $generator->addDeductions(), 'Only the recovery debit stays with the property return.');
+        $this->assertNull(DB::table('cb_landlord_account')->where('id', 2)->value('return_code'), 'Banking services wait for the merged return.');
+        $this->assertNull(DB::table('cb_landlord_account')->where('id', 3)->value('return_code'), 'Caretaker salary waits for the merged return.');
+        $this->assertSame('R1202611LAN-OLDP1', DB::table('cb_landlord_account')->where('id', 6)->value('return_code'));
     }
 
     public static function blockedStates(): array

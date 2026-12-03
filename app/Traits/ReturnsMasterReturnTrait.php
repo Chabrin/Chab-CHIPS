@@ -99,9 +99,9 @@ trait ReturnsMasterReturnTrait
             $childDebitSum = (float) $batch->child_total_debit_sum;
             $childCommSum  = (float) $batch->child_commission_sum;
 
-            // The landlord-level debits (no property) this merged return takes, up to what the property returns pay
+            // The landlord-level debits (no property) and the client expenses of the batch's properties that this merged return takes, up to what the property returns pay
             // Deductions come off the rent payment only: the utility payment carries none
-            $deductionRows = $utility ? [] : $this->pickMasterDeductionRows((int) $batch->batch_client_id, $returnYear, $returnMonth, $childNetSum);
+            $deductionRows = $utility ? [] : $this->pickMasterDeductionRows((int) $batch->batch_client_id, $returnYear, $returnMonth, $childNetSum, $batchId);
             $deductionsTotal = round((float) array_sum(array_column($deductionRows, 'debit_amount')), 2);
 
             $masterNetAmount = round($childNetSum - $deductionsTotal, 2);
@@ -269,26 +269,33 @@ trait ReturnsMasterReturnTrait
     }
 
     /**
-     * The landlord-level debits on the client's account that the merged return takes: debits with no property (the
-     * registration fee, cheque and banking charges, advances not tied to a property), the same ones a normal return takes
-     * (this month's, and earlier advances and the registration fee), advances only once paid out to the client, oldest
-     * first, and no more than the property returns pay. A debit tied to a property is on that property's own return.
+     * The debits on the client's account that the merged return takes: debits with no property (the registration fee,
+     * cheque and banking charges, advances not tied to a property) and, for the batch being merged, the client expenses
+     * posted against one of its properties (advances, caretaker and worker salary, charges and the rest), so they are
+     * listed on the merged return as in the old system. Paid-owner (0007) and recovery (0024) debits stay with their
+     * property's own return. The same ones a normal return takes (this month's, and earlier advances and the registration
+     * fee), advances only once paid out to the client, oldest first, and no more than the property returns pay.
      *
      * @param int $clientId
      * @param int $returnYear
      * @param int $returnMonth
      * @param float $available the sum of the property returns' nets
+     * @param int|null $batchId the merge batch being merged; without it only debits with no property are taken
      * @return array rows of id, debit_amount and the columns the deduction line needs, in ledger order
      */
-    protected function pickMasterDeductionRows(int $clientId, int $returnYear, int $returnMonth, float $available): array {
+    protected function pickMasterDeductionRows(int $clientId, int $returnYear, int $returnMonth, float $available, ?int $batchId = null): array {
         $placeholders = implode(',', array_fill(0, count($this->masterLandlordDeductionCodes), '?'));
+        $ownCodes = "'" . implode("','", \App\Services\MergedReturnService::PROPERTY_RETURN_ONLY_CODES) . "'";
+        $propertyScope = $batchId !== null
+            ? "(la.property_id IS NULL OR (la.entry_type_code NOT IN ({$ownCodes}) AND la.property_id IN (SELECT mbi.property_id FROM cb_returns_merge_batch_items mbi WHERE mbi.batch_id = " . (int) $batchId . ")))"
+            : "la.property_id IS NULL";
 
         $rows = DB::select("
             SELECT la.id, la.debit_amount, la.entry_particulars, la.entry_description, la.payment_ref, la.payment_ref_type,
                    la.entry_date, la.property_code, la.property_id, la.client_id
             FROM cb_landlord_account la
             WHERE la.client_id = ?
-              AND la.property_id IS NULL
+              AND {$propertyScope}
               AND la.debit_amount > 0
               AND COALESCE(la.is_recovered, 0) != 1
               AND la.return_code IS NULL

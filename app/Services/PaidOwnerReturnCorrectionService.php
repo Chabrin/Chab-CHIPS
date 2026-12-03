@@ -179,6 +179,13 @@ class PaidOwnerReturnCorrectionService
                 $this->vouchers->cancel($voucher, $userId, $userName, $auditReason);
             }
 
+            // Cancelling a voucher can put a banking services charge back on the return (ReturnBankChargeService), which moves its net:
+            // work from the return as it is now, not from the copy loaded before the cancel
+            $return->refresh();
+            if ($payout->id !== $return->id) {
+                $payout->refresh();
+            }
+
             $this->applyDeductions($return, $recoveries, $amount, $userId);
             if ($payout->id !== $return->id) {
                 $this->updateMergedReturn($payout, $return, $amount);

@@ -61,6 +61,9 @@ class ReturnSummary extends Model
         'auth_un',
         'overdraft_percentage',
         'return_id',
+        'reconciled_by',
+        'reconciled_at',
+        'reconciled_total',
     ];
 
     protected $casts = [
@@ -76,6 +79,8 @@ class ReturnSummary extends Model
         'checked_date' => 'datetime',
         'finalized_date' => 'datetime',
         'approved_date' => 'datetime',
+        'reconciled_at' => 'datetime',
+        'reconciled_total' => 'decimal:2',
     ];
 
     protected static function booted(): void

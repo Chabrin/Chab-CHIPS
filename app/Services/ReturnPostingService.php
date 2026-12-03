@@ -257,6 +257,9 @@ class ReturnPostingService
         $line = PaymentVoucherLine::where('entry_id', $voucher->id)->where('voucher_type', 'client_returns')->first();
 
         if ($line) {
+            // The banking services charge taken when the voucher was created from Returns to Reconcile goes back with it
+            ReturnBankChargeService::undoForVoucher($voucher);
+
             ReturnSummary::where('id', $line->entry_number)->where('paid_status', 0)->update(['voucher_generated' => 0]);
         }
     }

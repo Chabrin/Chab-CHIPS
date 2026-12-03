@@ -15,6 +15,15 @@ use Illuminate\Support\Facades\DB;
 class MergedReturnService
 {
     /**
+     * The client-account debits that stay with a batch property's own return even though its properties are merged: a
+     * paid-owner debit (0007) and a confirmed recovery (0024) belong to one tenant's payment on that property. Every other
+     * client expense of a batch property (advances, caretaker and worker salary, cheque charges, banking services, the
+     * registration fee and the rest) is listed on the merged return, as the old system did (2026 data: 99% of them sat on
+     * the merged return for a merged landlord), and the property's own return leaves them.
+     */
+    const PROPERTY_RETURN_ONLY_CODES = ['0007', '0024'];
+
+    /**
      * The code of a landlord's merged return for a period. The first batch keeps the plain code (R1 + period + landlord
      * code, the shape the old system used). Each further batch of the same landlord in the same period takes -2, -3 and
      * so on, so two batches never share a code and their lines, deductions and vouchers stay apart. A code freed by a

@@ -106,7 +106,7 @@ class MergedReturnGenerationService
         $utilityNet = round((float) $returns->where('return_type', 'UTILITYRETURN')->sum('net_amount'), 2);
         $deductions = [];
         if (!$blockers) {
-            $deductions = $this->pickMasterDeductionRows((int) $batch->landlord_id, (int) substr($period, 0, 4), (int) substr($period, 4, 2), $rentNet);
+            $deductions = $this->pickMasterDeductionRows((int) $batch->landlord_id, (int) substr($period, 0, 4), (int) substr($period, 4, 2), $rentNet, $batchId);
         }
         $deductionTotal = round(array_sum(array_column($deductions, 'debit_amount')), 2);
 

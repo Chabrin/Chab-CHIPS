@@ -1349,6 +1349,12 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::get('/ajax/payments/cheques/data', [App\Http\Controllers\AllChequesController::class, 'data'])->name('ajax.payments.cheques.data');
     Route::get('/returns/flow', [App\Http\Controllers\ReturnsFlowController::class, 'index'])->name('returns.flow.index');
     Route::get('/ajax/returns/flow/data', [App\Http\Controllers\ReturnsFlowController::class, 'data'])->name('ajax.returns.flow.data');
+    // Returns to Reconcile (Accounting): approved returns without a voucher, reconcile, then create the voucher
+    Route::get('/accounting/returns-to-reconcile', [App\Http\Controllers\ReturnsToReconcileController::class, 'index'])->name('accounting.returns-to-reconcile.index');
+    Route::get('/ajax/accounting/returns-to-reconcile/data', [App\Http\Controllers\ReturnsToReconcileController::class, 'data'])->name('ajax.accounting.returns-to-reconcile.data');
+    Route::get('/accounting/returns-to-reconcile/{id}/reconcile', [App\Http\Controllers\ReturnsToReconcileController::class, 'reconcileForm'])->whereNumber('id')->name('accounting.returns-to-reconcile.reconcile');
+    Route::post('/accounting/returns-to-reconcile/{id}/reconcile', [App\Http\Controllers\ReturnsToReconcileController::class, 'reconcile'])->whereNumber('id')->name('accounting.returns-to-reconcile.reconcile.store');
+    Route::get('/accounting/returns-to-reconcile/{id}/voucher', [App\Http\Controllers\ReturnsToReconcileController::class, 'voucherForm'])->whereNumber('id')->name('accounting.returns-to-reconcile.voucher');
     Route::get('/ajax/cheque/cancelled/data', [App\Http\Controllers\CancelledChequesController::class, 'data'])->name('ajax.cheque.cancelled.data');
 
     Route::get('/ajax/invoices/property/{propertyId}/units', [App\Http\Controllers\InvoicingController::class, 'getUnitsByProperty'])->name('ajax.invoices.property.units');

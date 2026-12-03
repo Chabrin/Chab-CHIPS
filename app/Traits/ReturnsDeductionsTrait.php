@@ -40,7 +40,7 @@ trait ReturnsDeductionsTrait
      * @param int $returnMonth
      * @param int|null $propertyId Optional: Generate for single property only
      * @param string|null $returnCode Optional: the one return (a mini return) the debits are reserved for; without it the main returns (R1) of the period
-     * @param bool $batchProperty Only for a client whose properties are merged: take the debits tied to this property (an advance belongs to the property chosen when it was taken). The debits with no property go to the merged return (ReturnsMasterReturnTrait). Clients without a merge batch are handled with this off.
+     * @param bool $batchProperty Only for a client whose properties are merged: take the debits tied to this property (an advance belongs to the property chosen when it was taken). The debits with no property go to the merged return (ReturnsMasterReturnTrait), and so do the client expenses of a property that is in a batch, except paid-owner (0007) and recovery (0024) debits, which stay with the property. Clients without a merge batch are handled with this off.
      * @return int Lines inserted
      */
     protected function insertAdvancePaymentLines(string $returnPeriod, string $transactionDate, int $generatedBy, int $returnYear, int $returnMonth, ?int $propertyId = null, ?string $returnCode = null, bool $batchProperty = false): int {
@@ -63,8 +63,15 @@ trait ReturnsDeductionsTrait
         // A client with a merge batch is left out of the normal path: the debits tied to a property go to that property's
         // return ($batchProperty mode), the rest to the merged return
         $baseKey = $batchProperty ? 'client_id, property_id' : 'client_id';
+        // The client expenses of a property that is in a batch are listed on the merged return instead, so its own return
+        // leaves them, except the paid-owner and recovery debits (MergedReturnService::PROPERTY_RETURN_ONLY_CODES)
+        $ownCodes = "'" . implode("','", \App\Services\MergedReturnService::PROPERTY_RETURN_ONLY_CODES) . "'";
         $scope = $batchProperty
-            ? "EXISTS (SELECT 1 FROM cb_returns_merge_batches mb WHERE mb.landlord_id = la.client_id) AND la.property_id = b.property_id"
+            ? "EXISTS (SELECT 1 FROM cb_returns_merge_batches mb WHERE mb.landlord_id = la.client_id) AND la.property_id = b.property_id
+               AND (la.entry_type_code IN ({$ownCodes}) OR NOT EXISTS (
+                    SELECT 1 FROM cb_returns_merge_batch_items mbi
+                    JOIN cb_returns_merge_batches mb2 ON mb2.id = mbi.batch_id
+                    WHERE mbi.property_id = la.property_id))"
             : "NOT EXISTS (SELECT 1 FROM cb_returns_merge_batches mb WHERE mb.landlord_id = la.client_id)";
 
         $advancesInserted = DB::affectingStatement("
@@ -174,14 +181,8 @@ trait ReturnsDeductionsTrait
      * @param string $alias the cb_landlord_account table or alias in the query
      */
     protected function advancePaidSql(string $alias): string {
-        return "AND ({$alias}.advance_id IS NULL OR EXISTS (
-            SELECT 1 FROM sys_pm_clients_advances_requisitions adv
-            WHERE adv.id = {$alias}.advance_id
-              AND (
-                  EXISTS (SELECT 1 FROM cb_payment_vouchers_headers_new pv WHERE pv.id = adv.voucher_id AND pv.voucher_status = 'Approved')
-                  OR (adv.voucher_id IS NULL AND NOT EXISTS (SELECT 1 FROM sys_gl_transactions g WHERE g.trans_details::text = 'advance_id:' || adv.id || ':principal'))
-              )
-        ))";
+        // Written once in ReturnReconciliationService, which applies the same rule to the expenses posted after generation
+        return \App\Services\ReturnReconciliationService::advancePaidSql($alias);
     }
 
     /**
