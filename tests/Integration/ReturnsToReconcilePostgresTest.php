@@ -443,6 +443,74 @@ class ReturnsToReconcilePostgresTest extends TestCase
         $this->assertSame(200, $this->createVoucher($return)->getStatusCode());
     }
 
+    public function test_an_expense_posted_before_the_return_was_generated_but_left_off_it_can_be_added_from_the_older_list(): void
+    {
+        $return = $this->individual();
+        DB::table('cb_returns_summary')->where('id', $return->id)->update(['prepared_date' => '2026-11-10 09:00:00']);
+        $return = ReturnSummary::findOrFail($return->id);
+        $older = $this->ledger(['debit_amount' => 25, 'entry_type_code' => '0023', 'entry_date' => '2026-11-05 10:00:00', 'transaction_number' => 'REG-1']);
+        $this->ledger(['debit_amount' => 10, 'month' => 9, 'entry_date' => '2026-09-05 10:00:00']);                 // not due: an old expense that is not an advance or a fee
+        $this->ledger(['debit_amount' => 10, 'client_id' => 2, 'landlord_code' => 'LAN-NEW', 'entry_date' => '2026-11-05 10:00:00']);   // another client
+        $late = $this->ledger(['debit_amount' => 20, 'entry_date' => '2026-11-15 10:00:00']);
+
+        $ids = fn ($rows) => $rows->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $this->assertSame([$older], $ids($this->service()->olderExpenses($return)));
+        $this->assertSame([$late], $this->lateIds($return), 'The two lists do not overlap.');
+        $this->assertSame([$return->id => ['count' => 1, 'total' => 25.0]], $this->service()->olderTotals(collect([$return])));
+        $this->assertSame([$return->id => ['count' => 1, 'total' => 20.0]], $this->service()->lateTotals(collect([$return])), 'An older expense is not late, so it does not hold the voucher back.');
+
+        $result = $this->service()->reconcile($return, [$older], 99, 'Generator');
+
+        $this->assertSame(975.0, $result['net_balance']);
+        $row = DB::table('cb_landlord_account')->find($older);
+        $this->assertSame($return->return_code, $row->return_code);
+        $this->assertSame(1, (int) $row->is_recovered);
+        $this->assertSame(1, DB::table('cb_returns_clients')->where('return_code', $return->return_code)->where('dr_cr', 'DR')->where('transaction_number', 'REG-1')->count());
+        $this->assertSame([], $ids($this->service()->olderExpenses($return)), 'Once added it is no longer on offer.');
+    }
+
+    public function test_the_registration_fee_of_a_batch_property_can_be_added_to_the_merged_return_generated_without_it(): void
+    {
+        $this->batch();
+        $master = $this->individual('R1202611LAN-OLD-1', 2, 3000, 'MASTERRETURN');
+        DB::table('cb_returns_summary')->where('id', $master->id)->update(['property_code' => null, 'prepared_date' => '2026-12-01 09:00:00']);
+        foreach ([1, 2] as $property) {
+            DB::table('cb_returns_summary')->insert(['return_code' => 'R1202611LAN-OLDP' . $property, 'property_code' => 'P' . $property, 'landlord_code' => 'LAN-OLD',
+                'return_type' => 'MAINRETURN', 'parent_return_code' => 'R1202611LAN-OLD-1', 'is_merged' => true]);
+            $this->credit('R1202611LAN-OLDP' . $property, 150);
+        }
+        $master = ReturnSummary::findOrFail($master->id);
+        $fee = $this->ledger(['debit_amount' => 1500, 'entry_type_code' => '0023', 'property_id' => 1, 'property_code' => 'P1', 'entry_date' => '2026-11-19 10:00:00', 'transaction_number' => 'REG-14913']);
+        $recovery = $this->ledger(['debit_amount' => 3, 'entry_type_code' => '0024', 'property_id' => 1, 'property_code' => 'P1', 'entry_date' => '2026-11-19 10:00:00']);   // stays with its property
+
+        $this->assertSame([], $this->lateIds($master), 'Nothing was posted after the merged return was generated.');
+        $this->assertSame([$fee], $this->service()->olderExpenses($master)->pluck('id')->map(fn ($id) => (int) $id)->all(), 'The recovery debit is not offered on the merged return.');
+
+        $result = $this->service()->reconcile($master, [$fee], 99, 'Generator');
+
+        $this->assertSame(1500.0, $result['net_balance']);
+        $this->assertSame(1500.0, (float) ReturnSummary::findOrFail($master->id)->total_debit);
+        $line = DB::table('cb_returns_clients')->where('return_code', 'R1202611LAN-OLD-1')->where('dr_cr', 'DR')->first();
+        $this->assertSame('DEDUCTION', $line->entry_description, 'A line on the merged return\'s Less list.');
+        $this->assertSame(1500.0, (float) $line->net_amount);
+        $this->assertSame('R1202611LAN-OLD-1', DB::table('cb_landlord_account')->find($fee)->return_code);
+        $this->assertNull(DB::table('cb_landlord_account')->find($recovery)->return_code, 'The recovery stays with its property return.');
+    }
+
+    public function test_an_older_expense_of_another_return_or_a_return_without_a_generation_time_is_not_offered(): void
+    {
+        $return = $this->individual();                                   // no prepared_date
+        $this->ledger(['debit_amount' => 25, 'entry_type_code' => '0023', 'entry_date' => '2026-11-05 10:00:00']);
+        $this->assertSame(0, $this->service()->olderExpenses($return)->count());
+
+        DB::table('cb_returns_summary')->where('id', $return->id)->update(['prepared_date' => '2026-11-10 09:00:00']);
+        $return = ReturnSummary::findOrFail($return->id);
+        $foreign = $this->ledger(['debit_amount' => 5, 'client_id' => 2, 'landlord_code' => 'LAN-NEW', 'entry_date' => '2026-11-05 10:00:00']);
+
+        $this->expectException(ClientAccountException::class);
+        $this->service()->reconcile($return, [$foreign], 99, 'Generator');
+    }
+
     private function createVoucher(ReturnSummary $return, array $extra = [], float $net = 1000): \Illuminate\Http\JsonResponse
     {
         return app(PaymentVouchersController::class)->createReturnVoucher(Request::create('/test', 'POST', $extra + [

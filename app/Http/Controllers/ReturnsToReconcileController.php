@@ -106,14 +106,16 @@ class ReturnsToReconcileController extends Controller
 
             $returns = $query->orderBy('cb_returns_summary.landlord_code')->orderBy('cb_returns_summary.return_code')->get();
             $late = $this->reconciliation->lateTotals($returns);
+            $older = $this->reconciliation->olderTotals($returns);
 
             return response()->json([
                 'success' => true,
-                'data' => $returns->map(function ($r) use ($late) {
+                'data' => $returns->map(function ($r) use ($late, $older) {
                     $isMaster = $r->return_type === 'MASTERRETURN';
                     $master = $isMaster ? ReturnSummary::find($r->id) : null;
                     $properties = $master ? $this->merged->propertyReturns($master) : collect();
                     $lateRow = $late[$r->id] ?? null;
+                    $olderRow = $older[$r->id] ?? null;
 
                     return [
                         'id' => $r->id,
@@ -132,6 +134,8 @@ class ReturnsToReconcileController extends Controller
                         'needs_reconcile' => $lateRow !== null,
                         'late_count' => $lateRow['count'] ?? 0,
                         'late_total' => $lateRow['total'] ?? 0,
+                        'older_count' => $olderRow['count'] ?? 0,
+                        'older_total' => $olderRow['total'] ?? 0,
                         'reconciled' => $r->reconciled_at !== null,
                         'reconcile_url' => route('accounting.returns-to-reconcile.reconcile', $r->id),
                         'voucher_url' => route('accounting.returns-to-reconcile.voucher', $r->id),
@@ -175,6 +179,7 @@ class ReturnsToReconcileController extends Controller
             'properties' => $properties,
             'locked' => $locked,
             'late' => $late,
+            'older' => $this->reconciliation->olderExpenses($return),
             'lockedTotal' => round((float) $locked->sum('debit_amount'), 2),
             'netBalance' => round((float) $return->net_balance, 2),
             'listUrl' => route('accounting.returns-to-reconcile.index'),

@@ -34,7 +34,7 @@ class PaidOwnerReturnCorrectionPostgresTest extends TestCase
             debit_amount numeric(18,2), credit_amount numeric(18,2), is_recovered int, landlord_code text, property_code text,
             property_id bigint, client_id bigint, transaction_number text, entry_date date, entry_particulars text,
             recovery_year int, recovery_month int, recovery_server_time timestamp,
-            year int, month int, advance_id bigint, entry_description text, payment_ref text, payment_ref_type text) ON COMMIT DROP');
+            year int, month int, advance_id bigint, entry_description text, payment_ref text, payment_ref_type text, pv_number text) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE cb_approval_items (id bigserial PRIMARY KEY, item_type text, item_id bigint, item_reference text, status text,
             current_level int, total_levels int, approved_by bigint, approved_at timestamp, updated_at timestamp) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE cb_item_approvers (id bigserial PRIMARY KEY, approval_item_id bigint, approver_id bigint, approver_level int,
