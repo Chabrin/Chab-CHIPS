@@ -149,6 +149,20 @@ trait ReturnsSummaryTrait
     }
 
     /**
+     * Free the money recoveries (recoveries and collections) that returns about to be deleted had taken, so the returns
+     * generated in their place take them again.
+     *
+     * @param array $summaryIds ids of the return summaries being deleted
+     */
+    protected function releaseMoneyRecoveries(array $summaryIds): void {
+        if (empty($summaryIds)) {
+            return;
+        }
+
+        DB::table('cb_money_recoveries')->whereIn('return_id', $summaryIds)->update(['return_id' => null]);
+    }
+
+    /**
      * Delete all return data for a period (for re-generation).
      *
      * @param string $returnPeriod YYYYMM format
@@ -225,6 +239,9 @@ trait ReturnsSummaryTrait
 
         // Their approval items go too, or they are left behind pointing at returns that no longer exist
         $this->deleteApprovalItemsForReturns($returnPeriod, $returnCodes);
+
+        // The recoveries these returns had taken are free again, or the regenerated return would not find them
+        $this->releaseMoneyRecoveries(DB::table('cb_returns_summary')->where('return_period', $returnPeriod)->where('approved_status', '!=', 1)->whereIn('return_code', $returnCodes)->pluck('id')->all());
 
         // Delete cb_returns_summary entries (both MAINRETURN and MASTERRETURN)
         $summariesDeleted = DB::delete("

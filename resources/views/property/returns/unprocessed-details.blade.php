@@ -585,7 +585,7 @@
             $('#paid-owner-correction').prop('hidden', !correction.pending && previews.length === 0);
             $('#paid-owner-correction-title').text(correction.pending ? 'Corrected return awaiting approval' : 'Payout on hold');
             $('#paid-owner-correction-description').text(correction.pending
-                ? 'The Paid Owner deduction is included. The revised landlord payout needs approval again.'
+                ? 'The recovery deduction is included. The revised landlord payout needs approval again.'
                 : (correction.merged ? 'Open the affected property return to apply the confirmed deduction.'
                     : (correction.can_correct ? 'The landlord received part of this payout directly. Send the return back to apply the confirmed deduction.'
                         : 'The Chief Accountant or a director can send this return back to apply the confirmed deduction.')));
@@ -595,7 +595,7 @@
             previews.forEach(function(preview) {
                 var $row = $('<div>').addClass('return-workflow-amount-row').appendTo($items);
                 $('<span>').addClass('return-workflow-reference').text(preview.recoveries.join(', ')).appendTo($row);
-                approvalAmount('Paid Owner deduction', preview.amount).appendTo($row);
+                approvalAmount('Recovery deduction', preview.amount).appendTo($row);
                 approvalAmount('Revised payout', preview.revised_payout).appendTo($row);
                 if (correction.merged) $('<a>').attr('href', preview.details_url).text('Open ' + preview.property_code).appendTo($row);
             });
@@ -844,7 +844,7 @@
                     if (data.approved) {
                         var payoutOnHold = currentCorrection.previews.length > 0;
                         title = payoutOnHold ? 'Payout on hold' : 'Return approved';
-                        instructions = payoutOnHold ? 'Apply the confirmed Paid Owner deduction before preparing the payment voucher.'
+                        instructions = payoutOnHold ? 'Apply the confirmed recovery deduction before preparing the payment voucher.'
                             : 'Finance can prepare the payment voucher for this payout.';
                     } else if (data.direct_approval) {
                         title = 'Direct approval available';
@@ -870,7 +870,7 @@
                     $('#confirm-approve-btn').text(actionLabel);
                     $('#approval-confirm-description').text(
                         actionLabel + ' the landlord payout of KES ' + data.payout + '.'
-                        + (data.correction_pending ? ' This includes the Paid Owner deduction.' : '')
+                        + (data.correction_pending ? ' This includes the recovery deduction.' : '')
                     );
                     var $levels = $('#return-to-level').empty().append($('<option>').val('').text('Select a step'));
                     (data.available_reject_levels || []).forEach(function(step) {

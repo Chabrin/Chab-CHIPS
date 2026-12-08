@@ -1044,7 +1044,7 @@ class ClientReturnsController extends Controller
                     true
                 );
 
-                $recoveriesInserted += $this->insertRecoveryLines(
+                $collectionsInserted += $this->insertCollectionLines(
                     $returnPeriod,
                     $transactionDate,
                     $generatedBy,
@@ -1053,7 +1053,8 @@ class ClientReturnsController extends Controller
                     $propertyId
                 );
 
-                $collectionsInserted += $this->insertCollectionLines(
+                // After the collections: a return never takes more in recoveries than it owes the client
+                $recoveriesInserted += $this->insertRecoveryLines(
                     $returnPeriod,
                     $transactionDate,
                     $generatedBy,
@@ -1083,6 +1084,7 @@ class ClientReturnsController extends Controller
                 // STEP 6: MARK AS RECOVERED
                 $this->markLandlordAccountRecovered($returnPeriod, $returnYear, $returnMonthNum, $propertyId);
                 $this->linkMoneyRecoveriesToReturns($returnPeriod, $returnYear, $returnMonthNum, $propertyId);
+                $this->linkTakenRecoveries();
 
                 // STEP 7: the returns stay drafts. They go under approval only when the field officer forwards them to the manager.
 
@@ -1288,7 +1290,7 @@ class ClientReturnsController extends Controller
 
             return response()->json([
                 'success' => true,
-                'message' => 'Paid Owner deduction applied. Forward the corrected return for approval.',
+                'message' => 'Recovery deduction applied. Forward the corrected return for approval.',
                 'details_url' => route('returns.details', $encryptedId).'#approvals',
             ]);
         } catch (\App\Exceptions\ReturnApprovalException | \App\Exceptions\ClientAccountException $e) {

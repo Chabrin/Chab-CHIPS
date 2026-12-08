@@ -287,7 +287,7 @@ class RecoveryController extends Controller
             $canViewProof = $recovery->proof_path && $this->recoveries->canViewProof($recovery, (int) Auth::id(), (bool) Auth::user()->isAbleTo('read_recoveries'));
             $proofBy = $recovery->proof_uploaded_by ? DB::table('josya_users')->where('id', $recovery->proof_uploaded_by)->value('name') : null;
 
-            $relatedReturn = ($reason['key'] ?? null) === 'paid_owner' && (int) $recovery->current_status_id === RecoveryService::CONFIRMED
+            $relatedReturn = $isInvoiceRecovery && (int) $recovery->current_status_id === RecoveryService::CONFIRMED
                 ? app(\App\Services\PaidOwnerReturnCorrectionService::class)->returnForRecovery($recovery->id)
                 : null;
 
@@ -477,18 +477,16 @@ class RecoveryController extends Controller
 
     /**
      * Confirm a recovery (AJAX): the tenant's invoice is paid down, the tenant ledger credited, the tenant given a receipt,
-     * the client ledger debited and the GL posted, all or nothing.
+     * the deduction recorded for the return and the GL posted, all or nothing.
      */
     public function confirm($encryptedId) {
         try {
             $recovery = Recovery::findOrFail(Crypt::decrypt($encryptedId));
             $result = $this->recoveries->confirm($recovery, (int) Auth::id());
 
-            $returnMessage = $this->recoveries->isPaidOwner($recovery)
-                ? ' Review any approved, unpaid return that includes this invoice for a Paid Owner correction.'
-                : ' The next eligible return can deduct it.';
+            $returnMessage = ' An approved return of this property that is not paid yet can be sent back for correction to deduct it; otherwise the next return or mini return takes it.';
 
-            return response()->json(['success' => true, 'message' => 'Confirmed. The invoice now has ' . number_format($result['invoice_balance'], 2) . ' left to pay, the tenant has receipt ' . $result['receipt'] . ' and the client ledger is debited ' . number_format($result['amount'], 2) . '.' . $returnMessage]);
+            return response()->json(['success' => true, 'message' => 'Confirmed. The invoice now has ' . number_format($result['invoice_balance'], 2) . ' left to pay, the tenant has receipt ' . $result['receipt'] . ' and the next return deducts ' . number_format($result['amount'], 2) . ' (taken from the tenant account, not the client account).' . $returnMessage]);
         } catch (ClientAccountException $e) {
             return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
         } catch (\Exception $e) {

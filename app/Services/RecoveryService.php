@@ -25,15 +25,17 @@ use LogicException;
  *    ledger is credited, as the old system did: mode PO for Paid Owner, mode REC for the other reasons;
  *  - the tenant gets a receipt: one row in the receipts table (sys_pm_tenants_payments_allocated) numbered with the
  *    recovery reference, as the old system did. No payment row is made, because no money came in;
- *  - the client's ledger is debited: code 0007 (PAID OWNERS) for Paid Owner, code 0024 (the Rent recovery code the
- *    returns already take) for the others; the next return takes that debit as a deduction, which nets the rent line
- *    the invoice still produces, so the landlord is not paid twice;
+ *  - the deduction the return takes is recorded in the money recoveries table (cb_money_recoveries, one DR row, the way
+ *    the old system did it): the return of the month it is confirmed in lists it as a Recoveries line taken from the
+ *    TENANT account, which nets the rent line the invoice still produces, so the landlord is not paid twice. Nothing is
+ *    posted to the client's account: in the old data none of the five reasons ever was (about 19,500 Recoveries lines on
+ *    returns, all taken from the tenant account, and no Paid Owner row on the client ledger);
  *  - when GL posting is on, Dr Clients Account / Cr Tenants Account (no bank is involved);
  *  - the recovery is marked Approved and posted.
  *
  * The invoice must never be closed with a recovery code (34 to 37): returns only read invoices in statuses 1, 8 and 9,
  * so such an invoice would drop out of the return while the debit is still taken, and the landlord would be docked
- * twice. It is paid down like any other payment, and the ledger row and the recovery record mark it.
+ * twice. It is paid down like any other payment, and the receipt and the recovery record mark it.
  *
  * Commission is not touched. The old system never reversed it for any of the five reasons (997 of 1,028 returns with
  * Absconded or Paid Vacant lines took the full commission), so a reversal would be a new rule that is not built.
@@ -53,7 +55,7 @@ class RecoveryService
 
     /**
      * The five reasons, keyed by the item_code of their row in sys_set_transactions_types. ledger_code is the billing code
-     * of the client ledger debit, ledger_mode the payment mode of the tenant ledger credit and of the receipt (the old
+     * (kept from before the deduction moved off the client ledger; nothing reads it now), ledger_mode the payment mode of the tenant ledger credit and of the receipt (the old
      * system used PO for Paid Owner and REC, a recovery receipt, for the rest), and proof_required whether a PDF proof
      * must be attached before it can be confirmed.
      */
@@ -532,8 +534,9 @@ class RecoveryService
     }
 
     /**
-     * Confirm a recovery: pay the invoice down, credit the tenant ledger, give the tenant a receipt, debit the client
-     * ledger, post the GL journal when it is on, and mark the recovery Approved and posted. All or nothing.
+     * Confirm a recovery: pay the invoice down, credit the tenant ledger, give the tenant a receipt, record the deduction
+     * the return will take (not on the client ledger), post the GL journal when it is on, and mark the recovery Approved
+     * and posted. All or nothing.
      *
      * @param Recovery $recovery
      * @param int $userId the confirmer
@@ -574,7 +577,7 @@ class RecoveryService
 
             $this->creditTenantLedger($locked, $invoice, $amount, $reason);
             $this->recordReceipt($locked, $invoice, $amount, $reason);
-            $this->debitClientLedger($locked, $invoice, $amount, $userId, $reason);
+            $this->recordReturnDeduction($locked, $invoice, $amount, $reason);
             $this->postGl($locked, $invoice, $amount, $userId, $reason);
 
             $locked->current_status_id = self::CONFIRMED;
@@ -703,61 +706,106 @@ class RecoveryService
     }
 
     /**
-     * Debit the client's ledger: code 0007 (PAID OWNERS) for Paid Owner, code 0024 (Rent recovery) for the other reasons,
-     * both already taken by the returns. The reason leads the particulars, so the return line reads like the old
-     * ones (SAT DEPOSIT, ABSCONDED). It is left unrecovered: the next return takes it as a deduction and flags it
-     * recovered when the return is finally approved.
+     * Record the deduction the return takes, as the old system did: one DR row in the money recoveries table
+     * (cb_money_recoveries). The return generation turns the rows of the return's month into Recoveries lines taken from
+     * the tenant account, in the reason's own words (PAID OWNER, SAT DEPOSIT ...), so the return lists it like the old ones.
+     * Nothing is written to the client's account. The row belongs to the month it is confirmed in.
      *
      * @param Recovery $recovery
      * @param object $invoice the invoice row
      * @param float $amount
-     * @param int $userId the confirmer
      * @param array $reason the recovery's reason
+     * @param Carbon|null $when the month the deduction belongs to, now when not given
+     * @param int|null $takenByReturnId the return that already took it, when it is recorded for one that is approved
      */
-    protected function debitClientLedger(Recovery $recovery, object $invoice, float $amount, int $userId, array $reason): void {
+    protected function recordReturnDeduction(Recovery $recovery, object $invoice, float $amount, array $reason, ?Carbon $when = null, ?int $takenByReturnId = null): void {
         $clientId = app(PropertyOwnershipResolver::class)->invoiceClient($invoice)
             ?? ($this->landlordOf((int) $recovery->property_id) ?: (int) $recovery->client_id);
-        $codes = DB::table('sys_pm_clients as c')
-            ->crossJoin('sys_pm_properties as p')
-            ->where('c.id', $clientId)
-            ->where('p.id', $recovery->property_id)
-            ->select('c.reference_number as landlord_code', 'c.names as landlord_name', 'p.reference_number as property_code')
-            ->first();
-
-        if (!$codes) {
-            throw new ClientAccountException('The client or property of recovery ' . $recovery->ref_number . ' could not be found.');
-        }
-
-        if ($reason['key'] === 'paid_owner') {
-            PaidOwnerReturnCorrectionService::lockLandlord((string) $codes->landlord_code);
-        }
-
         $tenant = (string) DB::table('sys_pm_clients')->where('id', $invoice->tenant_id)->value('names');
         $unit = (string) DB::table('sys_pm_units')->where('id', $invoice->unit_id)->value('unit_code');
-        $particulars = mb_strtoupper($reason['label']) . ' ' . $recovery->ref_number . ' - ' . trim($tenant . ' ' . $unit . ' ' . $invoice->narration);
-        $user = DB::table('josya_users')->where('id', $userId)->value('name');
+        $now = $when ?? now();
+        $period = $now->year * 100 + $now->month;
 
-        DB::table('cb_landlord_account')->insert([
-            'year' => now()->year,
-            'month' => now()->month,
-            'landlord_code' => $codes->landlord_code,
-            'landlord_name' => $codes->landlord_name,
-            'property_code' => $codes->property_code,
+        DB::table('cb_money_recoveries')->insert([
             'transaction_number' => mb_substr((string) $recovery->ref_number, 0, 50),
-            'entry_type_code' => $reason['ledger_code'],
-            'entry_description' => mb_strtoupper($reason['label']),
-            'entry_particulars' => mb_substr($particulars, 0, 200),
-            'entry_date' => now(),
+            'property_id' => $recovery->property_id,
+            'client_id' => $clientId,
+            'unit_id' => $invoice->unit_id,
+            'tenant_id' => $invoice->tenant_id,
+            'return_id' => $takenByReturnId,
+            'zone_id' => $invoice->zone_id,
+            'field_officer_id' => $invoice->field_officer_id,
+            'zone_supervisor_id' => $invoice->zone_supervisor_id,
+            'zone_manager_id' => $invoice->zone_manager_id,
+            'unit_code' => mb_substr($unit, 0, 30),
+            'year' => $now->year,
+            'month' => $now->month,
+            'return_period' => (string) $period,
+            'return_type' => '1',
+            'tenant_name' => mb_substr($tenant, 0, 50),
+            'transaction_type' => 'DEDUCTION',
+            'transaction_category' => 'Recovery',
+            'transaction_class' => 'DR',
+            'transaction_source' => 'Supported Deduction',
+            'payment_mode' => $reason['ledger_mode'],
+            'transaction_ref' => mb_substr(trim((string) ($invoice->narration ?: $recovery->ref_number)), 0, 100),
+            'transaction_date' => $now->format('d-M-Y'),
+            'transaction_description' => mb_strtoupper($reason['label']),
+            'amount_payable' => $amount,
             'debit_amount' => $amount,
             'credit_amount' => 0,
-            'total_amount' => $amount,
-            'gl_account' => 'EXPENSE',
-            'vendor_id' => $codes->landlord_code,
-            'is_recovered' => 0,
-            'client_id' => $clientId,
-            'property_id' => $recovery->property_id,
-            'audit_user' => mb_substr((string) ($user ?: $userId), 0, 20),
+            'return_period_num' => $period,
+            'payment_period_num' => $period,
+            'amount_returned' => $amount,
+            'balance_amount' => $amount,
+            'is_vatable' => false,
+            'is_commissionable' => false,
+            'processing_status' => 0,
+            'record_status' => 1,
+            'is_locked' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
         ]);
+    }
+
+    /**
+     * Split a deduction row in two when a return can take only part of it: the row keeps the part taken now and a new free
+     * row holds the rest, for the next return.
+     *
+     * @param object $row the cb_money_recoveries row
+     * @param float $take the part that goes on the return
+     */
+    public static function splitMoneyRow(object $row, float $take): void {
+        $take = round($take, 2);
+        $rest = round((float) $row->debit_amount - $take, 2);
+        $remainder = (array) $row;
+        unset($remainder['id'], $remainder['kind'], $remainder['take'], $remainder['entry_particulars']);
+
+        DB::table('cb_money_recoveries')->where('id', $row->id)->update(['debit_amount' => $take, 'amount_returned' => $take, 'balance_amount' => $take, 'updated_at' => now()]);
+        DB::table('cb_money_recoveries')->insert(array_merge($remainder, [
+            'debit_amount' => $rest, 'amount_returned' => $rest, 'balance_amount' => $rest, 'return_id' => null, 'created_at' => now(), 'updated_at' => now(),
+        ]));
+    }
+
+    /**
+     * Record the return deduction of a recovery that was confirmed before deductions moved off the client account, for the month
+     * it was confirmed in (see recoveries:move-off-client-account). Pass the return's id when an approved return already took it,
+     * so no later return takes it again.
+     *
+     * @param Recovery $recovery
+     * @param Carbon $when the month the deduction belongs to
+     * @param int|null $takenByReturnId
+     * @throws ClientAccountException when the recovery is not one of the five reasons or its invoice is gone
+     */
+    public function recordDeductionFor(Recovery $recovery, Carbon $when, ?int $takenByReturnId = null): void {
+        $reason = $this->reasonOf($recovery);
+        $invoice = DB::table('sys_pm_debtors_invoices')->where('id', $recovery->offset_invoice_id)->first();
+
+        if (!$reason || !$invoice) {
+            throw new ClientAccountException('Recovery ' . $recovery->ref_number . ' is not one of the five reasons, or its invoice could not be found.');
+        }
+
+        $this->recordReturnDeduction($recovery, $invoice, round((float) $recovery->amount, 2), $reason, $when, $takenByReturnId);
     }
 
     /**

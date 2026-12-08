@@ -50,10 +50,12 @@ class PaidOwnerReturnCorrectionService
         )";
     }
 
-    private static function invoiceCreditSql(): string
+    private static function invoiceCreditSql(bool $withClient = true): string
     {
+        $client = $withClient ? 'AND l.client_id = la.client_id' : '';
+
         return "l.dr_cr = 'CR' AND l.net_amount > 0
-            AND l.property_id = r.property_id AND l.client_id = la.client_id
+            AND l.property_id = r.property_id {$client}
             AND l.tenant_id = r.tenant_id AND l.unit_id = r.unit_id
             AND (l.invoice_id = i.id OR (l.invoice_id IS NULL AND l.transaction_ref <> '' AND l.transaction_ref = i.reference_number))";
     }
@@ -77,14 +79,37 @@ class PaidOwnerReturnCorrectionService
             ->where('rs.paid_status', 0)->where('rs.approved_status', 1)
             ->orderByDesc('rs.return_period')->orderByDesc('rs.id')->value('rs.return_code');
 
-        return $returnCode ? ReturnSummary::where('return_code', $returnCode)->first() : null;
+        if ($returnCode) {
+            return ReturnSummary::where('return_code', $returnCode)->first();
+        }
+
+        // A recovery confirmed after the change is a deduction row for the returns (cb_money_recoveries), not a ledger row: the
+        // return that took it, else the approved, unpaid return its invoice already contributes to
+        $recovery = DB::table('sys_pm_recoveries')->where('id', $recoveryId)->where('current_status_id', RecoveryService::CONFIRMED)->first(['ref_number']);
+        if (!$recovery) {
+            return null;
+        }
+
+        $takenBy = DB::table('cb_money_recoveries')->where('transaction_number', $recovery->ref_number)->where('transaction_class', 'DR')->whereNotNull('return_id')->orderByDesc('id')->value('return_id');
+        if ($takenBy && ($return = ReturnSummary::find($takenBy))) {
+            return $return;
+        }
+
+        $code = DB::table('sys_pm_recoveries as r')
+            ->join('sys_pm_debtors_invoices as i', 'i.id', '=', 'r.offset_invoice_id')
+            ->join('cb_returns_clients as l', fn ($join) => $join->whereRaw(self::invoiceCreditSql(false)))
+            ->join('cb_returns_summary as rs', 'rs.return_code', '=', 'l.return_code')
+            ->where('r.id', $recoveryId)->where('rs.paid_status', 0)->where('rs.approved_status', 1)
+            ->orderByDesc('rs.return_period')->orderByDesc('rs.id')->value('rs.return_code');
+
+        return $code ? ReturnSummary::where('return_code', $code)->first() : null;
     }
 
     public function assertPayoutReady(ReturnSummary $return): void
     {
         self::lockLandlord((string) $return->landlord_code);
         if ($this->preview($return, false) !== []) {
-            throw new ClientAccountException('A confirmed Paid Owner recovery applies to this payout. Open the unpaid return and send it back for correction before paying it.');
+            throw new ClientAccountException('A confirmed recovery applies to this payout. Open the unpaid return and send it back for correction before paying it.');
         }
     }
 
@@ -108,7 +133,7 @@ class PaidOwnerReturnCorrectionService
             if ($recoveries->isEmpty()) {
                 return null;
             }
-            $amount = round((float) $recoveries->sum('debit_amount'), 2);
+            $amount = round((float) $recoveries->sum('take'), 2);
 
             return [
                 'return_code' => $property->return_code,
@@ -152,7 +177,7 @@ class PaidOwnerReturnCorrectionService
             self::lockLandlord((string) $return->landlord_code);
             $recoveries = $this->deductions($return, $payout, true);
             if ($recoveries->isEmpty()) {
-                throw new ReturnApprovalException('There are no confirmed Paid Owner recoveries that fit this payout.');
+                throw new ReturnApprovalException('There are no confirmed recoveries that fit this payout.');
             }
 
             $item = DB::table('cb_approval_items')->where('item_type', ReturnApprovalWorkflowService::ITEM_TYPE)
@@ -165,10 +190,10 @@ class PaidOwnerReturnCorrectionService
                 throw new ReturnApprovalException('The original accounting entry could not be located. Review the return before correcting it.');
             }
 
-            $amount = round((float) $recoveries->sum('debit_amount'), 2);
+            $amount = round((float) $recoveries->sum('take'), 2);
             $oldNet = (float) $return->net_balance;
             $references = $recoveries->pluck('transaction_number')->implode(', ');
-            $auditReason = 'Paid Owner correction (' . $references . '), payout KES ' . number_format($oldNet, 2)
+            $auditReason = 'Recovery correction (' . $references . '), payout KES ' . number_format($oldNet, 2)
                 . ' to KES ' . number_format($oldNet - $amount, 2) . '. ' . $reason;
 
             $userName = (string) DB::table('josya_users')->where('id', $userId)->value('name');
@@ -237,20 +262,58 @@ class PaidOwnerReturnCorrectionService
             })
             ->orderBy('la.id')->select('la.*', 'r.tenant_id', 'r.unit_id', 'r.offset_invoice_id');
 
+        // The recoveries confirmed since they stopped being ledger debits: free deduction rows whose invoice is on this return
+        $money = DB::table('cb_money_recoveries as mr')
+            ->join('sys_pm_recoveries as r', 'r.ref_number', '=', 'mr.transaction_number')
+            ->join('sys_pm_debtors_invoices as i', 'i.id', '=', 'r.offset_invoice_id')
+            ->join('sys_pm_properties as p', 'p.id', '=', 'mr.property_id')
+            ->where('r.current_status_id', RecoveryService::CONFIRMED)
+            ->where('p.reference_number', $property->property_code)
+            ->where('mr.transaction_class', 'DR')->where('mr.transaction_number', 'like', 'REC-%')->where('mr.debit_amount', '>', 0)->whereNull('mr.return_id')
+            ->whereExists(function ($lines) use ($property) {
+                $lines->selectRaw('1')->from('cb_returns_clients as l')
+                    ->where('l.return_code', $property->return_code)->whereRaw(self::invoiceCreditSql(false));
+            })
+            ->orderBy('mr.id')->select('mr.*');
+
         if ($lock) {
             $rows->lock(DB::connection()->getDriverName() === 'pgsql' ? 'for update of la' : true);
+            $money->lock(DB::connection()->getDriverName() === 'pgsql' ? 'for update of mr' : true);
         }
 
-        return $rows->get()->takeUntil(function ($row) use (&$available) {
-            $available -= (int) round((float) $row->debit_amount * 100);
-            return $available < 0;
-        });
+        $chosen = collect();
+        foreach ($rows->get() as $row) {
+            $cents = (int) round((float) $row->debit_amount * 100);
+            if ($available - $cents < 0) {
+                break;
+            }
+            $available -= $cents;
+            $row->kind = 'ledger';
+            $row->take = round((float) $row->debit_amount, 2);
+            $chosen->push($row);
+        }
+
+        // A deduction row that does not fit is taken in part: the rest stays free for the next return
+        foreach ($money->get() as $row) {
+            if ($available <= 0) {
+                break;
+            }
+            $cents = min($available, (int) round((float) $row->debit_amount * 100));
+            $available -= $cents;
+            $row->kind = 'money';
+            $row->take = round($cents / 100, 2);
+            $row->entry_particulars = $row->transaction_description;
+            $chosen->push($row);
+        }
+
+        return $chosen;
     }
 
     private function applyDeductions(ReturnSummary $return, Collection $recoveries, float $amount, int $userId): void
     {
-        $unitCodes = DB::table('sys_pm_units')->whereIn('id', $recoveries->pluck('unit_id'))->pluck('unit_code', 'id');
-        foreach ($recoveries as $recovery) {
+        $ledgerRows = $recoveries->where('kind', 'ledger');
+        $unitCodes = DB::table('sys_pm_units')->whereIn('id', $ledgerRows->pluck('unit_id'))->pluck('unit_code', 'id');
+        foreach ($ledgerRows as $recovery) {
             DB::table('cb_returns_clients')->insert([
                 'return_code' => $return->return_code, 'return_period' => $return->return_period, 'return_id' => $return->return_id,
                 'transaction_number' => $recovery->transaction_number, 'transaction_date' => now()->format('d-M-Y'),
@@ -264,7 +327,31 @@ class PaidOwnerReturnCorrectionService
             ]);
         }
 
-        DB::table('cb_landlord_account')->whereIn('id', $recoveries->pluck('id'))->update(['return_code' => $return->return_code]);
+        if ($ledgerRows->isNotEmpty()) {
+            DB::table('cb_landlord_account')->whereIn('id', $ledgerRows->pluck('id'))->update(['return_code' => $return->return_code]);
+        }
+
+        // A deduction row goes on the return as a Recoveries line taken from the tenant account (as a generated return does it) and is
+        // marked with the return, so no other return takes it
+        foreach ($recoveries->where('kind', 'money') as $recovery) {
+            if ($recovery->take < round((float) $recovery->debit_amount, 2) - 0.005) {
+                RecoveryService::splitMoneyRow($recovery, $recovery->take);
+            }
+
+            DB::table('cb_returns_clients')->insert([
+                'return_code' => $return->return_code, 'return_period' => $return->return_period, 'return_id' => $return->return_id,
+                'transaction_number' => (string) $recovery->transaction_number, 'transaction_date' => now()->format('d-M-Y'),
+                'entry_description' => $recovery->transaction_description, 'entry_type' => 'Recoveries', 'dr_cr' => 'DR',
+                'property_code' => $return->property_code, 'property_id' => $recovery->property_id, 'client_id' => $return->client_id,
+                'unit_id' => $recovery->unit_id, 'unit_code' => $recovery->unit_code, 'tenant_id' => $recovery->tenant_id, 'tenant_name' => $recovery->tenant_name,
+                'net_amount' => $recovery->take, 'narration' => $recovery->transaction_description,
+                'deduction_point_2' => 'After Comm', 'is_commissionable' => 'No',
+                'server_time' => now(), 'user_id' => $userId,
+            ]);
+
+            DB::table('cb_money_recoveries')->where('id', $recovery->id)->update(['return_id' => $return->id, 'is_locked' => true]);
+        }
+
         $return->update([
             'total_debit' => round((float) $return->total_debit + $amount, 2),
             'net_amount' => round((float) $return->net_amount - $amount, 2),

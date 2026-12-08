@@ -243,6 +243,47 @@ class RecoveryServiceTest extends TestCase
             $table->integer('zone_manager_id')->nullable();
             $table->integer('current_status_id')->default(1);
         });
+        Schema::create('cb_money_recoveries', function ($table) {
+            $table->increments('id');
+            $table->string('transaction_number')->nullable();
+            $table->integer('property_id')->nullable();
+            $table->integer('client_id')->nullable();
+            $table->integer('unit_id')->nullable();
+            $table->integer('tenant_id')->nullable();
+            $table->integer('return_id')->nullable();
+            $table->integer('zone_id')->nullable();
+            $table->integer('field_officer_id')->nullable();
+            $table->integer('zone_supervisor_id')->nullable();
+            $table->integer('zone_manager_id')->nullable();
+            $table->string('unit_code')->nullable();
+            $table->integer('year')->nullable();
+            $table->integer('month')->nullable();
+            $table->string('return_period')->nullable();
+            $table->string('return_type')->nullable();
+            $table->string('tenant_name')->nullable();
+            $table->string('transaction_type')->nullable();
+            $table->string('transaction_category')->nullable();
+            $table->string('transaction_class')->nullable();
+            $table->string('transaction_source')->nullable();
+            $table->string('payment_mode')->nullable();
+            $table->string('transaction_ref')->nullable();
+            $table->string('transaction_date')->nullable();
+            $table->string('transaction_description')->nullable();
+            $table->decimal('amount_payable', 18, 2)->default(0);
+            $table->decimal('debit_amount', 18, 2)->default(0);
+            $table->decimal('credit_amount', 18, 2)->default(0);
+            $table->integer('return_period_num')->nullable();
+            $table->integer('payment_period_num')->nullable();
+            $table->decimal('amount_returned', 18, 2)->default(0);
+            $table->decimal('balance_amount', 18, 2)->default(0);
+            $table->boolean('is_vatable')->default(false);
+            $table->boolean('is_commissionable')->default(false);
+            $table->integer('processing_status')->default(0);
+            $table->integer('record_status')->default(1);
+            $table->boolean('is_locked')->default(false);
+            $table->dateTime('created_at')->nullable();
+            $table->dateTime('updated_at')->nullable();
+        });
         Schema::create('cb_landlord_account', function ($table) {
             $table->increments('id');
             $table->integer('year')->nullable();
@@ -340,13 +381,22 @@ class RecoveryServiceTest extends TestCase
         $this->assertSame(500, (int) $credit->invoice_id);
         $this->assertSame(200, (int) $credit->tenant_id);
 
-        $debit = DB::table('cb_landlord_account')->first();
-        $this->assertSame('0007', $debit->entry_type_code);
-        $this->assertEquals(4000.0, (float) $debit->debit_amount);
-        $this->assertSame(0, (int) $debit->is_recovered);
-        $this->assertNull($debit->return_code);
-        $this->assertSame(100, (int) $debit->client_id);
-        $this->assertSame('LAN-00100', $debit->landlord_code);
+        // Nothing is posted to the client's account: the return takes the deduction from the money recoveries table, as the old system did
+        $this->assertSame(0, DB::table('cb_landlord_account')->count());
+        $this->assertSame(1, DB::table('cb_money_recoveries')->count());
+        $deduction = DB::table('cb_money_recoveries')->first();
+        $this->assertSame('DR', $deduction->transaction_class);
+        $this->assertSame('DEDUCTION', $deduction->transaction_type);
+        $this->assertSame('PAID OWNER', $deduction->transaction_description);
+        $this->assertSame('PO', $deduction->payment_mode);
+        $this->assertEquals(4000.0, (float) $deduction->debit_amount);
+        $this->assertSame(100, (int) $deduction->client_id);
+        $this->assertSame(300, (int) $deduction->property_id);
+        $this->assertSame(200, (int) $deduction->tenant_id);
+        $this->assertSame((int) now()->year, (int) $deduction->year);
+        $this->assertSame((int) now()->month, (int) $deduction->month);
+        $this->assertNull($deduction->return_id);
+        $this->assertSame('PO-1', $deduction->transaction_number, 'The recovery reference.');
 
         $fresh = $recovery->fresh();
         $this->assertSame(5, (int) $fresh->current_status_id);
@@ -359,7 +409,7 @@ class RecoveryServiceTest extends TestCase
         $this->service()->confirm($this->recovery(10000), self::CONFIRMER);
 
         // 9 = Cleared. Status 37 would drop the invoice out of the return (only statuses 1, 8 and 9 are returned)
-        // while the client debit is still deducted, so the landlord would be docked twice.
+        // while the deduction is still taken, so the landlord would be docked twice.
         $this->assertSame(9, (int) $this->invoice()->current_status_id);
         $this->assertEquals(0.0, (float) $this->invoice()->current_balance);
     }
@@ -386,6 +436,7 @@ class RecoveryServiceTest extends TestCase
         $this->assertEquals(10000.0, (float) $this->invoice()->current_balance);
         $this->assertSame(0, DB::table('sys_pm_tenants_accounts_trans')->count());
         $this->assertSame(0, DB::table('cb_landlord_account')->count());
+        $this->assertSame(0, DB::table('cb_money_recoveries')->count());
     }
 
     public function test_a_named_user_seat_can_confirm_too(): void
@@ -395,7 +446,8 @@ class RecoveryServiceTest extends TestCase
 
         $this->service()->confirm($this->recovery(), self::OUTSIDER);
 
-        $this->assertSame(1, DB::table('cb_landlord_account')->count());
+        $this->assertSame(0, DB::table('cb_landlord_account')->count(), 'Nothing reaches the client account.');
+        $this->assertSame(1, DB::table('cb_money_recoveries')->count());
     }
 
     public function test_nothing_can_be_confirmed_until_a_confirmer_is_set(): void
@@ -422,7 +474,8 @@ class RecoveryServiceTest extends TestCase
 
         $this->assertEquals(6000.0, (float) $this->invoice()->current_balance);
         $this->assertSame(1, DB::table('sys_pm_tenants_accounts_trans')->count());
-        $this->assertSame(1, DB::table('cb_landlord_account')->count());
+        $this->assertSame(0, DB::table('cb_landlord_account')->count(), 'Nothing reaches the client account.');
+        $this->assertSame(1, DB::table('cb_money_recoveries')->count());
     }
 
     public function test_an_amount_that_no_longer_fits_the_invoice_is_refused_and_nothing_is_written(): void
@@ -446,14 +499,14 @@ class RecoveryServiceTest extends TestCase
     public function test_a_failure_part_way_rolls_everything_back(): void
     {
         $recovery = $this->recovery(4000);
-        // The client ledger step cannot find the client
-        DB::table('sys_pm_clients')->where('id', 100)->delete();
+        // The step that records the return's deduction cannot write
+        Schema::drop('cb_money_recoveries');
 
         try {
             $this->service()->confirm($recovery, self::CONFIRMER);
-            $this->fail('The confirm went through without the client.');
-        } catch (ClientAccountException $e) {
-            $this->assertStringContainsString('could not be found', $e->getMessage());
+            $this->fail('The confirm went through without recording the deduction.');
+        } catch (\Illuminate\Database\QueryException $e) {
+            $this->assertStringContainsString('cb_money_recoveries', $e->getMessage());
         }
 
         $this->assertEquals(10000.0, (float) $this->invoice()->current_balance);
@@ -481,7 +534,8 @@ class RecoveryServiceTest extends TestCase
 
         $this->service($gl)->confirm($this->recovery(4000), self::CONFIRMER);
 
-        $this->assertSame(1, DB::table('cb_landlord_account')->count());
+        $this->assertSame(0, DB::table('cb_landlord_account')->count(), 'Nothing reaches the client account.');
+        $this->assertSame(1, DB::table('cb_money_recoveries')->count());
     }
 
     public function test_the_gl_is_left_alone_when_posting_is_off(): void
@@ -512,6 +566,7 @@ class RecoveryServiceTest extends TestCase
 
         $this->assertEquals(10000.0, (float) $this->invoice()->current_balance);
         $this->assertSame(0, DB::table('cb_landlord_account')->count());
+        $this->assertSame(0, DB::table('cb_money_recoveries')->count());
     }
 
     public function test_rejecting_needs_a_reason_and_posts_nothing(): void
@@ -535,6 +590,7 @@ class RecoveryServiceTest extends TestCase
         $this->assertEquals(10000.0, (float) $this->invoice()->current_balance);
         $this->assertSame(0, DB::table('sys_pm_tenants_accounts_trans')->count());
         $this->assertSame(0, DB::table('cb_landlord_account')->count());
+        $this->assertSame(0, DB::table('cb_money_recoveries')->count());
     }
 
     public function test_a_rejected_recovery_cannot_be_confirmed_afterwards(): void
@@ -591,15 +647,17 @@ class RecoveryServiceTest extends TestCase
         $this->assertSame(7, (int) $receipt->payment_month);
         $this->assertSame(2026, (int) $receipt->payment_year);
 
-        // the client's ledger: code 0007 for Paid Owner, 0024 (Rent recovery) for the rest, the reason leading the particulars
-        $debit = DB::table('cb_landlord_account')->first();
-        $this->assertSame($code, $debit->entry_type_code);
-        $this->assertSame($label, $debit->entry_description);
-        $this->assertStringStartsWith($label . ' REC-2026-00007', $debit->entry_particulars);
-        $this->assertEquals(4000.0, (float) $debit->debit_amount);
-        $this->assertSame(0, (int) $debit->is_recovered);
-        $this->assertNull($debit->return_code);
-        $this->assertSame(100, (int) $debit->client_id);
+        // nothing on the client's account; the return takes a deduction in the reason's own words, from the money recoveries table
+        $this->assertSame(0, DB::table('cb_landlord_account')->count());
+        $deduction = DB::table('cb_money_recoveries')->first();
+        $this->assertSame($label, $deduction->transaction_description);
+        $this->assertSame($mode, $deduction->payment_mode);
+        $this->assertSame('DR', $deduction->transaction_class);
+        $this->assertSame('Supported Deduction', $deduction->transaction_source);
+        $this->assertSame('REC-2026-00007', $deduction->transaction_number);
+        $this->assertEquals(4000.0, (float) $deduction->debit_amount);
+        $this->assertNull($deduction->return_id);
+        $this->assertSame(100, (int) $deduction->client_id);
 
         $this->assertSame(5, (int) $recovery->fresh()->current_status_id);
     }
@@ -616,7 +674,8 @@ class RecoveryServiceTest extends TestCase
 
         $this->service($gl)->confirm($this->recovery(4000, ['type_id' => $typeId, 'proof_path' => $typeId === 34 ? 'recovery_proofs/1/proof.pdf' : null]), self::CONFIRMER);
 
-        $this->assertSame(1, DB::table('cb_landlord_account')->count());
+        $this->assertSame(0, DB::table('cb_landlord_account')->count(), 'Nothing reaches the client account.');
+        $this->assertSame(1, DB::table('cb_money_recoveries')->count());
     }
 
     public function test_only_paid_owner_needs_a_proof_document(): void
@@ -691,18 +750,19 @@ class RecoveryServiceTest extends TestCase
         $this->assertSame(0, DB::table('sys_pm_tenants_payments_allocated')->count());
         $this->assertSame(0, DB::table('sys_pm_tenants_accounts_trans')->count());
         $this->assertSame(0, DB::table('cb_landlord_account')->count());
+        $this->assertSame(0, DB::table('cb_money_recoveries')->count());
         $this->assertSame(41, (int) $recovery->fresh()->current_status_id);
     }
 
     public function test_a_failure_after_the_receipt_is_written_rolls_the_receipt_back_too(): void
     {
-        DB::table('sys_pm_clients')->where('id', 100)->delete(); // the client debit cannot find the landlord
+        Schema::drop('cb_money_recoveries'); // the return's deduction cannot be written
 
         try {
             $this->service()->confirm($this->recovery(4000, ['type_id' => 32, 'proof_path' => null]), self::CONFIRMER);
-            $this->fail('The confirm went through without a landlord.');
-        } catch (ClientAccountException $e) {
-            $this->assertStringContainsString('could not be found', $e->getMessage());
+            $this->fail('The confirm went through without being able to record the deduction.');
+        } catch (\Illuminate\Database\QueryException $e) {
+            $this->assertStringContainsString('cb_money_recoveries', $e->getMessage());
         }
 
         $this->assertSame(0, DB::table('sys_pm_tenants_payments_allocated')->count());
@@ -943,7 +1003,7 @@ class RecoveryServiceTest extends TestCase
         $this->assertNull($service->landlordOf(300));
     }
 
-    public function test_the_client_debit_carries_the_landlord_the_return_uses(): void
+    public function test_the_deduction_carries_the_landlord_the_return_uses(): void
     {
         // The property row has no client (as on 198 real properties); the agreement names the landlord
         DB::table('sys_pm_properties')->where('id', 300)->update(['client_id' => 0]);
@@ -951,7 +1011,7 @@ class RecoveryServiceTest extends TestCase
 
         $this->service()->confirm($this->recovery(4000), self::CONFIRMER);
 
-        $this->assertSame(100, (int) DB::table('cb_landlord_account')->value('client_id'));
+        $this->assertSame(100, (int) DB::table('cb_money_recoveries')->value('client_id'));
     }
 
     public function test_choosing_a_role_replaces_the_old_confirmer_and_is_logged(): void
@@ -1031,6 +1091,7 @@ class RecoveryServiceTest extends TestCase
 
         $this->assertEquals(10000.0, (float) $this->invoice()->current_balance);
         $this->assertSame(0, DB::table('cb_landlord_account')->count());
+        $this->assertSame(0, DB::table('cb_money_recoveries')->count());
         $this->assertSame(1, (int) $recovery->fresh()->current_status_id);
 
         // It can still be rejected without a document

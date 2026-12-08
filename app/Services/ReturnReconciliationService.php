@@ -28,13 +28,18 @@ class ReturnReconciliationService
 
     protected ClientAdvanceService $advances;
 
+    protected ReturnPostingService $posting;
+
     /**
-     * Inject the advance service, which updates an advance when a return recovers its instalment.
+     * Inject the advance service, which updates an advance when a return recovers its instalment, and the posting service,
+     * which closes a return the expenses used up.
      *
      * @param ClientAdvanceService $advances
+     * @param ReturnPostingService $posting
      */
-    public function __construct(ClientAdvanceService $advances) {
+    public function __construct(ClientAdvanceService $advances, ReturnPostingService $posting) {
         $this->advances = $advances;
+        $this->posting = $posting;
     }
 
     /**
@@ -316,34 +321,12 @@ class ReturnReconciliationService
         $settled = $newNet <= 0;
 
         if ($settled) {
-            $this->settleWithoutVoucher($return);
+            $this->posting->closeIfNothingToPay($return);
         }
 
         Log::info('ReturnReconciliationService: expenses added to the return', ['return_code' => $code, 'count' => $chosen->count(), 'total' => $total, 'net_balance' => $newNet, 'user_id' => $userId]);
 
         return ['count' => $chosen->count(), 'total' => $total, 'net_balance' => $newNet, 'settled' => $settled];
-    }
-
-    /**
-     * Flag a return the expenses used up as paid, as a payout would, so it leaves the list: there is no cheque to write.
-     * A merged return's property returns are flagged with it, and the invoices on them are marked processed.
-     *
-     * @param ReturnSummary $return the return whose net is now nil
-     */
-    protected function settleWithoutVoucher(ReturnSummary $return): void {
-        $code = (string) $return->return_code;
-        $isMaster = $return->return_type === 'MASTERRETURN';
-        $codes = $isMaster ? ReturnSummary::where('parent_return_code', $code)->pluck('return_code')->all() : [];
-
-        ReturnSummary::where('id', $return->id)->update(['paid_status' => 1, 'amount_paid' => 0]);
-
-        if ($isMaster) {
-            ReturnSummary::where('parent_return_code', $code)->where('paid_status', 0)->update(['paid_status' => 1, 'amount_paid' => DB::raw('net_balance')]);
-        }
-
-        DB::table('sys_pm_debtors_invoices')
-            ->whereIn('id', DB::table('cb_returns_clients')->whereIn('return_code', array_merge([$code], $codes))->whereNotNull('invoice_id')->select('invoice_id'))
-            ->update(['processed' => 'Yes']);
     }
 
     /**
