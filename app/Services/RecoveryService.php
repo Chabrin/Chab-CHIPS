@@ -788,27 +788,6 @@ class RecoveryService
     }
 
     /**
-     * Record the return deduction of a recovery that was confirmed before deductions moved off the client account, for the month
-     * it was confirmed in (see recoveries:move-off-client-account). Pass the return's id when an approved return already took it,
-     * so no later return takes it again.
-     *
-     * @param Recovery $recovery
-     * @param Carbon $when the month the deduction belongs to
-     * @param int|null $takenByReturnId
-     * @throws ClientAccountException when the recovery is not one of the five reasons or its invoice is gone
-     */
-    public function recordDeductionFor(Recovery $recovery, Carbon $when, ?int $takenByReturnId = null): void {
-        $reason = $this->reasonOf($recovery);
-        $invoice = DB::table('sys_pm_debtors_invoices')->where('id', $recovery->offset_invoice_id)->first();
-
-        if (!$reason || !$invoice) {
-            throw new ClientAccountException('Recovery ' . $recovery->ref_number . ' is not one of the five reasons, or its invoice could not be found.');
-        }
-
-        $this->recordReturnDeduction($recovery, $invoice, round((float) $recovery->amount, 2), $reason, $when, $takenByReturnId);
-    }
-
-    /**
      * Post Dr Clients Account / Cr Tenants Account when GL posting is on. The tenant owes less and the company owes the
      * landlord less, because the landlord already has the cash. No bank account is touched. Posting the same recovery
      * twice does nothing.
