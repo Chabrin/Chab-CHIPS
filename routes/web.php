@@ -1527,6 +1527,11 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::delete('/property/inspection/{id}', [InspectionsController::class, 'destroy'])->name('property.inspection.destroy');
 
     // Tenant Exit
+    Route::get('/approvals/tenant-exits', [\App\Http\Controllers\TenantExitReviewController::class, 'index'])->name('tenant-exit-reviews.index');
+    Route::get('/approvals/tenant-exits/{review}', [\App\Http\Controllers\TenantExitReviewController::class, 'show'])->whereNumber('review')->name('tenant-exit-reviews.show');
+    Route::post('/approvals/tenant-exits/{review}/decision', [\App\Http\Controllers\TenantExitReviewController::class, 'decide'])->whereNumber('review')->name('tenant-exit-reviews.decide');
+    Route::post('/approvals/tenant-exits/{review}/accounts', [PropertyConfirmationController::class, 'closeTenantExitAccount'])->whereNumber('review')->name('tenant-exit-reviews.reconcile');
+
     Route::prefix('tenant-exit')->name('tenant.exit.')->group(function () {
 
         // Page

@@ -105,6 +105,7 @@ class Unit extends Model
     {
         return $this->hasOne(LeaseAgreement::class, 'unit_id')
             ->whereIn('current_status_id', [1, 5])
+            ->where(fn ($query) => $query->whereNull('lease_status')->orWhere('lease_status', '!=', 'Vacating'))
             ->latest('date_start');
     }
     

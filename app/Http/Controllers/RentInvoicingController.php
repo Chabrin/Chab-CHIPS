@@ -98,8 +98,16 @@ class RentInvoicingController extends Controller
 
             $staged = 0;
             $skipped = 0;
+            $held = 0;
+            $heldLeases = \App\Models\TenantExitReview::billingHoldQuery($returnsPeriod)
+                ?->whereIn('lease_id', $leases->modelKeys())->pluck('lease_id')->flip() ?? collect();
 
             foreach ($leases as $lease) {
+                if ($heldLeases->has($lease->id)) {
+                    $held++;
+                    continue;
+                }
+
                 $alreadyStaged = TempGeneratedInvoice::where('lease_id', $lease->id)
                     ->where('returns_period', $returnsPeriod)
                     ->where('pushed_to_main', false)
@@ -150,8 +158,11 @@ class RentInvoicingController extends Controller
             if ($skipped > 0) {
                 $message .= " {$skipped} lease(s) skipped (already staged or already invoiced this month).";
             }
+            if ($held > 0) {
+                $message .= " {$held} lease(s) held for Tenant Exit Accounts review.";
+            }
 
-            return response()->json(['success' => true, 'message' => $message, 'staged' => $staged, 'skipped' => $skipped]);
+            return response()->json(['success' => true, 'message' => $message, 'staged' => $staged, 'skipped' => $skipped, 'held_for_accounts' => $held]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return response()->json(['success' => false, 'message' => collect($e->errors())->flatten()->first()], 422);
         } catch (\Exception $e) {
@@ -320,6 +331,7 @@ class RentInvoicingController extends Controller
                             'date_due' => $row->date_due,
                             'returns_period' => $row->returns_period,
                             'total_amount' => $row->prorated_amount,
+                            'scheduled_billing' => true,
                         ]);
                         $row->update(['pushed_to_main' => true, 'push_error' => null]);
                     });
@@ -466,7 +478,7 @@ class RentInvoicingController extends Controller
      * per-row resilience as pushToMain(). createSingleDebtorInvoice() already
      * wraps its own DB::transaction(), so nothing here wraps it again.
      */
-    private function createPerLeaseInvoices(Property $property, array $leaseWhere, int $itemId, string $dueDate, string $returnsPeriod, int $cycleId, ?float $amountOverride): array
+    private function createPerLeaseInvoices(Property $property, array $leaseWhere, int $itemId, string $dueDate, string $returnsPeriod, int $cycleId, ?float $amountOverride, bool $scheduledBilling = false): array
     {
         $slaItem = SlaInvoiceableItem::where('sla_id', $leaseWhere['sla_id'])->where('item_id', $itemId)->first();
         if (!$slaItem) {
@@ -508,6 +520,7 @@ class RentInvoicingController extends Controller
                     'returns_period' => $returnsPeriod,
                     'total_amount' => $amount,
                     'cycle_id' => $cycleId,
+                    'scheduled_billing' => $scheduledBilling,
                 ]);
                 $created++;
             } catch (\Throwable $e) {
@@ -632,7 +645,8 @@ class RentInvoicingController extends Controller
                 $validated['due_date'],
                 $validated['billing_month'] . '-01',
                 $cycleId,
-                isset($validated['amount_override']) && $validated['amount_override'] !== '' ? (float) $validated['amount_override'] : null
+                isset($validated['amount_override']) && $validated['amount_override'] !== '' ? (float) $validated['amount_override'] : null,
+                scheduledBilling: true,
             );
 
             return response()->json([

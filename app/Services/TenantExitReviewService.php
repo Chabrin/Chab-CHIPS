@@ -1,0 +1,285 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\LeaseAgreement;
+use App\Models\TenantExit;
+use App\Models\TenantExitReview;
+use App\Models\TenantHistory;
+use App\Models\Unit;
+use App\Models\User;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
+
+class TenantExitReviewService
+{
+    public const ACCOUNTS_OUTCOMES = [
+        'adjusted' => 'Charges adjusted or posted',
+        'retained' => 'Existing charges confirmed',
+        'none_due' => 'No rent or service charges due',
+    ];
+
+    public function canReconcile(User $user): bool
+    {
+        return $this->isDirector($user)
+            || (!$user->block && $this->hasRole($user, ['accounts', 'accountant', 'Accounts', 'Accountant'])
+                && TenantReviewAccess::permissionGranted($user, TenantExitReview::ACCOUNTS_PERMISSION));
+    }
+
+    public function isDirector(User $user): bool
+    {
+        return !$user->block && $this->hasRole($user, ['directors', 'Directors']);
+    }
+
+    public function canPrepare(TenantExit $exit, User $user): bool
+    {
+        return $this->isDirector($user)
+            || (!$user->block && $this->hasRole($user, ['field_officer', 'Field Officer'])
+                && $this->assignedStaff($user, DB::table('sys_pm_properties')->where('id', $exit->property_id)->value('field_officer_id')));
+    }
+
+    public function canViewAll(User $user): bool
+    {
+        return !$user->block && ($this->hasRole($user, ['internal_auditor', 'Internal Auditor', 'directors', 'Directors'])
+            || $this->canReconcile($user));
+    }
+
+    public function visibleTo(User $user)
+    {
+        abort_if($user->block, 403);
+        $query = TenantExitReview::query();
+        if ($this->canViewAll($user)) {
+            return $query;
+        }
+
+        $staff = DB::table('sys_user_staff_links')->where('user_id', $user->id)->pluck('staff_id');
+        $fieldOfficer = $this->hasRole($user, ['field_officer', 'Field Officer']);
+        $zoneManager = $this->hasRole($user, ['zone_manager', 'Zone Manager']);
+        return $query->where(function ($visible) use ($user, $staff, $fieldOfficer, $zoneManager) {
+            $visible->where('prepared_by', $user->id);
+            if ($fieldOfficer) {
+                $visible->orWhereHas('exit', fn ($exit) => $exit->whereIn('property_id',
+                    DB::table('sys_pm_properties')->whereIn('field_officer_id', $staff)->select('id')));
+            }
+            if ($zoneManager) {
+                $visible->orWhereHas('exit', fn ($exit) => $exit->whereIn('property_id',
+                    DB::table('sys_pm_properties as p')->join('sys_set_zones as z', 'z.id', '=', 'p.zone_id')
+                        ->whereIn('z.zone_manager_id', $staff)->select('p.id')));
+            }
+        });
+    }
+
+    public function canDecide(TenantExitReview $review, User $user): bool
+    {
+        if ($user->block || (int) $review->prepared_by === (int) $user->id) {
+            return false;
+        }
+        if ($review->stage === TenantExitReview::ZONE_MANAGER) {
+            return $this->hasRole($user, ['zone_manager', 'Zone Manager'])
+                && $this->assignedStaff($user, $this->zoneManager($review->exit->property_id));
+        }
+        return $review->stage === TenantExitReview::AUDITOR
+            && $this->hasRole($user, ['internal_auditor', 'Internal Auditor'])
+            && !DB::table('tenant_exit_review_events')->where('review_id', $review->id)->where('revision', $review->revision)
+                ->where('actor_id', $user->id)->where('action', 'approved')->exists();
+    }
+
+    public function submit(array $data, User $user): TenantExitReview
+    {
+        abort_unless(Schema::hasTable('tenant_exit_reviews'), 503, 'Tenant Exit Approvals must be installed first.');
+        return DB::transaction(function () use ($data, $user) {
+            $exit = TenantExit::where('tenant_id', $data['tenant_id'])->lockForUpdate()->findOrFail($data['exit_id']);
+            $direct = ($data['action'] ?? 'submit') === 'direct_approve';
+            abort_unless($direct ? $this->isDirector($user) : $this->canPrepare($exit, $user), 403, 'The assigned Field Officer or a Director must confirm this vacancy.');
+            if ($direct) {
+                $this->requireDirectorReason($data['director_reason'] ?? null);
+            }
+            abort_if($exit->process_1_completed_at || (int) $exit->current_status_id !== 1, 409, 'This unit has already passed vacancy approval.');
+
+            $review = TenantExitReview::where('exit_id', $exit->id)->lockForUpdate()->first();
+            if ($review && $review->stage !== TenantExitReview::RETURNED) {
+                if ($direct) {
+                    $this->approveDirectly($exit, $review, $user, $data['director_reason']);
+                }
+                return $review;
+            }
+            $lease = $this->activeLease($exit)->lockForUpdate()->first();
+            $date = CarbonImmutable::parse($data['actual_exit_date']);
+            if (!$lease || ($lease->date_start && $date->lt($lease->date_start->startOfDay()))) {
+                throw ValidationException::withMessages(['actual_exit_date' => 'Check the active lease and enter a move-out date on or after it began.']);
+            }
+            abort_if($review && (int) $review->lease_id !== (int) $lease->id, 409, 'The lease changed. Review the tenant assignment before continuing.');
+
+            if (!$direct) {
+                $this->checkAssignedReviewers($exit, $user);
+            }
+
+            $review ??= new TenantExitReview(['exit_id' => $exit->id, 'lease_id' => $lease->id, 'revision' => 0]);
+            $holdFrom = $date->startOfMonth()->toDateString();
+            if ($review->billing_hold_from) {
+                $holdFrom = min($holdFrom, $review->billing_hold_from->toDateString());
+            }
+            $review->fill([
+                'prepared_by' => $user->id,
+                'stage' => TenantExitReview::ZONE_MANAGER,
+                'revision' => $review->revision + 1,
+                'vacated_on' => $date->toDateString(),
+                'billing_hold_from' => $holdFrom,
+                'keys_returned' => $data['keys_returned'],
+                'evidence' => $data['evidence'],
+                'accounts_resolved_at' => null,
+            ])->save();
+            $exit->update(['actual_exit_date' => $date->toDateString(), 'updated_by' => $user->id]);
+            $this->log($review, $user, $direct ? 'director' : 'field_officer', 'submitted', $data['evidence'], [
+                'vacated_on' => $date->toDateString(), 'keys_returned' => $data['keys_returned'],
+            ]);
+            if ($direct) {
+                $this->approveDirectly($exit, $review, $user, $data['director_reason']);
+            }
+            return $review;
+        });
+    }
+
+    public function decide(TenantExitReview $review, User $user, array $data): void
+    {
+        DB::transaction(function () use ($review, $user, $data) {
+            $exit = TenantExit::lockForUpdate()->findOrFail($review->exit_id);
+            $review = TenantExitReview::lockForUpdate()->findOrFail($review->id);
+            $review->setRelation('exit', $exit);
+            abort_unless($review->revision === (int) $data['revision'] && $review->stage === $data['stage'], 409, 'The review has changed. Refresh to see the latest status.');
+            if ($data['action'] === 'direct_approve') {
+                abort_unless($this->isDirector($user) && in_array($review->stage, [TenantExitReview::ZONE_MANAGER, TenantExitReview::AUDITOR], true), 403);
+                $this->requireDirectorReason($data['notes'] ?? null);
+                $this->approveDirectly($exit, $review, $user, $data['notes']);
+                return;
+            }
+            abort_unless($this->canDecide($review, $user), 403);
+            $stage = $review->stage;
+
+            if ($data['action'] === 'return') {
+                $review->update(['stage' => TenantExitReview::RETURNED, 'accounts_resolved_at' => null]);
+                $this->log($review, $user, $stage, 'returned', $data['notes']);
+                return;
+            }
+
+            if ($stage === TenantExitReview::AUDITOR) {
+                $this->releaseVacancy($exit, $review, $user);
+                $review->update(['stage' => TenantExitReview::APPROVED]);
+            } else {
+                $review->update(['stage' => TenantExitReview::AUDITOR]);
+            }
+            $this->log($review, $user, $stage, 'approved', $data['notes'] ?? null);
+        });
+    }
+
+    /** Called inside the settlement transaction, after the account has closed successfully. */
+    public function recordClosure(TenantExitReview $review, User $user, array $data, bool $director): void
+    {
+        $this->log($review, $user, 'accounts', $director ? 'director_closed' : 'account_closed', $data['notes'], [
+            'outcome' => $data['outcome'], 'reference' => $data['reference'] ?? null,
+        ]);
+        $review->update(['accounts_resolved_at' => now()]);
+    }
+
+    public function recordSettlementReturn(TenantExitReview $review, User $user, string $notes): void
+    {
+        $this->log($review, $user, 'accounts', 'proposal_returned', $notes);
+        $review->update(['accounts_resolved_at' => null]);
+    }
+
+    public function settlementBlock(TenantExit $exit): ?string
+    {
+        if (!$exit->process_1_completed_at) {
+            return 'Complete vacancy approval before settling the deposit.';
+        }
+        return null;
+    }
+
+    private function approveDirectly(TenantExit $exit, TenantExitReview $review, User $user, string $reason): void
+    {
+        $this->releaseVacancy($exit, $review, $user);
+        $this->log($review, $user, 'director', 'direct_approved', trim($reason), ['previous_stage' => $review->stage]);
+        $review->update(['stage' => TenantExitReview::APPROVED]);
+    }
+
+    private function requireDirectorReason(?string $reason): void
+    {
+        if (!trim((string) $reason)) {
+            throw ValidationException::withMessages(['director_reason' => 'Enter a reason for direct Director approval.']);
+        }
+    }
+
+    private function checkAssignedReviewers(TenantExit $exit, User $user): void
+    {
+        $manager = $this->zoneManager($exit->property_id);
+        if (!$manager || !$this->eligibleUsers(['zone_manager', 'Zone Manager'])->where('u.id', '!=', $user->id)
+            ->whereIn('u.id', DB::table('sys_user_staff_links')->where('staff_id', $manager)->select('user_id'))->exists()) {
+            throw ValidationException::withMessages(['approver' => 'This property needs an assigned Zone Manager with an active Zone Manager login.']);
+        }
+        if (!$this->eligibleUsers(['internal_auditor', 'Internal Auditor'])->where('u.id', '!=', $user->id)->exists()) {
+            throw ValidationException::withMessages(['approver' => 'An active Internal Auditor login is needed for final approval.']);
+        }
+    }
+
+    private function releaseVacancy(TenantExit $exit, TenantExitReview $review, User $user): void
+    {
+        $unit = Unit::withoutGlobalScopes()->where('property_id', $exit->property_id)->lockForUpdate()->findOrFail($exit->unit_id);
+        $lease = $this->activeLease($exit)->lockForUpdate()->find($review->lease_id);
+        abort_if($exit->process_1_completed_at || !$lease
+            || $unit->activeLeaseAgreement()->where('sys_pm_lease_agreements.id', '!=', $review->lease_id)->exists(),
+            409, 'The unit or lease changed. Review the assignment before approving this vacancy.');
+
+        $date = $review->vacated_on->toDateString();
+        $lease->update(['lease_status' => 'Vacating', 'date_end' => $date, 'open_ended' => false]);
+        $unit->update(['occupancy_status_id' => 31]);
+        $exit->update(['actual_exit_date' => $date, 'process_1_completed_at' => now(), 'updated_by' => $user->id]);
+        TenantHistory::updateOrCreate(['exit_id' => $exit->id], [
+            'tenant_id' => $exit->tenant_id, 'property_id' => $exit->property_id, 'unit_id' => $unit->id,
+            'landlord_id' => $unit->client_id ?: DB::table('sys_pm_properties')->where('id', $exit->property_id)->value('client_id'),
+            'lease_start_date' => $lease->date_start, 'exit_date' => $date,
+            'duration_days' => $lease->date_start ? (int) $lease->date_start->startOfDay()->diffInDays($review->vacated_on) : null,
+            'exit_reason' => $exit->exit_reason, 'recorded_by' => $user->id,
+        ]);
+    }
+
+    private function activeLease(TenantExit $exit)
+    {
+        return LeaseAgreement::query()->billable()->where('tenant_id', $exit->tenant_id)
+            ->where('property_id', $exit->property_id)->where('unit_id', $exit->unit_id);
+    }
+
+    private function zoneManager(int $propertyId): ?int
+    {
+        $staff = DB::table('sys_pm_properties as p')->join('sys_set_zones as z', 'z.id', '=', 'p.zone_id')
+            ->where('p.id', $propertyId)->value('z.zone_manager_id');
+        return $staff ? (int) $staff : null;
+    }
+
+    private function assignedStaff(User $user, ?int $staff): bool
+    {
+        return $staff && DB::table('sys_user_staff_links')->where('user_id', $user->id)->where('staff_id', $staff)->exists();
+    }
+
+    private function hasRole(User $user, array $roles): bool
+    {
+        return $this->eligibleUsers($roles)->where('u.id', $user->id)->exists();
+    }
+
+    private function eligibleUsers(array $roles)
+    {
+        return DB::table('josya_users as u')->join('cb_role_user as ru', 'ru.user_id', '=', 'u.id')
+            ->join('cb_roles as r', 'r.id', '=', 'ru.role_id')->where('u.block', false)
+            ->where(fn ($role) => $role->whereIn('r.name', $roles)->orWhereIn('r.display_name', $roles));
+    }
+
+    private function log(TenantExitReview $review, User $user, string $stage, string $action, ?string $notes, ?array $details = null): void
+    {
+        DB::table('tenant_exit_review_events')->insert([
+            'review_id' => $review->id, 'revision' => $review->revision, 'actor_id' => $user->id,
+            'stage' => $stage, 'action' => $action, 'notes' => $notes,
+            'details' => $details === null ? null : json_encode($details, JSON_THROW_ON_ERROR), 'created_at' => now(),
+        ]);
+    }
+}

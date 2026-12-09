@@ -97,6 +97,11 @@ class TenantExit extends Model
         return $this->hasOne(TenantExitSettlement::class, 'exit_id');
     }
 
+    public function vacancyReview(): HasOne
+    {
+        return $this->hasOne(TenantExitReview::class, 'exit_id');
+    }
+
     public function depositApplications(): HasMany
     {
         return $this->hasMany(DepositApplication::class, 'exit_id');

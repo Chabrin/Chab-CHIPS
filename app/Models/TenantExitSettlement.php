@@ -48,6 +48,14 @@ class TenantExitSettlement extends Model
         return $this->belongsTo(TenantExit::class, 'exit_id');
     }
 
+    public function verificationToken(array $calculated): string
+    {
+        return hash('sha256', json_encode([
+            $this->id, $this->settled_by, $this->getRawOriginal('settled_at'),
+            $this->notes, $this->other_deductions_notes, $calculated,
+        ], JSON_THROW_ON_ERROR));
+    }
+
     public function settledBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'settled_by');

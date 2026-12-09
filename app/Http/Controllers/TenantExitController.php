@@ -15,15 +15,18 @@ use App\Models\TenantExitDateChange;
 use App\Models\TenantExitDepositRefund;
 use App\Models\TenantExitFieldVisit;
 use App\Models\TenantExitInspection;
+use App\Models\TenantExitReview;
 use App\Models\TenantExitSettlement;
 use App\Models\TenantHistory;
 use App\Models\Unit;
 use App\Services\ErrorDispatcher;
+use App\Services\TenantExitReviewService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
@@ -56,7 +59,8 @@ class TenantExitController extends Controller
                 }
             }
 
-            return view('property.tenants.exit.index', compact('tenant'));
+            $isDirector = app(TenantExitReviewService::class)->isDirector($request->user());
+            return view('property.tenants.exit.index', compact('tenant', 'isDirector'));
         } catch (\Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('TenantExit: index error — ' . $e->getMessage());
@@ -195,8 +199,7 @@ class TenantExitController extends Controller
     {
         try {
             $units = Unit::where('property_id', $propertyId)
-                ->where('occupancy_status_id', '!=', 3) // 31 = Vacant/Available
-                ->whereNotNull('occupancy_status_id')
+                ->whereHas('activeLeaseAgreement')
                 ->select('id', 'unit_name', 'unit_code', 'rent_amount', 'occupancy_status_id')
                 ->orderBy('unit_name')
                 ->get()
@@ -315,8 +318,9 @@ class TenantExitController extends Controller
 
             // ── Existing exit record (if any) ────────────────────────────────
             $exitRecord = TenantExit::where('tenant_id', $tenantId)
-                ->orderBy('created_at', 'desc')
+                ->latest('id')
                 ->first();
+            $review = $exitRecord && Schema::hasTable('tenant_exit_reviews') ? $exitRecord->vacancyReview : null;
 
             $dateChanges = $exitRecord ? TenantExitDateChange::where('exit_id', $exitRecord->id)->orderBy('created_at')->get()->map(fn($dc) => [
                 'previous_date' => $dc->previous_date->format('d M Y'),
@@ -389,6 +393,7 @@ class TenantExitController extends Controller
                 'date_changes'            => $dateChanges,
                 'field_visits'            => $fieldVisits,
                 'settlement'              => $settlement,
+                'vacancy_review'          => $review ? $this->vacancyReviewSummary($review) : null,
                 'vacate_type'             => $exitRecord?->vacate_type ?? 'With Notice',
                 'process_1_completed'     => !is_null($exitRecord?->process_1_completed_at),
             ]);
@@ -432,9 +437,19 @@ class TenantExitController extends Controller
 
         DB::beginTransaction();
         try {
+            Client::withoutGlobalScopes()->lockForUpdate()->findOrFail($validated['tenant_id']);
             $existing = TenantExit::where('tenant_id', $validated['tenant_id'])
-                ->orderBy('created_at', 'desc')
+                ->where('property_id', $validated['property_id'])
+                ->where('unit_id', $validated['unit_id'])
+                ->where('current_status_id', 1)
+                ->latest('id')->lockForUpdate()
                 ->first();
+
+            if ($existing && ($existing->process_1_completed_at
+                || (Schema::hasTable('tenant_exit_reviews') && $existing->vacancyReview()->where('stage', '!=', TenantExitReview::RETURNED)->exists()))) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'These exit details are locked while vacancy approval or settlement is in progress.'], 409);
+            }
 
             // For Without Notice / Eviction, the exit date IS the intended date
             $intendedDate = $validated['intended_exit_date']
@@ -682,8 +697,9 @@ class TenantExitController extends Controller
     public function getTenantByUnit(int $unitId)
     {
         try {
+            $lease = Unit::findOrFail($unitId)->activeLeaseAgreement;
             $tenant = Client::tenants()
-                ->where('unit_id', $unitId)
+                ->whereKey($lease?->tenant_id)
                 ->select(
                     'id', 'names', 'mobile_number', 'email_address',
                     'national_id', 'reference_number', 'property_id', 'unit_id'
@@ -1170,80 +1186,38 @@ class TenantExitController extends Controller
 
     // ── PROCESS 1 — VACATE TRACKING ──────────────────────────────────────────
 
-    /**
-     * Complete the vacate step: mark process_1_completed_at, end active leases,
-     * vacate the unit, clear tenant links, and write tenant history.
-     *
-     * POST /tenant-exit/complete-vacate
-     */
-    public function completeVacate(Request $request): \Illuminate\Http\JsonResponse
+    public function completeVacate(Request $request, TenantExitReviewService $reviews): \Illuminate\Http\JsonResponse
     {
-        $validated = $request->validate([
-            'exit_id'          => 'required|integer|exists:cb_tenant_exits,id',
-            'tenant_id'        => 'required|integer|exists:sys_pm_clients,id',
-            'actual_exit_date' => 'required|date',
+        $data = $request->validate([
+            'exit_id' => 'required|integer|exists:cb_tenant_exits,id',
+            'tenant_id' => 'required|integer|exists:sys_pm_clients,id',
+            'actual_exit_date' => 'required|date|before_or_equal:today',
+            'keys_returned' => 'required|in:Yes,No,Partial',
+            'evidence' => 'required|string|max:2000',
+            'action' => 'sometimes|in:submit,direct_approve',
+            'director_reason' => 'required_if:action,direct_approve|nullable|string|max:2000',
         ]);
+        $review = $reviews->submit($data, $request->user());
+        return response()->json([
+            'success' => true,
+            'message' => $review->stage === TenantExitReview::APPROVED
+                ? 'Vacancy approved and unit released. You can now prepare the settlement.'
+                : 'Vacancy submitted to the Zone Manager. Accounts can see the billing handover.',
+            'vacancy_review' => $this->vacancyReviewSummary($review),
+        ]);
+    }
 
-        DB::beginTransaction();
-        try {
-            $exit   = TenantExit::findOrFail($validated['exit_id']);
-            $tenant = Client::findOrFail($validated['tenant_id']);
-
-            // 1. Set process_1_completed_at
-            $exit->update([
-                'actual_exit_date'       => $validated['actual_exit_date'],
-                'process_1_completed_at' => now(),
-                'updated_by'             => Auth::id(),
-            ]);
-
-            // 2. Set leases to "Vacating" — unit physically empty but accounting stays open
-            LeaseAgreement::where('tenant_id', $validated['tenant_id'])
-                ->where('lease_status', 'Active')
-                ->update([
-                    'lease_status' => 'Vacating',
-                    'date_end'     => $validated['actual_exit_date'],
-                    'open_ended'   => false,
-                ]);
-
-            // 3. Mark unit physically vacant — do NOT clear tenant/lease link yet
-            if ($tenant->unit_id) {
-                Unit::where('id', $tenant->unit_id)->update([
-                    'occupancy_status_id' => 3,
-                ]);
-            }
-
-            // 4. Write tenant history (physical exit captured; financial closure happens at settlement)
-            $property    = Property::select('id', 'client_id')->find($exit->property_id);
-            $vacatingLease = LeaseAgreement::where('tenant_id', $validated['tenant_id'])
-                ->where('lease_status', 'Vacating')
-                ->orderBy('date_end', 'desc')->first();
-            $leaseStart   = $vacatingLease?->date_start;
-            $exitDate     = \Carbon\Carbon::parse($validated['actual_exit_date']);
-            $durationDays = $leaseStart ? (int) \Carbon\Carbon::parse($leaseStart)->diffInDays($exitDate) : null;
-
-            TenantHistory::updateOrCreate(
-                ['exit_id' => $exit->id],
-                [
-                    'tenant_id'        => $validated['tenant_id'],
-                    'landlord_id'      => $property?->client_id,
-                    'property_id'      => $exit->property_id,
-                    'unit_id'          => $exit->unit_id,
-                    'lease_start_date' => $leaseStart,
-                    'exit_date'        => $validated['actual_exit_date'],
-                    'duration_days'    => $durationDays,
-                    'exit_reason'      => $exit->exit_reason,
-                    'recorded_by'      => Auth::id(),
-                ]
-            );
-
-            DB::commit();
-            return response()->json(['success' => true, 'message' => 'Vacate process completed. Unit has been marked vacant. Proceed to deposit settlement to close the accounting cycle.']);
-        } catch (\Exception $e) {
-            DB::rollBack();
-            ErrorDispatcher::dispatch($e);
-            Log::error('TenantExit: completeVacate — ' . $e->getMessage());
-            return response()->json(['success' => false, 'message' => 'Failed to complete vacate process'], 500);
-        }
+    private function vacancyReviewSummary(TenantExitReview $review): array
+    {
+        return [
+            'stage' => $review->stage,
+            'label' => $review->stageLabel(),
+            'accounts_resolved' => $review->accounts_resolved_at !== null,
+            'vacated_on' => $review->vacated_on->toDateString(),
+            'keys_returned' => $review->keys_returned,
+            'evidence' => $review->evidence,
+            'url' => route('tenant-exit-reviews.show', $review, false),
+        ];
     }
 
     /**
@@ -1551,53 +1525,62 @@ class TenantExitController extends Controller
         ]);
 
         try {
-            $exit = TenantExit::findOrFail($validated['exit_id']);
+            return DB::transaction(function () use ($validated, $request) {
+                $exit = TenantExit::lockForUpdate()->findOrFail($validated['exit_id']);
+                $reviews = app(TenantExitReviewService::class);
+                $review = Schema::hasTable('tenant_exit_reviews') ? $exit->vacancyReview : null;
+                if ($review && !$reviews->canPrepare($exit, $request->user())) {
+                    return response()->json(['success' => false, 'message' => 'The assigned Field Officer or a Director must submit the proposed settlement.'], 403);
+                }
 
-            if ($exit->current_status_id === 2) {
-                return response()->json(['success' => false, 'message' => 'This tenant exit has already been finalised.'], 409);
-            }
+                if ((int) $exit->current_status_id === 2) {
+                    return response()->json(['success' => false, 'message' => 'This tenant exit has already been finalised.'], 409);
+                }
+                if ($reason = $reviews->settlementBlock($exit)) {
+                    return response()->json(['success' => false, 'message' => $reason], 409);
+                }
 
-            // A Pending or already-Approved settlement blocks a new submission (idempotency —
-            // stops a double-click/retry from queuing a second refund). A Rejected settlement
-            // does NOT block resubmission — that's the correction path for the maker.
-            $existing = TenantExitSettlement::where('exit_id', $validated['exit_id'])
-                ->whereIn('current_status_id', [1, 5])
-                ->first();
-            if ($existing) {
-                $statusLabel = $existing->current_status_id === 5 ? 'already been approved' : 'already awaiting approval';
-                return response()->json(['success' => false, 'message' => "A settlement for this exit has {$statusLabel}."], 409);
-            }
+                // A Pending or already-Approved settlement blocks a new submission (idempotency —
+                // stops a double-click/retry from queuing a second refund). A Rejected settlement
+                // does NOT block resubmission — that's the correction path for the maker.
+                $existing = TenantExitSettlement::where('exit_id', $validated['exit_id'])
+                    ->whereIn('current_status_id', [1, 5])
+                    ->first();
+                if ($existing) {
+                    $statusLabel = (int) $existing->current_status_id === 5 ? 'already been approved' : 'already awaiting approval';
+                    return response()->json(['success' => false, 'message' => "A settlement for this exit has {$statusLabel}."], 409);
+                }
 
-            $otherDeductions = (float) ($validated['other_deductions'] ?? 0);
-            $computed = $this->computeTenantExitSettlement($exit, $otherDeductions);
+                $otherDeductions = (float) ($validated['other_deductions'] ?? 0);
+                $computed = $this->computeTenantExitSettlement($exit, $otherDeductions);
 
-            // Record the settlement request only — nothing here moves money, terminates the
-            // lease, or unlinks the tenant. Those side effects only happen once a *different*
-            // user approves this via /maker-checker/confirmations
-            // (PropertyConfirmationController::applyTenantExitSettlementApproval()), and that
-            // approval step re-derives these same figures fresh rather than trusting this
-            // stored row either.
-            $settlement = TenantExitSettlement::updateOrCreate(
-                ['exit_id' => $validated['exit_id']],
-                array_merge($computed, [
-                    'tenant_id'              => $exit->tenant_id,
-                    'other_deductions_notes' => $validated['other_deductions_notes'] ?? null,
-                    'notes'                  => $validated['notes'] ?? null,
-                    'settled_by'             => Auth::id(),
-                    'settled_at'             => now(),
-                    'current_status_id'      => 1, // Pending approval
-                    'approved_by'            => null,
-                    'approved_at'            => null,
-                    'rejection_reason'       => null,
-                ])
-            );
+                // This is the proposed settlement. The final reviewer verifies current
+                // figures before the ledger postings and tenancy closure.
+                $settlement = TenantExitSettlement::updateOrCreate(
+                    ['exit_id' => $validated['exit_id']],
+                    array_merge($computed, [
+                        'tenant_id'              => $exit->tenant_id,
+                        'other_deductions_notes' => $validated['other_deductions_notes'] ?? null,
+                        'notes'                  => $validated['notes'] ?? null,
+                        'settled_by'             => Auth::id(),
+                        'settled_at'             => now(),
+                        'current_status_id'      => 1, // Pending approval
+                        'approved_by'            => null,
+                        'approved_at'            => null,
+                        'rejection_reason'       => null,
+                    ])
+                );
 
-            return response()->json([
-                'success'       => true,
-                'message'       => 'Settlement submitted for approval. A different user must approve it before the refund/invoice is applied and the exit is finalised.',
-                'settlement_id' => $settlement->id,
-                'computed'      => $computed,
-            ]);
+                return response()->json([
+                    'success'       => true,
+                    'message'       => $review
+                        ? 'Proposed settlement submitted. Accounts or a Director can now verify it and close the account.'
+                        : 'Settlement submitted for approval.',
+                    'settlement_id' => $settlement->id,
+                    'computed'      => $computed,
+                    'review_url'    => $review ? route('tenant-exit-reviews.show', $review, false) : null,
+                ]);
+            });
         } catch (\Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('TenantExit: saveSettlement — ' . $e->getMessage());

@@ -7,6 +7,7 @@ use App\Models\InvoiceableItem;
 use App\Models\LeaseAgreement;
 use App\Models\Property;
 use App\Models\TenantAccountTransaction;
+use App\Models\TenantExitReview;
 use App\Models\Unit;
 use App\Services\InvoiceBillingService;
 use App\Services\InvoiceJournalService;
@@ -56,9 +57,16 @@ trait InvoiceCreationTrait
         $data['returns_period'] = InvoiceBillingService::firstOfMonth($data['returns_period']);
 
         $property = Property::find($data['property_id']);
-        $lease = LeaseAgreement::find($data['lease_id']);
         $unit = Unit::find($data['unit_id']);
         $invoiceableItem = InvoiceableItem::find($data['item_type_id']);
+        $routineCharge = in_array($invoiceableItem?->billing_code, [InvoiceBillingService::RENT_CODE, '2001'], true)
+            || in_array(strtoupper((string) $invoiceableItem?->item_name), ['RENT', 'SERVICE CHARGE'], true);
+        $scheduledCharge = !empty($data['scheduled_billing']) && $routineCharge;
+        $lease = LeaseAgreement::query()->when($scheduledCharge, fn ($query) => $query->lockForUpdate())->find($data['lease_id']);
+        if ($scheduledCharge
+            && TenantExitReview::billingHoldQuery($data['returns_period'])?->where('lease_id', $data['lease_id'])->exists()) {
+            throw new \RuntimeException('Rent or service charges for this lease are with Accounts in Tenant Exit Approvals.');
+        }
         // The SLA on the lease, otherwise the property's current one (almost no lease carries sla_id).
         $serviceAgreement = $lease ? $lease->resolvedServiceAgreement($data['returns_period']) : null;
 

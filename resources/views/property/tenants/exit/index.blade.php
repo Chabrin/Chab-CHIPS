@@ -139,12 +139,12 @@
                         What this process covers
                     </div>
                     <p class="mb-1 text-muted">
-                        Process 1 handles the <strong>physical exit</strong> of the tenant from the unit. Record <strong>why</strong> the tenant is leaving, the <strong>intended and actual exit dates</strong>, and all pre-exit activity (communications, field officer visits, and date changes if the tenant postpones). Once the unit is physically empty, click <strong>"Mark Unit Vacant"</strong> to end the tenancy and unlock Process 2.
+                        Process 1 handles the <strong>physical exit</strong> of the tenant from the unit. Record <strong>why</strong> the tenant is leaving, the <strong>intended and actual exit dates</strong>, and all pre-exit activity (communications, field officer visits, and date changes if the tenant postpones). Once the unit is physically empty, submit the vacancy for approval. Accounts reviews final charges in parallel.
                     </p>
                     <div class="d-flex flex-wrap gap-2 mt-1" style="font-size:0.78rem;">
                         <span class="badge rounded-pill" style="background:#e0f2fe;color:#0369a1;">Step 1 — Exit Details: capture vacate type &amp; dates</span>
                         <span class="badge rounded-pill" style="background:#e0f2fe;color:#0369a1;">Step 2 — Pre-Exit Tracking: comms, visits, date changes (With Notice only)</span>
-                        <span class="badge rounded-pill" style="background:#fee2e2;color:#b91c1c;">Step 3 — Complete Vacate: mark the unit empty to unlock settlement</span>
+                        <span class="badge rounded-pill" style="background:#fee2e2;color:#b91c1c;">Step 3 — Submit vacancy for approval</span>
                     </div>
                 </div>
             </div>
@@ -449,33 +449,46 @@
 
                 {{-- Active form (P1 not yet done) --}}
                 <div id="panelCompleteVacate" class="d-none">
-                    <div class="alert alert-light border mb-3 py-2 px-3" style="font-size:0.82rem;">
-                        <span class="material-symbols-outlined align-middle me-1" style="font-size:14px;color:#0369a1;">info</span>
-                        This is the final step of Process 1. Clicking the button below will:
-                        <ul class="mb-0 mt-1 ps-3">
-                            <li>Mark the unit as <strong>Physically Vacant</strong> (occupancy updated immediately)</li>
-                            <li>Set the lease status to <strong>Vacating</strong> — keeping the accounting link open for deposit settlement</li>
-                            <li>Unlock <strong>Process 2 — Deposit Settlement</strong></li>
-                        </ul>
-                        <div class="mt-1 text-danger fw-semibold" style="font-size:0.78rem;">This action cannot be undone. Ensure exit details and any pre-exit tracking are complete before proceeding.</div>
-                    </div>
-                    <div class="alert alert-warning mb-3 py-2" style="font-size:0.84rem;">
-                        <span class="material-symbols-outlined align-middle me-1" style="font-size:15px;">warning</span>
-                        <strong>Confirm the actual date the unit was physically vacated before clicking.</strong>
-                        The lease will be fully terminated only after deposit settlement is finalised.
+                    <div class="alert alert-light border mb-3">
+                        The assigned Field Officer confirms the move-out here. The Zone Manager and Internal Auditor review it before the unit is released. Accounts reviews final rent and service charges.
                     </div>
                     <div class="row g-2 align-items-end">
                         <div class="col-md-3">
                             <label class="form-label form-label-sm mb-1">Actual Exit Date <span class="text-danger">*</span></label>
                             <input type="date" id="actualExitDateFinal" class="form-control form-control-sm" value="{{ date('Y-m-d') }}">
                         </div>
-                        <div class="col-auto">
-                            <button type="button" id="completeVacateBtn" class="btn btn-danger">
-                                <span class="material-symbols-outlined align-middle" style="font-size:16px;">check_circle</span>
-                                Mark Unit Vacant &amp; Complete Process 1
-                            </button>
+                        <div class="col-md-3">
+                            <label for="vacancyKeys" class="form-label form-label-sm mb-1">Keys returned</label>
+                            <select id="vacancyKeys" class="form-select form-select-sm">
+                                <option value="">Select</option>
+                                <option>Yes</option>
+                                <option>Partial</option>
+                                <option>No</option>
+                            </select>
                         </div>
+                        <div class="col-12">
+                            <label for="vacancyEvidence" class="form-label form-label-sm mb-1">How was the unit confirmed empty?</label>
+                            <textarea id="vacancyEvidence" class="form-control form-control-sm" maxlength="2000" rows="2" placeholder="Record the visit and handover details"></textarea>
+                        </div>
+                        <div class="col-auto">
+                            <button type="button" id="completeVacateBtn" class="btn btn-primary">Submit Vacancy for Approval</button>
+                        </div>
+                        @if($isDirector)
+                            <div class="col-12">
+                                <label for="directorVacancyReason" class="form-label form-label-sm mb-1">Reason for direct Director approval</label>
+                                <textarea id="directorVacancyReason" class="form-control form-control-sm" maxlength="2000" rows="2"></textarea>
+                            </div>
+                            <div class="col-auto">
+                                <button type="button" id="directVacateBtn" class="btn btn-outline-primary">Approve Vacancy Directly</button>
+                            </div>
+                        @endif
                     </div>
+                </div>
+
+                <div id="vacancyReviewStatus" class="alert alert-info d-none mb-3">
+                    <strong id="vacancyReviewStage"></strong>
+                    <span id="vacancyAccountsStatus" class="d-block"></span>
+                    <a id="vacancyReviewLink" href="#">Open vacancy review</a>
                 </div>
 
                 {{-- Done state --}}
@@ -520,7 +533,7 @@
                     <span class="badge rounded-pill" style="background:#ede9fe;color:#6d28d9;">Step 2 — Statement: confirm closing balance / arrears</span>
                     <span class="badge rounded-pill" style="background:#ede9fe;color:#6d28d9;">Step 3 — Inspection: record damage &amp; cleaning costs</span>
                     <span class="badge rounded-pill" style="background:#ede9fe;color:#6d28d9;">Step 4 — Settlement: auto-computed breakdown</span>
-                    <span class="badge rounded-pill" style="background:#fee2e2;color:#b91c1c;">Step 5 — Finalise: lock the settlement record</span>
+                    <span class="badge rounded-pill" style="background:#fee2e2;color:#b91c1c;">Step 5 · Submit proposal for financial review</span>
                 </div>
                 <p class="mb-0 mt-1 text-muted">Outcome: <strong class="text-success">Refund to Tenant</strong>, <strong class="text-danger">Invoice to Tenant</strong>, or <strong class="text-secondary">Zero Balance</strong>.</p>
             </div>
@@ -529,7 +542,7 @@
         {{-- Locked overlay (Process 1 not done) --}}
         <div id="p2Locked" class="text-center py-5">
             <span class="material-symbols-outlined" style="font-size:48px;color:#ccc;">lock</span>
-            <div class="text-muted mt-2" style="font-size:0.85rem;">Complete Process 1 — Mark Unit Vacant first</div>
+            <div class="text-muted mt-2" style="font-size:0.85rem;">Complete vacancy approval first.</div>
         </div>
 
         {{-- Process 2 body (shown once P1 done) --}}
@@ -569,7 +582,7 @@
                     <li class="nav-item">
                         <button class="nav-link d-flex align-items-center gap-1 py-2" id="p2TabBtn-finalise" onclick="switchP2Tab('finalise')">
                             <span class="badge rounded-pill me-1" style="background:#6c757d;font-size:0.62rem;width:18px;height:18px;line-height:18px;padding:0;">5</span>
-                            Finalise
+                        Submit Proposal
                             <span class="material-symbols-outlined d-none ms-1" id="p2Chk-finalise" style="font-size:15px;color:#27ae60;">check_circle</span>
                         </button>
                     </li>
@@ -908,7 +921,7 @@
                         <span class="material-symbols-outlined align-middle" style="font-size:14px;">arrow_back</span> Back
                     </button>
                     <button class="btn btn-sm btn-primary" onclick="switchP2Tab('finalise')">
-                        Next: Finalise Settlement <span class="material-symbols-outlined align-middle" style="font-size:14px;">arrow_forward</span>
+                        Review Proposal <span class="material-symbols-outlined align-middle" style="font-size:14px;">arrow_forward</span>
                     </button>
                 </div>
             </div>
@@ -920,15 +933,16 @@
                 <div id="settlementDoneView" class="d-none">
                     <div class="alert alert-success py-3" style="font-size:0.9rem;">
                         <span class="material-symbols-outlined align-middle me-1" style="font-size:18px;">task_alt</span>
-                        <strong>Process 2 Completed</strong> — Settlement has been finalised.
+                        <strong id="settlementStatusTitle"></strong>
                         <div id="settlDoneSummary" class="mt-1 text-muted" style="font-size:0.82rem;"></div>
+                        <a id="settlementReviewLink" class="d-none" href="#">Open settlement review</a>
                     </div>
                 </div>
 
                 <div id="finaliseSettlementForm">
                     <div class="alert alert-light border mb-3 py-2 px-3" style="font-size:0.8rem;">
                         <span class="material-symbols-outlined align-middle me-1" style="font-size:14px;color:#6d28d9;">info</span>
-                        Review the settlement breakdown on the previous tab before finalising. Once submitted, the settlement record is locked and a refund or invoice will be generated as appropriate.
+                        Check the settlement breakdown and submit the proposal for financial review.
                     </div>
                     {{-- Settlement summary recap --}}
                     <div class="card border mb-3" style="border-left:4px solid #1a1a2e !important;">
@@ -956,7 +970,7 @@
                             </button>
                             <button type="submit" class="btn btn-primary btn-lg">
                                 <span class="material-symbols-outlined align-middle" style="font-size:18px;">lock</span>
-                                Finalise Settlement
+                                Submit Proposed Settlement
                             </button>
                         </div>
                     </form>
@@ -1234,6 +1248,8 @@ function loadTenantProfile(encId) {
                 unlockProcess2(data, er);
             }
 
+            renderVacancyReview(data.vacancy_review);
+
             // Load pre-exit tracking data
             loadFieldVisits();
             loadDateChanges();
@@ -1401,6 +1417,8 @@ function updateProcessBadges(state) {
 function unlockProcess2(data, er) {
     $('#p2Locked').hide();
     $('#process2Body').show();
+    $('#settlementReviewLink, #settlementDoneView').addClass('d-none');
+    $('#finaliseSettlementForm').removeClass('d-none');
 
     // Show deposit-as-rent section if With Notice
     if ((er.vacate_type || 'With Notice') === 'With Notice') {
@@ -1417,7 +1435,7 @@ function unlockProcess2(data, er) {
     // current_status_id: 1 = Pending approval, 5 = Approved (actually finalised), 41 = Rejected.
     const settlement = er.settlement || data.settlement || null;
     if (settlement && settlement.settled_at) {
-        const stStatus = settlement.current_status_id;
+        const stStatus = Number(settlement.current_status_id);
         const typeLabel = settlement.settlement_type || '';
         const bal = parseFloat(settlement.settlement_balance || 0).toLocaleString('en', {minimumFractionDigits:2});
 
@@ -1426,6 +1444,7 @@ function unlockProcess2(data, er) {
         $('#finaliseSettlementForm').addClass('d-none');
 
         if (stStatus === 5) {
+            $('#settlementStatusTitle').text('Tenant account closed');
             updateProcessBadges('p2-done');
             $('#settlDoneSummary').html(
                 'Outcome: <strong>' + typeLabel + '</strong> &mdash; KES ' + bal +
@@ -1433,20 +1452,12 @@ function unlockProcess2(data, er) {
             );
         } else if (stStatus === 41) {
             updateProcessBadges('p2-pending-approval');
-            $('#settlDoneSummary').html(
-                'Outcome: <strong>' + typeLabel + '</strong> &mdash; KES ' + bal +
-                ' &mdash; <strong class="text-danger">Rejected</strong>' +
-                (settlement.rejection_reason ? ': ' + settlement.rejection_reason : '') +
-                '. Submit a corrected settlement to try again.'
-            );
+            $('#settlementStatusTitle').text('Settlement returned for correction');
+            $('#settlDoneSummary').text(settlement.rejection_reason || 'Review and submit a corrected proposal.');
             $('#finaliseSettlementForm').removeClass('d-none');
-            $('#settlementDoneView').addClass('d-none');
         } else {
             updateProcessBadges('p2-pending-approval');
-            $('#settlDoneSummary').html(
-                'Outcome (pending approval): <strong>' + typeLabel + '</strong> &mdash; KES ' + bal +
-                '. A different user must approve this at Maker-Checker Confirmations before it is applied.'
-            );
+            showSettlementPending(typeLabel, bal, data.vacancy_review?.url);
         }
         // Mark settlement computation tab as done too
         $('#p2Chk-settlement').removeClass('d-none');
@@ -1618,49 +1629,58 @@ $('#exitDetailsForm').on('submit', function (e) {
 /* ═══════════════════════════════════════════════════════════════════════
    COMPLETE VACATE (Mark Unit Vacant)
 ═══════════════════════════════════════════════════════════════════════ */
-$('#completeVacateBtn').on('click', function () {
+function renderVacancyReview(review) {
+    $('#vacancyReviewStatus').toggleClass('d-none', !review);
+    if (!review) {
+        $('#vacancyKeys, #vacancyEvidence, #directorVacancyReason').val('');
+        $('#actualExitDateFinal').val('{{ date('Y-m-d') }}');
+        return;
+    }
+
+    $('#vacancyReviewStage').text(review.label);
+    $('#vacancyAccountsStatus').text(review.accounts_resolved ? 'Accounts decision recorded' : 'Financial closure pending');
+    $('#vacancyReviewLink').attr('href', review.url);
+    $('#actualExitDateFinal').val(review.vacated_on);
+    $('#vacancyKeys').val(review.keys_returned);
+    $('#vacancyEvidence').val(review.evidence);
+    $('#panelCompleteVacate').toggleClass('d-none', review.stage !== 'returned');
+    if (review.stage !== 'approved') switchP1Tab('vacate');
+}
+
+$('#completeVacateBtn, #directVacateBtn').on('click', function () {
     const exitId = $('#stateExitId').val();
-    if (!exitId) { toastr.warning('Please save exit details first.'); return; }
     const exitDate = $('#actualExitDateFinal').val();
-    if (!exitDate) { toastr.warning('Please enter the actual exit date.'); return; }
-    if (!confirm('This will mark the unit as vacant and unlink the tenant. Continue?')) return;
-    $(this).prop('disabled', true).html('<span class="spinner-border spinner-border-sm"></span> Processing…');
+    const keys = $('#vacancyKeys').val();
+    const evidence = $('#vacancyEvidence').val().trim();
+    const direct = this.id === 'directVacateBtn';
+    const reason = $('#directorVacancyReason').val()?.trim();
+    if (!exitId) { toastr.warning('Save the exit details first.'); return; }
+    if (!exitDate || !keys || !evidence) {
+        toastr.warning('Enter the actual move-out date, the key handover status and how the unit was confirmed empty.');
+        return;
+    }
+    if (direct && !reason) {
+        toastr.warning('Enter the reason for direct Director approval.');
+        return;
+    }
+    const buttons = $('#completeVacateBtn, #directVacateBtn').prop('disabled', true);
     $.ajax({
         url: Routes.completeVacate, type: 'POST',
-        data: { exit_id: exitId, tenant_id: $('#stateTenantId').val(), actual_exit_date: exitDate, _token: '{{ csrf_token() }}' },
-        headers: {'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content')},
-        success: res => {
-            if (res.success) {
-                toastr.success(res.message || 'Process 1 complete. Unit is now vacant.');
-                $('#panelCompleteVacate').addClass('d-none');
-                $('#panelP1Done').removeClass('d-none');
-                $('#p1VacatedDate').text(exitDate);
-                $('#stateP1Done').val('1');
-                updateProcessBadges('p1-done');
-                // Mark all P1 tabs complete
-                $('#p1Chk-details, #p1Chk-vacate').removeClass('d-none');
-                if ($('#stateVacateType').val() === 'With Notice') {
-                    $('#p1Chk-tracking').removeClass('d-none');
-                }
-                switchP1Tab('vacate');
-                // Unlock P2
-                $('#p2Locked').hide();
-                $('#process2Body').show();
-                if ($('#stateVacateType').val() === 'With Notice') {
-                    $('#depositAsRentSection').removeClass('d-none');
-                }
-                // Scroll to P2 and open deposit tab
-                switchP2Tab('deposit');
-                $('html,body').animate({ scrollTop: $('#process2Card').offset().top - 20 }, 400);
-            } else {
-                toastr.error(res.message || 'Failed to complete vacate.');
-                $('#completeVacateBtn').prop('disabled', false).html('<span class="material-symbols-outlined align-middle" style="font-size:14px;">check_circle</span> Mark Unit Vacant &amp; Complete Process 1');
-            }
+        data: {
+            exit_id: exitId, tenant_id: $('#stateTenantId').val(), actual_exit_date: exitDate,
+            keys_returned: keys, evidence: evidence, action: direct ? 'direct_approve' : 'submit',
+            director_reason: reason, _token: '{{ csrf_token() }}'
         },
-        error: () => {
-            toastr.error('Failed to complete vacate.');
-            $('#completeVacateBtn').prop('disabled', false).html('<span class="material-symbols-outlined align-middle" style="font-size:14px;">check_circle</span> Mark Unit Vacant &amp; Complete Process 1');
-        }
+        success: response => {
+            if (response.vacancy_review.stage === 'approved') {
+                loadTenantProfile($('#stateTenantEncId').val());
+            } else {
+                renderVacancyReview(response.vacancy_review);
+            }
+            toastr.success(response.message);
+        },
+        error: xhr => toastr.error(xhr.responseJSON?.message || 'Failed to submit vacancy for approval.'),
+        complete: () => buttons.prop('disabled', false)
     });
 });
 
@@ -1977,9 +1997,14 @@ function editInspection() {
 /* ═══════════════════════════════════════════════════════════════════════
    FINALISE SETTLEMENT
 ═══════════════════════════════════════════════════════════════════════ */
+function showSettlementPending(type, balance, reviewUrl) {
+    $('#settlementStatusTitle').text(reviewUrl ? 'Awaiting financial review' : 'Awaiting settlement approval');
+    $('#settlDoneSummary').text(type + ' · KES ' + balance);
+    $('#settlementReviewLink').toggleClass('d-none', !reviewUrl).attr('href', reviewUrl || '#');
+}
+
 $('#settlementForm').on('submit', function (e) {
     e.preventDefault();
-    if (!confirm('Finalise settlement? This completes the exit process.')) return;
     const exitId  = $('#stateExitId').val();
     const tenantId = $('#stateTenantId').val();
     const data = {
@@ -1989,7 +2014,7 @@ $('#settlementForm').on('submit', function (e) {
         settlement_type:       $('#hiddenSettlType').val(),
         other_deductions:      $('#otherDeductionsInput').val() || 0,
         other_deductions_notes:$('#otherDeductionsNotes').val() || '',
-        final_notes:           $('#settlFinalNotes').val() || '',
+        notes:                 $('#settlFinalNotes').val() || '',
         _token:                '{{ csrf_token() }}',
     };
     $.ajax({
@@ -2002,16 +2027,11 @@ $('#settlementForm').on('submit', function (e) {
                 $('#p2Chk-finalise, #p2Chk-settlement').removeClass('d-none');
                 $('#settlementDoneView').removeClass('d-none');
                 $('#finaliseSettlementForm').addClass('d-none');
-                const stType = data.settlement_type || $('#hiddenSettlType').val();
-                const stBal  = data.settlement_balance || $('#hiddenSettlBalance').val();
-                $('#settlDoneSummary').html(
-                    'Outcome (pending approval): <strong>' + stType + '</strong> &mdash; KES ' +
-                    parseFloat(stBal).toLocaleString('en', {minimumFractionDigits:2}) +
-                    '. A different user must approve this at Maker-Checker Confirmations before the refund/invoice is applied and the exit is finalised.'
-                );
+                const stBal = Number(res.computed.settlement_balance).toLocaleString('en', {minimumFractionDigits:2});
+                showSettlementPending(res.computed.settlement_type, stBal, res.review_url);
             } else toastr.error(res.message || 'Failed to submit settlement.');
         },
-        error: () => toastr.error('Failed to submit settlement.')
+        error: xhr => toastr.error(xhr.responseJSON?.message || 'Failed to submit settlement.')
     });
 });
 
