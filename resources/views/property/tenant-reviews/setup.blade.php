@@ -5,7 +5,18 @@
     <nav class="d-flex gap-2 mb-3" aria-label="Approval setup sections">
         <a href="#tenant-approval" class="btn btn-outline-primary">Tenant onboarding</a>
         <a href="#returns-approval" class="btn btn-outline-primary">Client returns</a>
+        <a href="#tenant-exit-approval" class="btn btn-outline-primary">Tenant Exit</a>
     </nav>
+    <section class="border rounded p-3 mb-4" id="tenant-exit-approval" aria-labelledby="tenant-exit-approval-title">
+        <h2 id="tenant-exit-approval-title" class="h5">Tenant Exit Approval</h2>
+        <ol class="mb-2">
+            <li>The assigned Field Officer confirms and submits the move-out.</li>
+            <li>The assigned Zone Manager reviews the vacancy.</li>
+            <li>The Internal Auditor gives final approval and releases the unit.</li>
+        </ol>
+        <p>After vacancy approval, the Field Officer submits the proposed settlement. Accounts verifies it and closes the tenant account. Accounts can see the billing handover as soon as the move-out is submitted.</p>
+        <p class="mb-0">A Director can approve the vacancy directly, prepare the settlement and complete the financial closure. Direct decisions are recorded in the review history.</p>
+    </section>
     <h2 id="tenant-approval">New Tenant Onboarding</h2>
     @if(session('success'))<div class="alert alert-success" role="status">{{ session('success') }}</div>@endif
     @if($errors->any())<div class="alert alert-danger" role="alert">{{ $errors->first() }}</div>@endif

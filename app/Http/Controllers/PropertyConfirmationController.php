@@ -708,6 +708,9 @@ class PropertyConfirmationController extends Controller
 
             case 'Tenant Exit Settlements':
                 $base = \App\Models\TenantExitSettlement::where('current_status_id', 1); // Pending
+                if (\Illuminate\Support\Facades\Schema::hasTable('tenant_exit_reviews')) {
+                    $base->whereDoesntHave('exit.vacancyReview');
+                }
                 if ($search !== '') {
                     $base->where(function ($q) use ($search) {
                         $q->whereHas('exit.tenant', function ($rq) use ($search) {
@@ -965,44 +968,73 @@ class PropertyConfirmationController extends Controller
         });
     }
 
-    /**
-     * Apply a Tenant Exit Settlement approval: post the ledger entries/refund/invoice
-     * implied by the settlement type, split the deposit into ARREARS/REPAIRS records,
-     * terminate the lease, unlink the tenant from their unit/property, and mark the
-     * exit fully completed. This is exactly the side-effect work that used to run
-     * unconditionally inside TenantExitController::saveSettlement() — it now only runs
-     * once a *different* user approves the settlement (self-approval is blocked in
-     * approve()/bulkApprove() before this is ever called). Wrapped in a transaction so
-     * a failure partway through can't leave a half-applied settlement. Shared by both
-     * single and bulk approval so the two can never drift apart.
-     *
-     * Returns null once the settlement has been applied, or a human-readable reason it
-     * was blocked instead (currently only: a "Refund to Tenant" balance that docks the
-     * landlord's payout still needs the landlord's consent) — the caller surfaces that
-     * reason to staff rather than finalising anything.
-     */
-    private function applyTenantExitSettlementApproval(\App\Models\TenantExitSettlement $settlement): ?string
+    public function closeTenantExitAccount(Request $request, \App\Models\TenantExitReview $review)
     {
-        $exit = \App\Models\TenantExit::findOrFail($settlement->exit_id);
-
-        // Recompute fresh from the tenant's current ledger/deposit/inspection data rather
-        // than trusting the figures stored at submission time — the tenant's balance could
-        // have changed in the time between submission and this approval (a payment posted,
-        // an invoice raised, etc.), and this is the point where money actually moves, so
-        // it must reflect reality now, not a possibly-stale snapshot. other_deductions is
-        // the one manual figure carried through unchanged, since it's not derivable from
-        // any table.
-        $fresh = $this->computeTenantExitSettlement($exit, (float) $settlement->other_deductions);
-        $settlement->fill($fresh);
-
-        if ($settlement->settlement_type === 'Refund to Tenant' && $settlement->settlement_balance > 0.005) {
-            $blockReason = $this->guardLandlordConsentForRefund($exit, $settlement);
-            if ($blockReason !== null) {
-                return $blockReason;
-            }
+        $reviews = app(\App\Services\TenantExitReviewService::class);
+        abort_unless($reviews->canReconcile($request->user()), 403);
+        $data = $request->validate([
+            'revision' => 'required|integer',
+            'settlement_id' => 'required|integer',
+            'action' => 'required|in:close,return',
+            'verification' => 'required|string|size:64',
+            'outcome' => ['required_if:action,close', 'nullable', \Illuminate\Validation\Rule::in(array_keys(\App\Services\TenantExitReviewService::ACCOUNTS_OUTCOMES))],
+            'notes' => 'required|string|max:2000',
+            'reference' => 'nullable|required_if:outcome,adjusted|string|max:255',
+        ]);
+        $settlement = \App\Models\TenantExitSettlement::where('exit_id', $review->exit_id)->findOrFail($data['settlement_id']);
+        $reason = $this->applyTenantExitSettlementApproval($settlement, $data + ['review_id' => $review->id]);
+        if ($reason !== null) {
+            return back()->withErrors(['settlement' => $reason])->withInput();
         }
 
-        DB::transaction(function () use ($settlement, $exit) {
+        return back()->with('success', $data['action'] === 'return' ? 'Proposal returned for correction. The unit remains vacant.' : 'Settlement verified and tenant account closed.');
+    }
+
+    /** Apply the settlement and its ledger changes together, or return the reason it is blocked. */
+    private function applyTenantExitSettlementApproval(\App\Models\TenantExitSettlement $settlement, ?array $decision = null): ?string
+    {
+        return DB::transaction(function () use ($settlement, $decision) {
+            $exit = \App\Models\TenantExit::lockForUpdate()->findOrFail($settlement->exit_id);
+            $settlement = \App\Models\TenantExitSettlement::lockForUpdate()->findOrFail($settlement->id);
+            if ((int) $settlement->current_status_id !== 1 || (int) $exit->current_status_id === 2) {
+                return 'This settlement is no longer awaiting approval.';
+            }
+            $reviews = app(\App\Services\TenantExitReviewService::class);
+            $review = \Illuminate\Support\Facades\Schema::hasTable('tenant_exit_reviews')
+                ? $exit->vacancyReview()->lockForUpdate()->first() : null;
+            $actor = Auth::user();
+            $director = $decision && $reviews->isDirector($actor);
+            if ($review && !$decision) {
+                return 'Verify and close this account from Tenant Exit Approvals.';
+            }
+            if ($decision && (!$review || (int) $review->id !== (int) $decision['review_id']
+                || $review->revision !== (int) $decision['revision'] || $review->stage !== \App\Models\TenantExitReview::APPROVED)) {
+                return 'The approved vacancy has changed. Refresh to see the latest status.';
+            }
+            if ((int) $settlement->settled_by === (int) Auth::id() && !$director) {
+                return 'A different user must approve this settlement.';
+            }
+            if ($reason = $reviews->settlementBlock($exit)) {
+                return $reason;
+            }
+
+            $calculated = $this->computeTenantExitSettlement($exit, (float) $settlement->other_deductions);
+            if ($decision && !hash_equals($settlement->verificationToken($calculated), $decision['verification'])) {
+                return 'The proposed settlement or ledger amounts changed. Review the updated figures and submit again.';
+            }
+            if (($decision['action'] ?? null) === 'return') {
+                $settlement->update(['current_status_id' => 41, 'rejection_reason' => $decision['notes']]);
+                $reviews->recordSettlementReturn($review, $actor, $decision['notes']);
+                return null;
+            }
+            $settlement->fill($calculated);
+            if ($settlement->settlement_type === 'Refund to Tenant' && $settlement->settlement_balance > 0.005) {
+                $blockReason = $this->guardLandlordConsentForRefund($exit, $settlement);
+                if ($blockReason !== null) {
+                    return $blockReason;
+                }
+            }
+
             $refNum = 'EXIT-' . date('Ymd') . '-' . str_pad($settlement->id, 5, '0', STR_PAD_LEFT);
 
             if ($settlement->settlement_type === 'Refund to Tenant' && $settlement->settlement_balance > 0.005) {
@@ -1124,17 +1156,20 @@ class PropertyConfirmationController extends Controller
                 );
             }
 
-            // Finalise the lease (Vacating → Terminated) and clear tenant links
-            \App\Models\LeaseAgreement::where('tenant_id', $settlement->tenant_id)
-                ->where('lease_status', 'Vacating')
-                ->update([
-                    'lease_status'      => 'Terminated',
-                    'current_status_id' => 2,
-                ]);
+            // Close only the outgoing tenancy. A newer lease can already exist when the unit was released.
+            $leases = \App\Models\LeaseAgreement::where('tenant_id', $settlement->tenant_id)
+                ->where('property_id', $exit->property_id)->where('unit_id', $exit->unit_id)
+                ->where('lease_status', 'Vacating');
+            if ($review) {
+                $leases->whereKey($review->lease_id);
+            }
+            $leases->update(['lease_status' => 'Terminated', 'current_status_id' => 2]);
 
-            $tenant = \App\Models\Client::find($settlement->tenant_id);
-            if ($tenant) {
-                $tenant->update(['unit_id' => null, 'property_id' => null]);
+            $newTenancy = \App\Models\LeaseAgreement::where('tenant_id', $settlement->tenant_id)->billable()->exists();
+            if (!$newTenancy) {
+                \App\Models\Client::withoutGlobalScopes()->whereKey($settlement->tenant_id)
+                    ->where('unit_id', $exit->unit_id)->where('property_id', $exit->property_id)
+                    ->update(['unit_id' => null, 'property_id' => null]);
             }
 
             // Mark exit fully completed
@@ -1151,9 +1186,12 @@ class PropertyConfirmationController extends Controller
             $settlement->approved_by = Auth::id();
             $settlement->approved_at = now();
             $settlement->save();
-        });
+            if ($review && $decision) {
+                $reviews->recordClosure($review, $actor, $decision, $director);
+            }
 
-        return null;
+            return null;
+        });
     }
 
     /**
@@ -1245,14 +1283,20 @@ class PropertyConfirmationController extends Controller
      *
      * @param int $id
      */
-    public function resendLandlordConsent($id)
+    public function resendLandlordConsent(Request $request, $id)
     {
+        $settlement = \App\Models\TenantExitSettlement::findOrFail($id);
+        $reviewed = \Illuminate\Support\Facades\Schema::hasTable('tenant_exit_reviews') && $settlement->exit->vacancyReview()->exists();
+        if ($reviewed) {
+            abort_unless(app(\App\Services\TenantExitReviewService::class)->canReconcile($request->user()), 403);
+        }
         try {
-            $settlement = \App\Models\TenantExitSettlement::findOrFail($id);
             $consent = \App\Models\TenantExitLandlordConsent::where('exit_id', $settlement->exit_id)->latest('id')->first();
 
             if (!$consent || !$consent->isPending()) {
-                return response()->json(['success' => false, 'error' => 'No pending consent request found for this settlement.'], 422);
+                $message = 'No pending consent request found for this settlement.';
+                return $request->expectsJson() ? response()->json(['success' => false, 'error' => $message], 422)
+                    : back()->withErrors(['settlement' => $message]);
             }
 
             $consent->requested_by = Auth::id();
@@ -1261,7 +1305,8 @@ class PropertyConfirmationController extends Controller
 
             $this->sendLandlordConsentNotification($consent);
 
-            return response()->json(['success' => true, 'message' => 'Consent request resent to the landlord.']);
+            $message = 'Consent request resent to the landlord.';
+            return $request->expectsJson() ? response()->json(['success' => true, 'message' => $message]) : back()->with('success', $message);
         } catch (\Exception $e) {
             Log::error('Error resending tenant exit landlord consent: ' . $e->getMessage());
             return response()->json(['success' => false, 'error' => 'Failed to resend consent request'], 500);
@@ -1371,7 +1416,9 @@ class PropertyConfirmationController extends Controller
                     break;
 
                 case 'Tenant Exit Settlements':
-                    $record = \App\Models\TenantExitSettlement::findOrFail($id);
+                    $record = \App\Models\TenantExitSettlement::where('current_status_id', 1)
+                        ->when(\Illuminate\Support\Facades\Schema::hasTable('tenant_exit_reviews'), fn ($query) => $query->whereDoesntHave('exit.vacancyReview'))
+                        ->findOrFail($id);
                     $previousStatus = $record->current_status_id;
                     $record->current_status_id = 41; // Rejected
                     $record->rejection_reason = $rejectionReason;
@@ -1553,7 +1600,8 @@ class PropertyConfirmationController extends Controller
                     break;
 
                 case 'Tenant Exit Settlements':
-                    \App\Models\TenantExitSettlement::whereIn('id', $ids)->update([
+                    \App\Models\TenantExitSettlement::whereIn('id', $ids)->where('current_status_id', 1)
+                        ->when(\Illuminate\Support\Facades\Schema::hasTable('tenant_exit_reviews'), fn ($query) => $query->whereDoesntHave('exit.vacancyReview'))->update([
                         'current_status_id' => 41,
                         'rejection_reason' => $rejectionReason,
                     ]);

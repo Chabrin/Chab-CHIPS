@@ -1,0 +1,212 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\LeaseAgreement;
+use App\Models\TenantExit;
+use App\Models\TenantExitReview;
+use App\Models\TenantExitSettlement;
+use App\Models\Unit;
+use App\Models\User;
+use App\Services\TenantExitReviewService;
+use App\Http\Controllers\RentInvoicingController;
+use App\Http\Middleware\EnsureStaffPasswordIsCurrent;
+use App\Http\Middleware\OneLogin;
+use App\Traits\TenantExitSettlementCalculatorTrait;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Tests\TestCase;
+
+class TenantExitReviewTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['database.connections.sqlite.prefix' => '']);
+        DB::purge('sqlite');
+        $this->assertSame('sqlite', DB::connection()->getDriverName());
+        $this->assertSame(':memory:', DB::connection()->getDatabaseName());
+        $this->withoutMiddleware([EnsureStaffPasswordIsCurrent::class, OneLogin::class]);
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2026-12-08 12:00:00'));
+        $tables = [
+            'cb_modules' => 'id integer primary key, module_name text',
+            'cb_sub_modules' => 'id integer primary key, sub_module_url text, sub_module_name text, module_id integer, "order" integer, added_by text, added_on text, created_at text, updated_at text',
+            'cb_sub_module_permissions' => 'role_id integer, sub_module_id integer, added_by text, added_on text',
+            'cb_permissions' => 'id integer primary key, name text, display_name text, description text, module_id integer, created_at text, updated_at text',
+            'cb_permission_role' => 'permission_id integer, role_id integer',
+            'cb_permission_user' => 'permission_id integer, user_id integer, user_type text',
+            'cb_roles' => 'id integer primary key, name text, display_name text',
+            'cb_role_user' => 'role_id integer, user_id integer',
+            'josya_users' => 'id integer primary key, name text, block integer default 0',
+            'sys_user_staff_links' => 'user_id integer, staff_id integer',
+            'sys_set_zones' => 'id integer primary key, zone_manager_id integer',
+            'sys_pm_properties' => 'id integer primary key, field_officer_id integer, zone_id integer, client_id integer, active integer default 1',
+            'sys_pm_units' => 'id integer primary key, property_id integer, client_id integer, occupancy_status_id integer, rent_amount decimal, unit_code text',
+            'sys_pm_lease_agreements' => 'id integer primary key, property_id integer, unit_id integer, tenant_id integer, date_start text, date_end text, lease_status text, current_status_id integer, open_ended boolean',
+            'cb_tenant_exits' => 'id integer primary key, tenant_id integer, property_id integer, unit_id integer, current_status_id integer, exit_reason text, actual_exit_date text, process_1_completed_at text, updated_by integer, finalised_by integer, finalised_at text, final_notes text, updated_at text, created_at text',
+            'cb_tenant_exit_settlements' => 'id integer primary key, exit_id integer, tenant_id integer, deposit_on_record decimal, arrears_amount decimal, inspection_damage decimal, cleaning_cost decimal, deposit_as_rent_applied decimal, other_deductions decimal, other_deductions_notes text, settlement_balance decimal, settlement_type text, notes text, settled_by integer, settled_at text, current_status_id integer, approved_by integer, approved_at text, rejection_reason text, created_at text, updated_at text',
+            'cb_tenant_exit_inspections' => 'id integer primary key, exit_id integer',
+            'sys_pm_deposits' => 'id integer primary key, tenant_id integer, amount decimal',
+            'sys_pm_tenants_accounts_trans' => 'id integer primary key, tenant_id integer, current_status_id integer, pay_for text, credit_amount decimal, debit_amount decimal',
+            'sys_pm_clients' => 'id integer primary key, property_id integer, unit_id integer',
+            'cb_tenant_history' => 'id integer primary key, exit_id integer, tenant_id integer, landlord_id integer, property_id integer, unit_id integer, lease_start_date text, exit_date text, duration_days integer, exit_reason text, recorded_by integer, created_at text, updated_at text',
+            'sys_set_invoiceable_items' => 'id integer primary key, billing_code text, item_name text',
+            'temp_generated_invoices' => 'id integer primary key, property_id integer, lease_id integer, unit_id integer, tenant_id integer, returns_period text, date_due text, prorated_amount decimal, pushed_to_main boolean default false, push_error text, created_at text, updated_at text',
+        ];
+        foreach ($tables as $name => $columns) {
+            DB::statement("CREATE TABLE {$name} ({$columns})");
+        }
+        DB::table('cb_modules')->insert(['id' => 1, 'module_name' => 'Approval Control']);
+        foreach ([1 => 'field_officer', 2 => 'zone_manager', 3 => 'internal_auditor', 4 => 'accountant', 5 => 'zone_manager', 6 => 'directors'] as $id => $role) {
+            DB::table('josya_users')->insert(['id' => $id, 'name' => "User {$id}"]);
+            DB::table('cb_roles')->insert(['id' => $id, 'name' => $role, 'display_name' => $role]);
+            DB::table('cb_role_user')->insert(['role_id' => $id, 'user_id' => $id]);
+            DB::table('sys_user_staff_links')->insert(['user_id' => $id, 'staff_id' => $id + 100]);
+        }
+        (require database_path('migrations/2026_12_08_150000_create_tenant_exit_reviews.php'))->up();
+        DB::table('sys_set_zones')->insert(['id' => 1, 'zone_manager_id' => 102]);
+        DB::table('sys_pm_properties')->insert(['id' => 1, 'field_officer_id' => 101, 'zone_id' => 1, 'client_id' => 20]);
+        DB::table('sys_pm_clients')->insert(['id' => 10, 'property_id' => 1, 'unit_id' => 1]);
+        DB::table('sys_pm_units')->insert(['id' => 1, 'property_id' => 1, 'occupancy_status_id' => 38, 'rent_amount' => 12000, 'unit_code' => '01']);
+        DB::table('sys_pm_lease_agreements')->insert(['id' => 1, 'tenant_id' => 10, 'property_id' => 1, 'unit_id' => 1,
+            'lease_status' => 'Active', 'date_start' => '2026-11-01', 'current_status_id' => 5, 'open_ended' => true]);
+        DB::table('cb_tenant_exits')->insert(['id' => 1, 'tenant_id' => 10, 'property_id' => 1, 'unit_id' => 1,
+            'current_status_id' => 1, 'exit_reason' => 'End of Lease']);
+    }
+
+    public function test_accounts_receives_the_handover_before_the_unit_is_released(): void
+    {
+        $service = app(TenantExitReviewService::class);
+        $review = $this->submit($service);
+        $this->assertSame(TenantExitReview::ZONE_MANAGER, $review->stage);
+        $this->assertSame($review->id, $this->submit($service)->id);
+        $this->assertSame(0, $service->visibleTo(User::find(5))->count());
+        $this->assertSame(1, $service->visibleTo(User::find(4))->whereNull('accounts_resolved_at')->count());
+        $this->assertFalse($service->canDecide($review, User::find(5)));
+        $this->assertFalse(Unit::find(1)->isVacant());
+        $this->assertTrue(TenantExitReview::billingHoldQuery('2026-12-01')->where('lease_id', 1)->exists());
+        $this->assertFalse(TenantExitReview::billingHoldQuery('2026-11-01')->where('lease_id', 1)->exists());
+        $this->assertFalse(TenantExitReview::billingHoldQuery('2026-12-01')->where('lease_id', 2)->exists());
+
+        $this->assertNotNull($service->settlementBlock(TenantExit::find(1)));
+
+        $service->decide($review, User::find(2), ['revision' => 1, 'stage' => TenantExitReview::ZONE_MANAGER, 'action' => 'approve']);
+        $this->assertFalse(Unit::find(1)->isVacant());
+        Unit::withoutEvents(fn () => $service->decide($review, User::find(3),
+            ['revision' => 1, 'stage' => TenantExitReview::AUDITOR, 'action' => 'approve']));
+        $this->assertTrue(Unit::find(1)->isVacant());
+        $this->assertSame(31, Unit::find(1)->occupancy_status_id);
+        $this->assertSame('Vacating', LeaseAgreement::find(1)->lease_status);
+        $this->assertDatabaseHas('cb_tenant_history', ['exit_id' => 1, 'recorded_by' => 3]);
+        $this->assertNull($service->settlementBlock(TenantExit::find(1)));
+        $this->assertNull($review->fresh()->accounts_resolved_at);
+        $this->assertTrue(TenantExitReview::billingHoldQuery('2026-12-01')->where('lease_id', 1)->exists());
+
+        $this->submitSettlement(1);
+        $this->assertDatabaseHas('cb_tenant_exit_settlements', ['settled_by' => 1, 'current_status_id' => 1]);
+        $this->closureRequest($review, 3)->assertForbidden();
+        $this->closureRequest($review, 4, ['action' => 'return', 'outcome' => null, 'notes' => 'Check the proposal notes.'])->assertSessionHas('success');
+        $this->assertTrue(Unit::find(1)->isVacant());
+        $this->assertDatabaseHas('cb_tenant_exit_settlements', ['current_status_id' => 41, 'rejection_reason' => 'Check the proposal notes.']);
+        $this->submitSettlement(1);
+        $this->closureRequest($review, 4)->assertSessionHas('success');
+        $this->assertDatabaseHas('cb_tenant_exits', ['current_status_id' => 2, 'finalised_by' => 4]);
+        $this->assertDatabaseHas('tenant_exit_review_events', ['actor_id' => 4, 'action' => 'account_closed']);
+    }
+
+    public function test_a_return_keeps_the_billing_hold_and_requires_a_fresh_accounts_decision(): void
+    {
+        $service = app(TenantExitReviewService::class);
+        $review = $this->submit($service);
+        $review->update(['accounts_resolved_at' => now()]); // A charge review saved under the previous workflow.
+        $service->decide($review, User::find(2), [
+            'revision' => 1, 'stage' => TenantExitReview::ZONE_MANAGER, 'action' => 'return', 'notes' => 'Check the keys.',
+        ]);
+        $this->assertNull($review->fresh()->accounts_resolved_at);
+        $this->assertTrue(TenantExitReview::billingHoldQuery('2026-12-01')->where('lease_id', 1)->exists());
+        $corrected = $this->submit($service);
+        $this->assertSame(2, $corrected->revision);
+        $this->assertNull($corrected->accounts_resolved_at);
+        $this->assertFalse(Unit::find(1)->isVacant());
+    }
+
+    public function test_director_can_start_release_prepare_and_close_without_assigned_approvers(): void
+    {
+        DB::table('sys_pm_properties')->where('id', 1)->update(['field_officer_id' => null]);
+        DB::table('sys_set_zones')->where('id', 1)->update(['zone_manager_id' => null]);
+        $data = [
+            'exit_id' => 1, 'tenant_id' => 10, 'actual_exit_date' => '2026-12-05', 'keys_returned' => 'Yes',
+            'evidence' => 'Confirmed vacant.', 'action' => 'direct_approve', 'director_reason' => 'Verified handover.',
+        ];
+        $this->actingAs(User::find(1))->postJson(route('tenant.exit.complete-vacate'), $data)->assertForbidden();
+        $this->actingAs(User::find(6))->postJson(route('tenant.exit.complete-vacate'), array_replace($data, ['director_reason' => '']))->assertUnprocessable();
+        Unit::withoutEvents(fn () => $this->postJson(route('tenant.exit.complete-vacate'), $data)
+            ->assertOk()->assertJsonPath('vacancy_review.stage', 'approved'));
+        $this->assertTrue(Unit::find(1)->isVacant());
+        $this->assertDatabaseHas('tenant_exit_review_events', ['actor_id' => 6, 'action' => 'direct_approved']);
+        $review = TenantExitReview::sole();
+
+        $this->submitSettlement(6);
+        $this->closureRequest($review, 6, ['verification' => str_repeat('0', 64)])->assertSessionHasErrors('settlement');
+        $this->assertDatabaseHas('cb_tenant_exits', ['current_status_id' => 1]);
+        $this->closureRequest($review, 6)->assertSessionHas('success');
+        $this->assertDatabaseHas('cb_tenant_exit_settlements', ['settled_by' => 6, 'approved_by' => 6, 'current_status_id' => 5]);
+        $this->assertDatabaseHas('tenant_exit_review_events', ['actor_id' => 6, 'action' => 'director_closed']);
+    }
+
+    private function submitSettlement(int $actor): void
+    {
+        $this->actingAs(User::find($actor));
+        $this->postJson(route('tenant.exit.settlement'), ['exit_id' => 1])->assertOk()->assertJsonPath('success', true);
+    }
+
+    private function closureRequest(TenantExitReview $review, int $actor, array $overrides = [])
+    {
+        $proposal = TenantExitSettlement::sole();
+        $calculator = new class {
+            use TenantExitSettlementCalculatorTrait {
+                computeTenantExitSettlement as public calculate;
+            }
+        };
+        return $this->actingAs(User::find($actor))->post(route('tenant-exit-reviews.reconcile', $review), array_replace([
+            'revision' => $review->revision,
+            'settlement_id' => $proposal->id,
+            'verification' => $proposal->verificationToken($calculator->calculate(TenantExit::find(1))),
+            'action' => 'close',
+            'outcome' => 'none_due',
+            'notes' => 'Verified zero balance.',
+        ], $overrides), ['Accept' => 'application/json']);
+    }
+
+    public function test_a_rent_run_skips_the_held_lease_and_cannot_post_earlier_staged_rent(): void
+    {
+        $this->submit(app(TenantExitReviewService::class));
+        DB::table('sys_set_invoiceable_items')->insert(['id' => 1, 'billing_code' => '0024', 'item_name' => 'RENT']);
+
+        $controller = app(RentInvoicingController::class);
+        $response = $controller->generate(Request::create('/', 'POST', [
+            'property_id' => 1, 'billing_month' => '2026-12', 'due_date' => '2026-12-01',
+            'scope' => 'all', 'date_mode' => 'full_month',
+        ]));
+        $this->assertSame(1, $response->getData(true)['held_for_accounts']);
+        $this->assertDatabaseCount('temp_generated_invoices', 0);
+
+        DB::table('temp_generated_invoices')->insert([
+            'id' => 1, 'property_id' => 1, 'lease_id' => 1, 'unit_id' => 1, 'tenant_id' => 10,
+            'returns_period' => '2026-12-01', 'date_due' => '2026-12-01', 'prorated_amount' => 12000,
+        ]);
+        $response = $controller->pushToMain(Request::create('/', 'POST', ['property_id' => 1, 'billing_month' => '2026-12']));
+        $this->assertSame(0, $response->getData(true)['pushed']);
+        $this->assertDatabaseHas('temp_generated_invoices', [
+            'id' => 1, 'pushed_to_main' => false, 'push_error' => 'Rent or service charges for this lease are with Accounts in Tenant Exit Approvals.',
+        ]);
+    }
+
+    private function submit(TenantExitReviewService $service): TenantExitReview
+    {
+        return $service->submit([
+            'exit_id' => 1, 'tenant_id' => 10, 'actual_exit_date' => '2026-12-05',
+            'keys_returned' => 'Yes', 'evidence' => 'Unit checked at handover.',
+        ], User::find(1));
+    }
+}

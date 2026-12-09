@@ -1514,6 +1514,9 @@ class InvoicingController extends Controller
 
             // The duplicate guard also recognises legacy invoices, which have no item_type_id (see the service).
             $itemMatch = \App\Services\InvoiceBillingService::sameItemCondition('existing', 'src.item_id', 'src.item_name');
+            $billingHold = \App\Models\TenantExitReview::billingHoldQuery($billingDateFormatted)
+                ?->selectRaw('1')->whereColumn('tenant_exit_reviews.lease_id', 'src.lease_id');
+            $holdCondition = $billingHold ? 'AND NOT EXISTS ('.$billingHold->toSql().')' : '';
 
             // PostgreSQL invoice generation query
             $sql = "
@@ -1741,12 +1744,22 @@ class InvoicingController extends Controller
                       AND {$itemMatch}
                       AND existing.returns_period = ?::date
                 )
+                {$holdCondition}
                 ORDER BY src.lease_id
             ";
 
             DB::beginTransaction();
 
             try {
+                // Serialize the vacancy handover with this batch's lease selection.
+                $heldLeases = 0;
+                if ($billingHold) {
+                    $activeLeases = LeaseAgreement::query()->billable()->select('id');
+                    (clone $activeLeases)->orderBy('id')->lockForUpdate()->get();
+                    $heldLeases = \App\Models\TenantExitReview::billingHoldQuery($billingDateFormatted)
+                        ->whereIn('lease_id', $activeLeases)->distinct()->count('lease_id');
+                }
+
                 // Minute-precision batch identifier shared by every invoice this run
                 // creates — replaces matching by created_by + a time window (fragile:
                 // two runs close together, or a slow query, could bleed into each
@@ -1790,6 +1803,7 @@ class InvoicingController extends Controller
                     $vatOnCommRate,                      // vat_on_commission rate (first)
                     $vatOnCommRate,                      // vat_on_commission rate (second)
                     $billingDateFormatted,               // NOT EXISTS guard: skip leases already invoiced for this period
+                    ...($billingHold?->getBindings() ?? []),
                 ]);
 
                 // Insert DR entries into the tenant accounts ledger for each generated invoice
@@ -1860,15 +1874,17 @@ class InvoicingController extends Controller
                     ->where('id', $trackingId)
                     ->update([
                         'invoice_count' => $generatedCount,
-                        'notes' => "Generated {$generatedCount} invoices",
+                        'notes' => "Generated {$generatedCount} invoices. {$heldLeases} lease(s) held for Tenant Exit Accounts review.",
                     ]);
 
                 DB::commit();
 
                 return response()->json([
                     'success' => true,
-                    'message' => "Successfully generated {$generatedCount} invoices for " . date('F Y', strtotime($billingDate)),
-                    'count' => $generatedCount
+                    'message' => "Successfully generated {$generatedCount} invoices for " . date('F Y', strtotime($billingDate))
+                        . ($heldLeases ? ". {$heldLeases} lease(s) held for Tenant Exit Accounts review." : ''),
+                    'count' => $generatedCount,
+                    'held_for_accounts' => $heldLeases,
                 ]);
             } catch (\PDOException $e) {
                 DB::rollBack();
