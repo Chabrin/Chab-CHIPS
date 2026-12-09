@@ -604,7 +604,7 @@
                         <div class="card-body py-3">
                             <div class="d-flex align-items-start gap-2">
                                 <span class="material-symbols-outlined report-icon" style="color:#1abc9c;">undo</span>
-                                <div><div class="rc-title">Deposit Refunds</div><div class="rc-desc">Deposits refunded at tenant exit — original amount vs. refunded.</div></div>
+                                <div><div class="rc-title">Deposit Refunds</div><div class="rc-desc">Tenant exit refund amounts and payment status.</div></div>
                             </div>
                         </div>
                     </div>

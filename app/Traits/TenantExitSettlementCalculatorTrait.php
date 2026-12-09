@@ -6,6 +6,8 @@ use App\Models\Deposit;
 use App\Models\TenantAccountTransaction;
 use App\Models\TenantExit;
 use App\Models\Unit;
+use App\Services\TenantExitAccountService;
+use Illuminate\Support\Facades\DB;
 
 /**
  * The single, authoritative settlement calculation for a tenant exit — used both to
@@ -25,8 +27,11 @@ trait TenantExitSettlementCalculatorTrait
     protected function computeTenantExitSettlement(TenantExit $exit, float $otherDeductions = 0): array
     {
         $exit->loadMissing('inspection');
-
-        $depositOnRecord = (float) Deposit::where('tenant_id', $exit->tenant_id)->sum('amount');
+        $accounts = app(TenantExitAccountService::class);
+        $leaseId = $accounts->leaseId($exit);
+        $ledger = $accounts->accountRows(TenantAccountTransaction::query(), $exit, $leaseId)
+            ->where('current_status_id', 1);
+        $depositOnRecord = (float) $accounts->accountRows(Deposit::query(), $exit, $leaseId)->sum('amount');
 
         // Most tenants never went through the dedicated deposit-capture flow added in
         // July 2026 — their deposit was invoiced and paid off like any other charge
@@ -34,20 +39,14 @@ trait TenantExitSettlementCalculatorTrait
         // actually paid against a deposit-type charge, or a real paid deposit reads as
         // zero on record here and the tenant is refunded nothing for it.
         if ($depositOnRecord <= 0) {
-            $depositOnRecord = (float) TenantAccountTransaction::where('tenant_id', $exit->tenant_id)
-                ->where('current_status_id', 1)
-                ->whereIn('pay_for', ['House Deposit', 'Electricity Deposit', 'Water Deposit'])
+            $depositOnRecord = (float) (clone $ledger)
+                ->whereIn(DB::raw('UPPER(TRIM(pay_for))'), TenantExitAccountService::LEGACY_DEPOSIT_ITEMS)
                 ->sum('credit_amount');
         }
 
-        // Arrears: closing balance from transactions (positive = DR balance = tenant owes us).
-        // Excludes the Security Deposit ledger entry itself — it's already counted via
-        // $depositOnRecord above, so including it here would double-count it in the
-        // settlement formula below (once netted into arrears, once added back directly).
-        $transactions = TenantAccountTransaction::where('tenant_id', $exit->tenant_id)
-            ->where('current_status_id', 1)
-            ->where(fn($q) => $q->whereNull('pay_for')->orWhere('pay_for', '!=', 'Security Deposit'))
-            ->get();
+        // The deposit is counted separately from rent and other charges in the statement.
+        $transactions = $ledger->where(fn ($items) => $items->whereNull('pay_for')
+            ->orWhereNotIn(DB::raw('UPPER(TRIM(pay_for))'), TenantExitAccountService::DEPOSIT_ITEMS))->get();
         $balance = 0;
         foreach ($transactions as $txn) {
             $balance += abs($txn->credit_amount ?? 0) - abs($txn->debit_amount ?? 0);

@@ -55,7 +55,7 @@
             <p>Routine rent and service-charge billing for this lease is held from {{ $review->billing_hold_from->format('F Y') }}. Accounts can check these charges while vacancy approval is pending.</p>
             @if($proposal)
                 <p>
-                    <strong>Proposed settlement</strong> · {{ $proposal->settlement_type }} · KES {{ number_format((float) $proposal->settlement_balance, 2) }}
+                    <strong>Proposed settlement</strong> · {{ $proposal->settlement_type === 'Invoice to Tenant' ? 'Amount still owed by tenant' : $proposal->settlement_type }} · KES {{ number_format((float) $proposal->settlement_balance, 2) }}
                     @if($proposal->notes)<br>{{ $proposal->notes }}@endif
                     @if($proposal->other_deductions_notes)<br>{{ $proposal->other_deductions_notes }}@endif
                 </p>
@@ -86,6 +86,7 @@
                 @endif
                 @if($canClose)
                     <h3 class="h6">Current settlement figures</h3>
+                    <p class="text-muted">The deposit reduces existing arrears. Any refund shown here is recorded on closure and paid through Accounts.</p>
                     <dl class="row">
                         @foreach([
                             'deposit_on_record' => 'Deposit on record',
@@ -97,15 +98,9 @@
                         ] as $key => $label)
                             <dt class="col-sm-4">{{ $label }}</dt><dd class="col-sm-8">KES {{ number_format($calculated[$key], 2) }}</dd>
                         @endforeach
-                        <dt class="col-sm-4">{{ $calculated['settlement_type'] }}</dt>
+                        <dt class="col-sm-4">{{ $calculated['settlement_type'] === 'Invoice to Tenant' ? 'Amount still owed by tenant' : $calculated['settlement_type'] }}</dt>
                         <dd class="col-sm-8 fw-bold">KES {{ number_format($calculated['settlement_balance'], 2) }}</dd>
                     </dl>
-                    @if($proposal->consents->sortByDesc('id')->first()?->isPending())
-                        <form action="{{ route('property.confirmations.tenant-exit-settlements.resend-consent', $proposal) }}" method="POST" class="mb-3">
-                            @csrf
-                            <button class="btn btn-sm btn-outline-secondary">Resend landlord consent request</button>
-                        </form>
-                    @endif
                     <form action="{{ route('tenant-exit-reviews.reconcile', $review) }}" method="POST" class="row g-3">
                         @csrf
                         <input type="hidden" name="revision" value="{{ $review->revision }}">

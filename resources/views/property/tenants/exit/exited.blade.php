@@ -153,7 +153,7 @@
                         <th>Notice</th>
                         <th>Exit Date</th>
                         <th>Settlement</th>
-                        <th class="text-end pe-3">Refund (KES)</th>
+                        <th class="text-end pe-3">Refund Recorded (KES)</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -215,7 +215,7 @@
                         </td>
                         <td class="text-end pe-3 align-middle">
                             @if($exit->total_refunded > 0)
-                                <span class="text-success fw-semibold">{{ number_format($exit->total_refunded, 2) }}</span>
+                                <span class="fw-semibold">{{ number_format($exit->total_refunded, 2) }}</span>
                             @else
                                 <span class="text-muted">—</span>
                             @endif
@@ -764,19 +764,20 @@ function renderPanel(exitId, data) {
         const total = refunds.reduce(function (s, r) { return s + parseFloat(r.refund_amount||0); }, 0);
         const rows  = refunds.map(function (r) {
             return '<tr>' +
-                '<td>' + (r.refunded_at_formatted||'-') + '</td>' +
-                '<td class="text-end fw-semibold text-success">' + Number(r.refund_amount).toLocaleString('en-KE',{minimumFractionDigits:2}) + '</td>' +
-                '<td>' + (r.refunded_by_name||'-') + '</td>' +
-                '<td class="text-muted">' + (r.refund_notes||'—') + '</td>' +
+                '<td>' + r.approval_date + '</td>' +
+                '<td class="text-end fw-semibold">' + Number(r.refund_amount).toLocaleString('en-KE',{minimumFractionDigits:2}) + '</td>' +
+                '<td>' + r.payment_status + '</td>' +
+                '<td>' + r.paid_date + '</td>' +
+                '<td class="text-muted">' + $('<span>').text(r.refund_notes || '-').html() + '</td>' +
                 '</tr>';
         }).join('');
         html('refund-body',
             '<table class="table table-sm table-bordered mb-0" style="font-size:0.77rem;">' +
-            '<thead class="table-light"><tr><th>Date</th><th class="text-end">Amount (KES)</th><th>By</th><th>Notes</th></tr></thead>' +
+            '<thead class="table-light"><tr><th>Approval / Record Date</th><th class="text-end">Amount (KES)</th><th>Payment Status</th><th>Paid Date</th><th>Notes</th></tr></thead>' +
             '<tbody>' + rows + '</tbody>' +
             '<tfoot class="table-light"><tr><td class="fw-bold">Total</td>' +
-            '<td class="text-end fw-bold text-success">' + total.toLocaleString('en-KE',{minimumFractionDigits:2}) + '</td>' +
-            '<td colspan="2"></td></tr></tfoot></table>'
+            '<td class="text-end fw-bold">' + total.toLocaleString('en-KE',{minimumFractionDigits:2}) + '</td>' +
+            '<td colspan="3"></td></tr></tfoot></table>'
         );
     }
 

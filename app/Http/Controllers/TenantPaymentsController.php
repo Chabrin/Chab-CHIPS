@@ -331,17 +331,18 @@ class TenantPaymentsController extends Controller
             $tenant = Client::findOrFail($tenantId);
 
             // Get unpaid or partially paid invoices for this tenant
-            $invoices = DebtorInvoice::where('debtor_id', $tenantId)
+            $invoices = DebtorInvoice::where('tenant_id', $tenantId)
                 ->where('debtor_type_id', 2) // Tenant invoices
-                ->whereIn('current_status_id', [1, 6]) // Pending or Partially Paid
-                ->with(['invoiceItems', 'status'])
+                ->whereIn('current_status_id', [1, 6, 8])
+                ->whereRaw('COALESCE(current_balance, total_amount) > 0')
+                ->with('status')
                 ->orderBy('date_time', 'desc')
                 ->get();
 
             $mappedInvoices = $invoices->map(function ($invoice) {
-                $totalAmount = $invoice->invoiceItems->sum('total_amount') ?? 0;
-                $paidAmount = $invoice->payments()->sum('amount_allocated') ?? 0;
-                $balance = $totalAmount - $paidAmount;
+                $totalAmount = (float) $invoice->total_amount;
+                $paidAmount = (float) $invoice->payments()->sum('amount_allocated');
+                $balance = (float) ($invoice->current_balance ?? $totalAmount - $paidAmount);
 
                 return [
                     'id' => $invoice->id,
@@ -516,7 +517,8 @@ class TenantPaymentsController extends Controller
 
             $query = DebtorInvoice::where('tenant_id', $tenantId)
                 ->where('debtor_type_id', 2)
-                ->whereIn('current_status_id', [1, 6]); // Pending or Partially Paid
+                ->whereIn('current_status_id', [1, 6, 8])
+                ->whereRaw('COALESCE(current_balance, total_amount) > 0');
 
             // Search by reference if search term provided
             if ($searchTerm && strlen($searchTerm) > 0) {
@@ -524,14 +526,14 @@ class TenantPaymentsController extends Controller
             }
 
             // Return top 100 for initial load or search results
-            $query->with(['lineItems'])->orderBy('date_time', 'desc')->limit(100);
+            $query->orderBy('date_time', 'desc')->limit(100);
 
             $invoices = $query->get();
 
             $mappedInvoices = $invoices->map(function ($invoice) {
-                $totalAmount = $invoice->lineItems->sum('total_amount') ?? 0;
-                $paidAmount = TenantPaymentAllocation::where('invoice_id', $invoice->id)->sum('amount_allocated') ?? 0;
-                $balance = $totalAmount - $paidAmount;
+                $totalAmount = (float) $invoice->total_amount;
+                $paidAmount = (float) TenantPaymentAllocation::where('invoice_id', $invoice->id)->sum('amount_allocated');
+                $balance = (float) ($invoice->current_balance ?? $totalAmount - $paidAmount);
 
                 // Only include invoices with balance > 0
                 if ($balance <= 0) {

@@ -2077,7 +2077,7 @@ class PropertyReportsController extends Controller
             return Excel::download(
                 GenericReportExport::build(
                     title:     'Tenant Exit Report',
-                    headings:  ['#', 'Exit Date', 'Tenant Name', 'Tenant Ref', 'Property', 'Unit', 'Reason', 'Deposit Refunded (KES)', 'Finalised By'],
+                    headings:  ['#', 'Exit Date', 'Tenant Name', 'Tenant Ref', 'Property', 'Unit', 'Reason', 'Refund Recorded (KES)', 'Finalised By'],
                     dataRows:  $rows,
                     meta:      ['Generated: ' . now()->format('d/m/Y H:i:s')],
                     colWidths: ['A' => 5, 'B' => 13, 'C' => 26, 'D' => 14, 'E' => 26, 'F' => 22, 'G' => 22, 'H' => 22, 'I' => 20],

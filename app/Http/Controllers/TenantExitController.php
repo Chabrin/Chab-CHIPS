@@ -299,8 +299,7 @@ class TenantExitController extends Controller
                     ->toArray();
             }
 
-            // Total deposit refunded via exit workflow (separate from individual deposit records)
-            $totalDepositRefunded = TenantExitDepositRefund::where('tenant_id', $tenantId)->sum('refund_amount');
+            $totalDepositRefunded = TenantExitDepositRefund::where('tenant_id', $tenantId)->whereNotNull('paid_at')->sum('refund_amount');
 
             // ── Lease history ────────────────────────────────────────────────
             $l = $tenant->lease;
@@ -1005,10 +1004,11 @@ class TenantExitController extends Controller
  
             // Shape deposit refunds
             $refunds = $exit->depositRefunds->map(fn ($r) => [
-                'refund_amount'         => $r->refund_amount,
-                'refund_notes'          => $r->refund_notes,
-                'refunded_by_name'      => $r->refundedBy->name ?? '-',
-                'refunded_at_formatted' => $r->refunded_at ? $r->refunded_at->format('d M Y') : '-',
+                'refund_amount'  => $r->refund_amount,
+                'refund_notes'   => $r->refund_notes,
+                'payment_status' => $r->paymentStatusLabel(),
+                'approval_date'  => ($r->approved_at ?? $r->refunded_at)?->format('d M Y') ?? '-',
+                'paid_date'      => $r->paid_at?->format('d M Y') ?? '-',
             ])->toArray();
  
             // Shape communications
@@ -1089,10 +1089,10 @@ class TenantExitController extends Controller
             $property = Property::select('id', 'property_name', 'reference_number', 'client_id')->find($exit->property_id);
             $unit     = Unit::selectRaw("id, COALESCE(unit_name, unit_code) as unit_name")->find($exit->unit_id);
             $landlord = $property?->client_id ? Client::select('names', 'mobile_number')->find($property->client_id) : null;
-            $totalRefunded = $exit->depositRefunds->sum('refund_amount');
+            $totalRefundRecorded = $exit->depositRefunds->sum('refund_amount');
 
             $pdf = Pdf::loadView('property.tenants.exit.pdfs.exit-letter', compact(
-                'exit', 'tenant', 'property', 'unit', 'landlord', 'totalRefunded'
+                'exit', 'tenant', 'property', 'unit', 'landlord', 'totalRefundRecorded'
             ));
             $pdf->setPaper('A4', 'portrait');
             $filename = 'ExitLetter_' . ($tenant->reference_number ?? $exitId) . '_' . now()->format('Ymd') . '.pdf';
