@@ -125,4 +125,5 @@
         </section>
     </div>
     @endif
+    @include('property.processed-returns.partials.statement-narrations')
 </div>

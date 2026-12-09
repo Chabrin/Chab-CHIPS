@@ -9,6 +9,7 @@ use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Worksheet\PageSetup;
+use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 
 class ReturnStatementExport
 {
@@ -97,6 +98,7 @@ class ReturnStatementExport
         $text('A' . $row, 'Commission, VAT, deductions and the amount payable are on the rent report. The two reports add up to the return.');
         $sheet->mergeCells('A' . $row . ':F' . $row);
 
+        $row = $this->appendNarrations($sheet, $row, 'F', $data['narrations'] ?? []);
         $row += 3;
         foreach (['A' => ['Prepared by', 'prepared'], 'C' => ['Checked by', 'checked'], 'E' => ['Approved by', 'approved']] as $col => [$label, $key]) {
             $text($col . $row, $label);
@@ -255,6 +257,7 @@ class ReturnStatementExport
             $sheet->getStyle('M' . ($arrearsStart + 1) . ':M' . $row)->getNumberFormat()->setFormatCode('#,##0.00;[Red](#,##0.00)');
             $sheet->getStyle('A' . $arrearsStart . ':M' . $row)->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN)->getColor()->setARGB('FF666666');
         }
+        $row = $this->appendNarrations($sheet, $row, 'M', $data['narrations'] ?? []);
         $row += 3;
         $signoffRow = $row;
         foreach (['A' => ['Prepared by', 'prepared'], 'D' => ['Checked by', 'checked'],
@@ -277,5 +280,24 @@ class ReturnStatementExport
         // Signatures are worksheet content once at the end, never a repeating print footer.
         $sheet->getHeaderFooter()->setOddFooter('&RPage &P of &N');
         return $book;
+    }
+
+    private function appendNarrations(Worksheet $sheet, int $row, string $lastColumn, array $narrations): int {
+        if (!$narrations) {
+            return $row;
+        }
+
+        $row += 2;
+        $sheet->mergeCells('A' . $row . ':' . $lastColumn . $row);
+        $sheet->setCellValue('A' . $row, 'NARRATIONS');
+        $sheet->getStyle('A' . $row)->getFont()->setBold(true);
+        foreach ($narrations as $narration) {
+            $row++;
+            $sheet->mergeCells('A' . $row . ':' . $lastColumn . $row);
+            $sheet->setCellValueExplicit('A' . $row, $narration, DataType::TYPE_STRING);
+            $sheet->getRowDimension($row)->setRowHeight(15 * max(1, (int) ceil(mb_strlen($narration) / 90)));
+        }
+
+        return $row;
     }
 }

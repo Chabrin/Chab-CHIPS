@@ -64,6 +64,7 @@ class ReturnSummary extends Model
         'reconciled_by',
         'reconciled_at',
         'reconciled_total',
+        'tenant_exit_snapshot',
     ];
 
     protected $casts = [
@@ -81,6 +82,7 @@ class ReturnSummary extends Model
         'approved_date' => 'datetime',
         'reconciled_at' => 'datetime',
         'reconciled_total' => 'decimal:2',
+        'tenant_exit_snapshot' => 'array',
     ];
 
     protected static function booted(): void

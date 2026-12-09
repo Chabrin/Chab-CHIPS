@@ -2,9 +2,12 @@
 
 namespace App\Traits;
 
+use App\Models\ReturnSummary;
 use App\Services\InvoiceBillingService;
+use App\Services\ReturnTenantExitSnapshotService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Handles creation of return summary records in cb_returns_summary.
@@ -125,7 +128,17 @@ trait ReturnsSummaryTrait
             $bindings[] = $code;
         }
 
-        return DB::affectingStatement($q3, $bindings);
+        if (!Schema::hasColumn('cb_returns_summary', 'tenant_exit_snapshot') || !Schema::hasTable('cb_tenant_history')) {
+            return DB::affectingStatement($q3, $bindings);
+        }
+
+        $inserted = DB::selectFromWriteConnection($q3 . ' RETURNING id', $bindings);
+        $snapshots = app(ReturnTenantExitSnapshotService::class);
+        foreach (ReturnSummary::whereKey(array_column($inserted, 'id'))->get() as $return) {
+            $return->update(['tenant_exit_snapshot' => $snapshots->capture($return)]);
+        }
+
+        return count($inserted);
     }
 
     /**

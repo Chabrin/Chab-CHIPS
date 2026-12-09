@@ -1759,13 +1759,6 @@ class ClientReturnsController extends Controller
             // The same figures as the details page and the Excel file; a client who wants two reports can ask for one side
             $part = $this->requestedStatementPart($return);
             $statement = $this->buildTenantStatementData($return, $lines, $part);
-            $tenantRows = $statement['tenantRows'];
-            $totals = $statement['totals'];
-            $summary = $statement['summary'];
-            $summaryRows = $statement['summaryRows'];
-            $settlementRows = $statement['settlementRows'];
-            $arrears = $statement['arrears'];
-
             $landlordName = $return->landlord_name
                 ?: DB::table('sys_pm_clients')->where('reference_number', $return->landlord_code)->value('names');
             $propertyName = $return->property_name
@@ -1779,8 +1772,7 @@ class ClientReturnsController extends Controller
                 ? trim($landlordName . ' (' . ($return->landlord_code ?? '') . ')')
                 : ($return->landlord_code ?? '-');
 
-            $columns = $statement['columns'];
-            $data = compact('return', 'tenantRows', 'totals', 'summary', 'summaryRows', 'settlementRows', 'arrears', 'signoff', 'propertyDisplay', 'landlordDisplay', 'exportInfo', 'part', 'columns');
+            $data = $statement + compact('return', 'signoff', 'propertyDisplay', 'landlordDisplay', 'exportInfo');
 
             $pdf = Pdf::loadView($part === ReturnStatementService::PART_UTILITY ? 'property.processed-returns.utility-pdf' : 'property.processed-returns.pdf', $data)
                 ->setPaper('A4', 'landscape')

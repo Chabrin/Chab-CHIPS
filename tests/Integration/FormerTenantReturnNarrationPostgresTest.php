@@ -1,0 +1,97 @@
+<?php
+
+namespace Tests\Integration;
+
+use App\Exports\ReturnStatementExport;
+use App\Models\ReturnClient;
+use App\Models\ReturnSummary;
+use App\Services\ReturnStatementService;
+use App\Traits\ReturnsRentLinesTrait;
+use App\Traits\ReturnsSummaryTrait;
+use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Support\PostgresReturnFixtures;
+use Tests\TestCase;
+
+class FormerTenantReturnNarrationPostgresTest extends TestCase
+{
+    use PostgresReturnFixtures;
+
+    public static function occupancy(): array
+    {
+        return ['relet' => [true, 'Incoming tenant'], 'vacant' => [false, '[VACANT]']];
+    }
+
+    #[DataProvider('occupancy')]
+    public function test_exit_narration_is_saved_with_the_return_and_rendered_after_the_totals(bool $relet, string $occupant): void
+    {
+        DB::statement('ALTER TABLE sys_pm_clients ADD COLUMN names text');
+        DB::statement('CREATE TEMP TABLE cb_tenant_history (id bigint, property_id bigint, unit_id bigint, tenant_id bigint,
+            landlord_id bigint, exit_date date) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE sys_pm_lease_agreements (id bigint, unit_id bigint, tenant_id bigint, current_status_id int,
+            lease_status text, date_start date, date_end date) ON COMMIT DROP');
+        DB::table('cb_tenant_history')->insert(['id' => 1, 'property_id' => 2, 'unit_id' => 2, 'tenant_id' => 10,
+            'landlord_id' => 1, 'exit_date' => '2026-12-04']);
+        DB::table('sys_pm_clients')->insert([['id' => 10, 'names' => 'Alex'], ['id' => 11, 'names' => 'Incoming tenant']]);
+        DB::table('cb_tenant_records')->where('id', 10)->update(['names' => 'Alex']);
+        DB::table('cb_tenant_records')->insert(['id' => 11, 'names' => 'Incoming tenant']);
+        DB::table('sys_pm_lease_agreements')->insert(['id' => 2, 'unit_id' => 2, 'tenant_id' => 10, 'current_status_id' => 1,
+            'lease_status' => 'Vacating', 'date_start' => '2026-01-01', 'date_end' => '2026-12-04']);
+        DB::table('sys_pm_debtors_invoices')->where('id', 3)->update(['returns_period' => '2026-11-01',
+            'total_amount' => 8000, 'current_balance' => 8000]);
+        DB::table('sys_set_invoiceable_items')->insert([
+            ['id' => 2, 'item_name' => 'Water Bill', 'advance_payable' => 'No'],
+            ['id' => 3, 'item_name' => 'Service Charge', 'advance_payable' => 'No'],
+        ]);
+        $water = ['id' => 4, 'property_id' => 2, 'unit_id' => 2, 'tenant_id' => 10, 'lease_id' => 2, 'item_type_id' => 2,
+            'debtor_type_id' => '2', 'current_status_id' => 9, 'returns_period' => '2026-12-01', 'total_amount' => 2000,
+            'current_balance' => 0, 'created_by' => 1, 'reference_number' => 'WATER-4'];
+        DB::table('sys_pm_debtors_invoices')->insert($water);
+        if ($relet) {
+            DB::table('sys_pm_lease_agreements')->insert(['id' => 3, 'unit_id' => 2, 'tenant_id' => 11, 'current_status_id' => 5,
+                'lease_status' => 'Active', 'date_start' => '2026-12-04']);
+            DB::table('sys_pm_debtors_invoices')->insert(array_replace($water, ['id' => 5, 'tenant_id' => 11, 'lease_id' => 3,
+                'item_type_id' => 3, 'total_amount' => 3000, 'reference_number' => 'SERVICE-5']));
+        }
+
+        $generator = new class
+        {
+            use ReturnsRentLinesTrait, ReturnsSummaryTrait;
+
+            public function run(): void
+            {
+                $this->insertRentLines('202612', '2026-12-01', '05-Dec-2026', 100, 1, 'December', 2026, 2);
+                $this->insertMainReturnSummariesLegacy('202612', 2026, 12, 'December', 'Test', 2);
+            }
+        };
+        $generator->run();
+        $return = ReturnSummary::where('property_code', 'P2')->sole();
+        $return->update(['approved_status' => 1]);
+        DB::table('sys_pm_debtors_invoices')->where('id', 3)->update(['current_balance' => 0]);
+        $lines = ReturnClient::forReturn($return->return_code);
+        $service = app(ReturnStatementService::class);
+        $data = $service->statement($return->fresh(), $lines, collect());
+
+        $this->assertCount(1, $data['tenantRows']);
+        $this->assertSame($occupant, $data['tenantRows'][0]['tenant_name']);
+        $this->assertSame(2000.0, $data['tenantRows'][0]['water_bill']);
+        $this->assertSame($relet ? 3000.0 : 0.0, $data['tenantRows'][0]['service_charge']);
+        $this->assertSame($relet ? 5000.0 : 2000.0, (float) $return->net_amount);
+        $note = 'Unit 1 – Former tenant Alex. Water bill KES 2,000.00 included in this return. Rent KES 8,000.00 outstanding.';
+        $this->assertSame([$note], $data['narrations']);
+        $rent = $service->statement($return, $lines, collect(), ReturnStatementService::PART_RENT);
+        $utility = $service->statement($return, $lines, collect(), ReturnStatementService::PART_UTILITY);
+        $this->assertStringNotContainsString('Water bill', $rent['narrations'][0]);
+        $this->assertStringNotContainsString('Rent KES', $utility['narrations'][0]);
+
+        $html = view('property.processed-returns.partials.statement', $data + ['return' => $return])->render();
+        $this->assertGreaterThan(strpos($html, 'Deductions, opening balance'), strpos($html, $note));
+        $pdf = view('property.processed-returns.pdf', $data + ['return' => $return, 'exportInfo' => [
+            'title' => 'December 2026', 'type' => 'MAINRETURN'], 'signoff' => []])->render();
+        $this->assertStringContainsString($note, $pdf);
+        $this->assertGreaterThan(strpos($pdf, 'DEDUCTIONS, OPENING BALANCE'), strpos($pdf, $note));
+        $book = app(ReturnStatementExport::class)->build($return, $data, [
+            'title' => 'December 2026', 'property_label' => 'P2', 'landlord_label' => 'Landlord', 'period' => '12/2026'], []);
+        $this->assertContains($note, array_column($book->getActiveSheet()->toArray(), 0));
+    }
+}
