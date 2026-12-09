@@ -46,4 +46,5 @@
             </div>
         </section>
     </div>
+    @include('property.processed-returns.partials.statement-narrations')
 </div>

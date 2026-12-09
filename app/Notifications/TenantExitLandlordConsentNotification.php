@@ -33,6 +33,12 @@ class TenantExitLandlordConsentNotification extends Notification implements Shou
         $this->encryptedId = $encryptedId;
     }
 
+    // Suppress consent emails that were already queued before this requirement was removed.
+    public function shouldSend($notifiable, string $channel): bool
+    {
+        return false;
+    }
+
     /**
      * Deliver this notification by email only — landlords have no in-app account.
      */

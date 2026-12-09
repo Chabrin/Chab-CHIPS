@@ -535,7 +535,7 @@
                     <span class="badge rounded-pill" style="background:#ede9fe;color:#6d28d9;">Step 4 — Settlement: auto-computed breakdown</span>
                     <span class="badge rounded-pill" style="background:#fee2e2;color:#b91c1c;">Step 5 · Submit proposal for financial review</span>
                 </div>
-                <p class="mb-0 mt-1 text-muted">Outcome: <strong class="text-success">Refund to Tenant</strong>, <strong class="text-danger">Invoice to Tenant</strong>, or <strong class="text-secondary">Zero Balance</strong>.</p>
+                <p class="mb-0 mt-1 text-muted">Outcome: <strong class="text-success">Refund to Tenant</strong>, <strong class="text-danger">Amount Owed by Tenant</strong>, or <strong class="text-secondary">Zero Balance</strong>.</p>
             </div>
         </div>
 
@@ -1436,7 +1436,7 @@ function unlockProcess2(data, er) {
     const settlement = er.settlement || data.settlement || null;
     if (settlement && settlement.settled_at) {
         const stStatus = Number(settlement.current_status_id);
-        const typeLabel = settlement.settlement_type || '';
+        const typeLabel = settlement.settlement_type === 'Invoice to Tenant' ? 'Amount Owed by Tenant' : (settlement.settlement_type || '');
         const bal = parseFloat(settlement.settlement_balance || 0).toLocaleString('en', {minimumFractionDigits:2});
 
         $('#p2Chk-finalise').removeClass('d-none');
@@ -1549,7 +1549,7 @@ function computeSettlement() {
     if (balance > 0.005) {
         $('#settlType').text('Refund to Tenant').removeClass('bg-danger bg-secondary').addClass('bg-success');
     } else if (balance < -0.005) {
-        $('#settlType').text('Invoice to Tenant').removeClass('bg-success bg-secondary').addClass('bg-danger');
+        $('#settlType').text('Amount Owed by Tenant').removeClass('bg-success bg-secondary').addClass('bg-danger');
     } else {
         $('#settlType').text('Zero Balance').removeClass('bg-success bg-danger').addClass('bg-secondary');
     }
@@ -2028,7 +2028,8 @@ $('#settlementForm').on('submit', function (e) {
                 $('#settlementDoneView').removeClass('d-none');
                 $('#finaliseSettlementForm').addClass('d-none');
                 const stBal = Number(res.computed.settlement_balance).toLocaleString('en', {minimumFractionDigits:2});
-                showSettlementPending(res.computed.settlement_type, stBal, res.review_url);
+                const outcome = res.computed.settlement_type === 'Invoice to Tenant' ? 'Amount Owed by Tenant' : res.computed.settlement_type;
+                showSettlementPending(outcome, stBal, res.review_url);
             } else toastr.error(res.message || 'Failed to submit settlement.');
         },
         error: xhr => toastr.error(xhr.responseJSON?.message || 'Failed to submit settlement.')

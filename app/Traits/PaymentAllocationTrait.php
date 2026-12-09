@@ -2,6 +2,7 @@
 
 namespace App\Traits;
 
+use App\Models\TenantAccountTransaction;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
@@ -40,6 +41,7 @@ trait PaymentAllocationTrait
      * recoveries (Paid Owner, Sat Deposit, Overpaid, Absconded, Paid Vacant) already paid off it. A recovery pays the
      * invoice down and credits the tenant but writes no allocation row (no money came in), so without the second
      * subtraction a later payment would be allocated against the full invoice and push its balance back up.
+     * Exit deposit credits are also non-cash and come off the balance before allocating a later payment.
      * Both balances are recalculated fresh on each call so it is safe to call sequentially.
      */
     protected function calculateInvoiceBalance(int $invoiceId, float $invoiceTotalAmount): float
@@ -54,7 +56,10 @@ trait PaymentAllocationTrait
             ->whereIn('type_id', DB::table('sys_set_transactions_types')->whereIn('item_code', array_keys(\App\Services\RecoveryService::REASONS))->select('id'))
             ->sum('amount');
 
-        return $recovered > 0 ? round($invoiceTotalAmount - $allocated - $recovered, 2) : $invoiceTotalAmount - $allocated;
+        $depositApplied = (float) TenantAccountTransaction::exitDepositCredits()->where('invoice_id', $invoiceId)->sum('credit_amount');
+        $balance = $invoiceTotalAmount - $allocated - $recovered - $depositApplied;
+
+        return $recovered > 0 || $depositApplied > 0 ? round($balance, 2) : $balance;
     }
 
     // ─────────────────────────────────────────────────────────────────────────

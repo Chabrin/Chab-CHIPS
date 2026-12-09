@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\RecoveryService;
+use App\Services\TenantExitAccountService;
 use Illuminate\Http\Request;
 use App\Models\ConfirmationLog;
 use App\Models\DebtorInvoice;
@@ -721,12 +722,11 @@ class PropertyConfirmationController extends Controller
                     });
                 }
                 $recordsTotal = (clone $base)->count();
-                $records = $base->with(['exit.tenant.tenantRecord', 'exit.property', 'settledBy', 'consents'])
+                $records = $base->with(['exit.tenant.tenantRecord', 'exit.property', 'settledBy'])
                     ->orderBy('settled_at', 'desc')
                     ->skip($start)->take($length)
                     ->get()
                     ->map(function ($settlement) {
-                        $latestConsent = $settlement->consents->sortByDesc('id')->first();
                         return [
                             'id' => $settlement->id,
                             'encrypted_id' => Crypt::encrypt($settlement->id),
@@ -736,7 +736,6 @@ class PropertyConfirmationController extends Controller
                             'settlement_balance' => number_format($settlement->settlement_balance ?? 0, 2),
                             'submitted_by' => $settlement->settledBy->name ?? '-',
                             'submitted_at' => $settlement->settled_at ? $settlement->settled_at->format('d-m-Y H:i') : '-',
-                            'consent_pending' => (bool) ($latestConsent && $latestConsent->isPending()),
                         ];
                     });
                 break;
@@ -1002,6 +1001,7 @@ class PropertyConfirmationController extends Controller
             $reviews = app(\App\Services\TenantExitReviewService::class);
             $review = \Illuminate\Support\Facades\Schema::hasTable('tenant_exit_reviews')
                 ? $exit->vacancyReview()->lockForUpdate()->first() : null;
+            $exit->setRelation('vacancyReview', $review);
             $actor = Auth::user();
             $director = $decision && $reviews->isDirector($actor);
             if ($review && !$decision) {
@@ -1018,6 +1018,9 @@ class PropertyConfirmationController extends Controller
                 return $reason;
             }
 
+            $accounts = app(TenantExitAccountService::class);
+            $leaseId = $accounts->leaseId($exit);
+            $arrearsInvoices = $accounts->lockArrearsInvoices($exit, $leaseId);
             $calculated = $this->computeTenantExitSettlement($exit, (float) $settlement->other_deductions);
             if ($decision && !hash_equals($settlement->verificationToken($calculated), $decision['verification'])) {
                 return 'The proposed settlement or ledger amounts changed. Review the updated figures and submit again.';
@@ -1028,14 +1031,17 @@ class PropertyConfirmationController extends Controller
                 return null;
             }
             $settlement->fill($calculated);
-            if ($settlement->settlement_type === 'Refund to Tenant' && $settlement->settlement_balance > 0.005) {
-                $blockReason = $this->guardLandlordConsentForRefund($exit, $settlement);
-                if ($blockReason !== null) {
-                    return $blockReason;
-                }
-            }
-
             $refNum = 'EXIT-' . date('Ymd') . '-' . str_pad($settlement->id, 5, '0', STR_PAD_LEFT);
+            $depositAvailable = max(0, round((float) $settlement->deposit_on_record - (float) $settlement->deposit_as_rent_applied, 2));
+            $arrears = (float) $settlement->arrears_amount;
+            $arrearsApplied = min($depositAvailable, $arrears);
+            $arrearsStillDue = $arrears - $arrearsApplied;
+            // Unpaid arrears stay on their existing invoices or statement. Invoice only new charges.
+            $newChargesDue = $settlement->settlement_type === 'Invoice to Tenant'
+                ? max(0, round((float) $settlement->settlement_balance - $arrearsStillDue, 2))
+                : 0;
+
+            $accounts->applyArrearsCredit($exit, $leaseId, $arrearsInvoices, $arrearsApplied, $refNum, $actor->id);
 
             if ($settlement->settlement_type === 'Refund to Tenant' && $settlement->settlement_balance > 0.005) {
                 \App\Models\TenantAccountTransaction::create([
@@ -1052,6 +1058,7 @@ class PropertyConfirmationController extends Controller
                     'tenant_id'         => $settlement->tenant_id,
                     'property_id'       => $exit->property_id,
                     'unit_id'           => $exit->unit_id,
+                    'lease_id'          => $leaseId,
                     'current_status_id' => 1,
                     'entry_by'          => Auth::id(),
                 ]);
@@ -1061,11 +1068,10 @@ class PropertyConfirmationController extends Controller
                     'tenant_id'     => $settlement->tenant_id,
                     'refund_amount' => $settlement->settlement_balance,
                     'refund_notes'  => $settlement->notes ?? 'Exit settlement refund',
-                    'refunded_by'   => Auth::id(),
-                    'refunded_at'   => now(),
+                    'approved_at'   => now(),
                 ]);
 
-            } elseif ($settlement->settlement_type === 'Invoice to Tenant' && $settlement->settlement_balance > 0.005) {
+            } elseif ($newChargesDue > 0) {
                 $invoice = DebtorInvoice::create([
                     'date_time'         => now(),
                     'date_due'          => now()->addDays(30),
@@ -1073,10 +1079,11 @@ class PropertyConfirmationController extends Controller
                     'tenant_id'         => $settlement->tenant_id,
                     'property_id'       => $exit->property_id,
                     'unit_id'           => $exit->unit_id,
+                    'lease_id'          => $leaseId,
                     'reference_number'  => $refNum,
-                    'narration'         => 'Exit settlement — balance due after deposit deductions',
-                    'total_amount'      => $settlement->settlement_balance,
-                    'current_balance'   => $settlement->settlement_balance,
+                    'narration'         => 'Exit settlement - new charges not covered by the deposit',
+                    'total_amount'      => $newChargesDue,
+                    'current_balance'   => $newChargesDue,
                     'current_status_id' => 1,
                     'created_by'        => Auth::id(),
                     'created_date'      => now(),
@@ -1084,15 +1091,16 @@ class PropertyConfirmationController extends Controller
 
                 \App\Models\TenantAccountTransaction::create([
                     'date_time'         => now(),
-                    'narration'         => 'Exit settlement — amount due from tenant after deposit deductions',
+                    'narration'         => 'Exit settlement - new charges not covered by the deposit',
                     'dr_cr'             => 'DR',
-                    'debit_amount'      => $settlement->settlement_balance,
+                    'debit_amount'      => $newChargesDue,
                     'credit_amount'     => 0,
                     'invoice_number'    => $refNum,
                     'invoice_id'        => $invoice->id,
                     'tenant_id'         => $settlement->tenant_id,
                     'property_id'       => $exit->property_id,
                     'unit_id'           => $exit->unit_id,
+                    'lease_id'          => $leaseId,
                     'current_status_id' => 1,
                     'entry_by'          => Auth::id(),
                 ]);
@@ -1141,12 +1149,12 @@ class PropertyConfirmationController extends Controller
             }
 
             // Record how the deposit was split (ARREARS and REPAIRS portions)
-            $arrearsAmt = (float) $settlement->arrears_amount;
-            $repairsAmt = (float) $settlement->inspection_damage + (float) $settlement->cleaning_cost;
-            if ($arrearsAmt > 0.005) {
+            $repairsAmt = min((float) $settlement->inspection_damage + (float) $settlement->cleaning_cost,
+                round($depositAvailable - $arrearsApplied, 2));
+            if ($arrearsApplied > 0) {
                 \App\Models\DepositApplication::updateOrCreate(
                     ['exit_id' => $exit->id, 'type' => 'ARREARS'],
-                    ['tenant_id' => $settlement->tenant_id, 'amount' => $arrearsAmt]
+                    ['tenant_id' => $settlement->tenant_id, 'amount' => $arrearsApplied]
                 );
             }
             if ($repairsAmt > 0.005) {
@@ -1192,125 +1200,6 @@ class PropertyConfirmationController extends Controller
 
             return null;
         });
-    }
-
-    /**
-     * Gate the "landlord's payout gets docked to cover this tenant refund" step: refuse
-     * to proceed until the landlord has actually consented via the signed-email-link
-     * flow (mirrors ClientAdvanceController's advance-approval pattern), rather than the
-     * staff self-attested checkbox this used to rely on. Returns null once a matching,
-     * approved consent is on file (safe to proceed), or a block reason otherwise —
-     * (re)sending the consent request as a side effect when none is currently
-     * outstanding for this exact amount.
-     */
-    private function guardLandlordConsentForRefund(\App\Models\TenantExit $exit, \App\Models\TenantExitSettlement $settlement): ?string
-    {
-        $consent = \App\Models\TenantExitLandlordConsent::where('exit_id', $exit->id)->latest('id')->first();
-        $amountMatches = $consent && abs((float) $consent->refund_amount - (float) $settlement->settlement_balance) < 0.01;
-
-        if ($consent && $amountMatches && $consent->isApproved()) {
-            return null;
-        }
-
-        if ($consent && $amountMatches && $consent->isPending()) {
-            return 'Awaiting the landlord\'s response to the refund consent request sent on '
-                . $consent->requested_at->format('d M Y') . ' — this settlement cannot be approved until they respond.';
-        }
-
-        $this->requestLandlordConsentForExit($exit, $settlement);
-
-        return 'This refund would be funded from the landlord\'s payout. A consent request has been emailed to the landlord — this settlement cannot be approved until they respond.';
-    }
-
-    /**
-     * Create a fresh landlord consent request for this exit's refund and email the
-     * landlord a signed, no-login link to approve or reject it.
-     *
-     * @param \App\Models\TenantExit $exit
-     * @param \App\Models\TenantExitSettlement $settlement
-     */
-    private function requestLandlordConsentForExit(\App\Models\TenantExit $exit, \App\Models\TenantExitSettlement $settlement): void
-    {
-        $landlordId = \App\Models\Unit::find($exit->unit_id)?->client_id
-            ?? \App\Models\Property::find($exit->property_id)?->client_id;
-
-        if (!$landlordId) {
-            Log::error('Cannot request landlord consent for exit refund — no landlord resolvable', ['exit_id' => $exit->id]);
-            return;
-        }
-
-        $consent = \App\Models\TenantExitLandlordConsent::create([
-            'exit_id' => $exit->id,
-            'settlement_id' => $settlement->id,
-            'landlord_id' => $landlordId,
-            'tenant_id' => $settlement->tenant_id,
-            'refund_amount' => $settlement->settlement_balance,
-            'current_status_id' => 1,
-            'requested_by' => Auth::id(),
-            'requested_at' => now(),
-        ]);
-
-        $this->sendLandlordConsentNotification($consent);
-    }
-
-    /**
-     * Email the given consent request's landlord the signed review link, logging
-     * a warning rather than throwing if there's no email on file or delivery fails.
-     * Shared by the initial request and the staff-triggered resend.
-     *
-     * @param \App\Models\TenantExitLandlordConsent $consent
-     */
-    private function sendLandlordConsentNotification(\App\Models\TenantExitLandlordConsent $consent): void
-    {
-        $landlord = \App\Models\Client::find($consent->landlord_id);
-        if ($landlord && $landlord->email_address) {
-            try {
-                $landlord->notify(new \App\Notifications\TenantExitLandlordConsentNotification($consent, Crypt::encrypt($consent->id)));
-            } catch (\Exception $e) {
-                Log::warning('Failed to send tenant exit landlord consent notification', ['consent_id' => $consent->id, 'error' => $e->getMessage()]);
-            }
-        } else {
-            Log::warning('Landlord has no email on file — cannot send exit refund consent request', ['consent_id' => $consent->id, 'landlord_id' => $consent->landlord_id]);
-        }
-    }
-
-    /**
-     * Resend the landlord consent-request email for a Tenant Exit Settlement that's
-     * still awaiting a response — e.g. the first email never arrived, or the
-     * landlord lost it. Reuses the existing pending consent record (same amount,
-     * same landlord) rather than creating a new one, just refreshing its
-     * requested_at/requested_by and re-sending with a freshly-signed link.
-     *
-     * @param int $id
-     */
-    public function resendLandlordConsent(Request $request, $id)
-    {
-        $settlement = \App\Models\TenantExitSettlement::findOrFail($id);
-        $reviewed = \Illuminate\Support\Facades\Schema::hasTable('tenant_exit_reviews') && $settlement->exit->vacancyReview()->exists();
-        if ($reviewed) {
-            abort_unless(app(\App\Services\TenantExitReviewService::class)->canReconcile($request->user()), 403);
-        }
-        try {
-            $consent = \App\Models\TenantExitLandlordConsent::where('exit_id', $settlement->exit_id)->latest('id')->first();
-
-            if (!$consent || !$consent->isPending()) {
-                $message = 'No pending consent request found for this settlement.';
-                return $request->expectsJson() ? response()->json(['success' => false, 'error' => $message], 422)
-                    : back()->withErrors(['settlement' => $message]);
-            }
-
-            $consent->requested_by = Auth::id();
-            $consent->requested_at = now();
-            $consent->save();
-
-            $this->sendLandlordConsentNotification($consent);
-
-            $message = 'Consent request resent to the landlord.';
-            return $request->expectsJson() ? response()->json(['success' => true, 'message' => $message]) : back()->with('success', $message);
-        } catch (\Exception $e) {
-            Log::error('Error resending tenant exit landlord consent: ' . $e->getMessage());
-            return response()->json(['success' => false, 'error' => 'Failed to resend consent request'], 500);
-        }
     }
 
     public function reject(Request $request, $id)

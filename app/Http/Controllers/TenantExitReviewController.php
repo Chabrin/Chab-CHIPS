@@ -32,7 +32,7 @@ class TenantExitReviewController extends Controller
     {
         $user = $request->user();
         abort_unless($this->reviews->visibleTo($user)->whereKey($review->id)->exists(), 403);
-        $review->load(['exit.tenant', 'exit.property' => fn ($property) => $property->withoutGlobalScopes(), 'exit.unit', 'exit.settlement.consents', 'preparer', 'lease']);
+        $review->load(['exit.tenant', 'exit.property' => fn ($property) => $property->withoutGlobalScopes(), 'exit.unit', 'exit.settlement', 'preparer', 'lease']);
         $events = DB::table('tenant_exit_review_events as e')->leftJoin('josya_users as u', 'u.id', '=', 'e.actor_id')
             ->where('e.review_id', $review->id)->orderBy('e.id')
             ->get(['e.stage', 'e.action', 'e.notes', 'e.details', 'e.created_at', 'u.name']);

@@ -2,6 +2,7 @@
 
 namespace Tests\Unit;
 
+use App\Models\TenantAccountTransaction;
 use App\Traits\PaymentAllocationTrait;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -22,6 +23,12 @@ class PaymentAllocationRecoveriesTest extends TestCase
             $table->integer('invoice_id');
             $table->integer('payment_id');
             $table->decimal('amount_allocated', 19, 4)->default(0);
+        });
+        Schema::create('sys_pm_tenants_accounts_trans', function ($table) {
+            $table->integer('invoice_id');
+            $table->integer('current_status_id');
+            $table->string('pay_for');
+            $table->decimal('credit_amount', 19, 4);
         });
         Schema::create('sys_set_transactions_types', function ($table) {
             $table->integer('id');
@@ -102,6 +109,16 @@ class PaymentAllocationRecoveriesTest extends TestCase
         $this->recovery(33, 1000, 41);
 
         $this->assertEquals(8000.0, $this->balance(500, 8000));
+    }
+
+    public function test_a_later_payment_uses_the_balance_after_the_exit_deposit_credit(): void
+    {
+        DB::table('sys_pm_tenants_accounts_trans')->insert([
+            ['invoice_id' => 500, 'current_status_id' => 1, 'pay_for' => TenantAccountTransaction::EXIT_DEPOSIT_CREDIT, 'credit_amount' => 15000],
+            ['invoice_id' => 500, 'current_status_id' => 2, 'pay_for' => TenantAccountTransaction::EXIT_DEPOSIT_CREDIT, 'credit_amount' => 500],
+        ]);
+
+        $this->assertSame(1000.0, $this->balance(500, 16000));
     }
 
     public function test_a_recovery_of_another_type_does_not_count(): void
