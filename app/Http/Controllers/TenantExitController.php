@@ -434,6 +434,8 @@ class TenantExitController extends Controller
             'exit_notes'          => 'nullable|string|max:2000',
         ]);
 
+        abort_unless(app(TenantExitReviewService::class)->canEditPreparation($validated['property_id'], $request->user()), 403);
+
         DB::beginTransaction();
         try {
             Client::withoutGlobalScopes()->lockForUpdate()->findOrFail($validated['tenant_id']);
@@ -522,6 +524,8 @@ class TenantExitController extends Controller
             'inspected_by_name'   => 'nullable|string|max:255',
         ]);
 
+        $this->authorizePreparation($request, $validated);
+
         DB::beginTransaction();
         try {
             $photoPaths = [];
@@ -592,6 +596,8 @@ class TenantExitController extends Controller
             'mobile_number'  => 'required_if:comm_type,SMS,Both|nullable|string|max:20',
             'template_used'  => 'nullable|string|max:100',
         ]);
+
+        $this->authorizePreparation($request, $validated);
 
         DB::beginTransaction();
         try {
@@ -1234,6 +1240,8 @@ class TenantExitController extends Controller
             'reason'        => 'nullable|string|max:1000',
         ]);
 
+        $this->authorizePreparation($request, $validated);
+
         try {
             // Update the intended_exit_date on the exit record
             TenantExit::where('id', $validated['exit_id'])->update([
@@ -1298,6 +1306,8 @@ class TenantExitController extends Controller
             'unit_status_found' => 'required|in:Occupied,Partially Cleared,Fully Cleared/Empty,Fully Cleared,Empty',
             'notes'             => 'nullable|string|max:2000',
         ]);
+
+        $this->authorizePreparation($request, $validated);
 
         try {
             TenantExitFieldVisit::create(array_merge($validated, ['created_by' => Auth::id()]));
@@ -1404,6 +1414,8 @@ class TenantExitController extends Controller
             'deposit_as_rent'           => 'required|boolean',
             'deposit_as_rent_approved'  => 'nullable|boolean',
         ]);
+
+        $this->authorizePreparation($request, $validated);
 
         DB::beginTransaction();
         try {
@@ -1529,7 +1541,8 @@ class TenantExitController extends Controller
                 $exit = TenantExit::lockForUpdate()->findOrFail($validated['exit_id']);
                 $reviews = app(TenantExitReviewService::class);
                 $review = Schema::hasTable('tenant_exit_reviews') ? $exit->vacancyReview : null;
-                if ($review && !$reviews->canPrepare($exit, $request->user())) {
+                $canPrepare = $review ? $reviews->canPrepare($exit, $request->user()) : $reviews->canEditPreparation($exit->property_id, $request->user());
+                if (!$canPrepare) {
                     return response()->json(['success' => false, 'message' => 'The assigned Field Officer or a Director must submit the proposed settlement.'], 403);
                 }
 
@@ -1586,5 +1599,15 @@ class TenantExitController extends Controller
             Log::error('TenantExit: saveSettlement — ' . $e->getMessage());
             return response()->json(['success' => false, 'message' => 'Failed to save settlement'], 500);
         }
+    }
+
+    private function authorizePreparation(Request $request, array $data): void
+    {
+        $exit = TenantExit::query()
+            ->when(isset($data['tenant_id']), fn ($query) => $query->where('tenant_id', $data['tenant_id']))
+            ->when(isset($data['unit_id']), fn ($query) => $query->where('unit_id', $data['unit_id']))
+            ->findOrFail($data['exit_id']);
+
+        abort_unless(app(TenantExitReviewService::class)->canEditPreparation($exit->property_id, $request->user()), 403);
     }
 }

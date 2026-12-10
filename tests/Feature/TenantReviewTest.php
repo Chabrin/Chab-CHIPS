@@ -967,6 +967,7 @@ class TenantReviewTest extends TestCase
         $this->assertSame(2, $version->number);
         $source = preg_replace('/^@extends.*\R/', '', file_get_contents(resource_path('views/property/tenant-reviews/setup.blade.php')), 1);
         $html = \Illuminate\Support\Facades\Blade::render($source."\n@yield('content')", [
+            'canManageWorkflows' => true,
             'version' => $version, 'roles' => DB::table('cb_roles')->get(),
             'history' => \App\Models\TenantReviewWorkflowVersion::with('author')->get(),
             'errors' => new \Illuminate\Support\ViewErrorBag(),

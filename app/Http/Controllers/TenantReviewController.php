@@ -94,14 +94,20 @@ class TenantReviewController extends Controller
 
     public function setup(Request $request)
     {
-        abort_unless($this->workflows->canManage($request->user()), 403);
+        $canManageWorkflows = $this->workflows->canManage($request->user());
+        abort_unless($canManageWorkflows || app(\App\Services\TenantExitReviewService::class)->canViewSetup($request->user()), 403);
+        if (!$canManageWorkflows) {
+            return view('property.tenant-reviews.setup', compact('canManageWorkflows'));
+        }
+
         $version = $this->workflows->current();
         $roles = DB::table('cb_roles')->orderBy('display_name')->get(['id', 'name', 'display_name']);
         $history = \App\Models\TenantReviewWorkflowVersion::with('author')->orderByDesc('number')->get();
         $returnSetup = app(\App\Services\ReturnApprovalSetupService::class);
         $returnVersion = $returnSetup->available() ? $returnSetup->current() : null;
         $returnHistory = $returnVersion ? \App\Models\ReturnApprovalWorkflowVersion::with('author')->orderByDesc('number')->get() : collect();
-        return view('property.tenant-reviews.setup', compact('version', 'roles', 'history', 'returnVersion', 'returnHistory'));
+        return view('property.tenant-reviews.setup', compact('version', 'roles', 'history', 'returnVersion', 'returnHistory',
+            'canManageWorkflows'));
     }
 
     public function publish(Request $request)

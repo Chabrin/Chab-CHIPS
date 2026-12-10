@@ -68,7 +68,8 @@ class TenantExitReviewTest extends TestCase
             DB::statement("CREATE TABLE {$name} ({$columns})");
         }
         DB::table('cb_modules')->insert(['id' => 1, 'module_name' => 'Approval Control']);
-        foreach ([1 => 'field_officer', 2 => 'zone_manager', 3 => 'internal_auditor', 4 => 'accountant', 5 => 'zone_manager', 6 => 'directors'] as $id => $role) {
+        foreach ([1 => 'field_officer', 2 => 'zone_manager', 3 => 'internal_auditor', 4 => 'accountant',
+            5 => 'zone_manager', 6 => 'directors', 7 => 'assistant_internal_auditor', 8 => 'property_manager'] as $id => $role) {
             DB::table('josya_users')->insert(['id' => $id, 'name' => "User {$id}"]);
             DB::table('cb_roles')->insert(['id' => $id, 'name' => $role, 'display_name' => $role]);
             DB::table('cb_role_user')->insert(['role_id' => $id, 'user_id' => $id]);
@@ -84,6 +85,48 @@ class TenantExitReviewTest extends TestCase
             'lease_status' => 'Active', 'date_start' => '2026-11-01', 'current_status_id' => 5, 'open_ended' => true]);
         DB::table('cb_tenant_exits')->insert(['id' => 1, 'tenant_id' => 10, 'property_id' => 1, 'unit_id' => 1,
             'current_status_id' => 1, 'exit_reason' => 'End of Lease']);
+    }
+
+    public function test_assistant_auditor_can_view_setup_while_the_original_approval_sequence_applies(): void
+    {
+        DB::table('cb_sub_modules')->insert(['id' => 10, 'sub_module_url' => '/approvals/setup']);
+        DB::table('cb_sub_module_permissions')->insert([
+            ['role_id' => 7, 'sub_module_id' => 10],
+            ['role_id' => 7, 'sub_module_id' => 1],
+        ]);
+
+        $service = app(TenantExitReviewService::class);
+        $this->assertTrue($service->canViewSetup(User::find(7)));
+        $request = Request::create('/approvals/setup');
+        $request->setUserResolver(fn () => User::find(7));
+        $view = app(\App\Http\Controllers\TenantReviewController::class)->setup($request);
+        $source = preg_replace('/^@extends.*\R/', '', file_get_contents(resource_path('views/property/tenant-reviews/setup.blade.php')), 1);
+        $html = \Illuminate\Support\Facades\Blade::render($source."\n@yield('content')", $view->getData() + [
+            'errors' => new \Illuminate\Support\ViewErrorBag(),
+        ], true);
+        $this->assertStringContainsString('Tenant Exit Approval', $html);
+        $this->assertStringContainsString('Gives final vacancy approval and releases the unit', $html);
+        $this->assertStringNotContainsString('Assistant Internal Auditor', $html);
+        $this->assertStringNotContainsString('Publish New Version', $html);
+        $this->assertStringNotContainsString('Client Returns Approval', $html);
+
+        $review = $this->submit($service);
+        $service->decide($review, User::find(2), ['revision' => 1, 'stage' => TenantExitReview::ZONE_MANAGER, 'action' => 'approve']);
+        $review->refresh();
+        $this->assertSame(TenantExitReview::AUDITOR, $review->stage);
+        $this->assertFalse($service->canDecide($review, User::find(7)));
+        $this->assertFalse($service->canReconcile(User::find(7)));
+    }
+
+    public function test_auditor_menu_access_does_not_grant_preparation_actions(): void
+    {
+        $service = app(TenantExitReviewService::class);
+        $this->assertTrue($service->canEditPreparation(1, User::find(8)));
+        $this->assertFalse($service->canPrepare(TenantExit::find(1), User::find(8)));
+        $this->actingAs(User::find(7))->postJson(route('tenant.exit.date-change'), [
+            'exit_id' => 1, 'previous_date' => '2026-12-05', 'new_date' => '2026-12-06',
+        ])->assertForbidden();
+        $this->postJson(route('tenant.exit.settlement'), ['exit_id' => 1])->assertForbidden();
     }
 
     public function test_accounts_receives_the_handover_before_the_unit_is_released(): void
