@@ -8,9 +8,9 @@
  *   php scripts/salary-advance-test-setup.php prepare [--users=2,1643] [--no-passwords] [--apply]
  *       sets the test password (Test@12345) on the logins used in the test plan (or only on the user ids after --users=, or on none with
  *       --no-passwords), and gives the Senior Field Officer role the
- *       "My Salary Advancements" menu so the supervisors George and Hawa can open it
+ *       "My Salary Advancements" menu so the field supervisors can open it
  *   php scripts/salary-advance-test-setup.php reliever on [--apply]
- *       puts George and Hawa (the supervisors) on approved leave from today for 3 days, with Mark as the relief colleague
+ *       puts the two field supervisors (staff 7 and 295) on approved leave from today for 3 days, with a Director (staff 182) as the relief colleague
  *   php scripts/salary-advance-test-setup.php reliever off [--apply]
  *       takes that leave away again
  *   php scripts/salary-advance-test-setup.php reset [--apply]
@@ -43,10 +43,10 @@ if (!in_array($command, ['prepare', 'reliever', 'reset'], true) || ($command ===
 
 const TEST_PASSWORD = 'Test@12345';
 const LEAVE_NOTE = 'SALARY ADVANCE TEST';
-// George and Hawa supervise the field staff; Mark is a Director with his own login and a current staff record
+// Staff 7 and 295 supervise the field staff; staff 182 is a Director with their own login and a current staff record
 const SUPERVISOR_STAFF = [7, 295];
 const RELIEVER_STAFF = 182;
-// The logins in the test plan: George, Hawa, Mark, Amos Ondari (a second Director), the HR Manager and the Accountant
+// The logins in the test plan: the two field supervisors, the Director who is the reliever, a second Director, the HR Manager and the Accountant
 const TEST_LOGINS = [2, 1643, 1598, 1605, 1635, 1647];
 
 echo ($apply ? "APPLYING to the local database\n" : "DRY RUN (nothing is kept; add --apply to keep it)\n") . str_repeat('-', 70) . "\n";
