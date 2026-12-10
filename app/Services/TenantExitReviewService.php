@@ -15,6 +15,10 @@ use Illuminate\Validation\ValidationException;
 
 class TenantExitReviewService
 {
+    public const ASSISTANT_AUDITORS = ['assistant_internal_auditor', 'assistant_auditor', 'Assistant Internal Auditor', 'Assistant Auditor'];
+    public const ACCOUNTS_ROLES = ['accounts', 'accountant', 'Accounts', 'Accountant'];
+    public const PREPARATION_SUPPORT_ROLES = ['senior_field_officer', 'Senior Field Officer', 'property_manager', 'Property Manager'];
+
     public const ACCOUNTS_OUTCOMES = [
         'adjusted' => 'Charges adjusted or posted',
         'retained' => 'Existing charges confirmed',
@@ -24,7 +28,7 @@ class TenantExitReviewService
     public function canReconcile(User $user): bool
     {
         return $this->isDirector($user)
-            || (!$user->block && $this->hasRole($user, ['accounts', 'accountant', 'Accounts', 'Accountant'])
+            || (!$user->block && $this->hasRole($user, self::ACCOUNTS_ROLES)
                 && TenantReviewAccess::permissionGranted($user, TenantExitReview::ACCOUNTS_PERMISSION));
     }
 
@@ -35,15 +39,38 @@ class TenantExitReviewService
 
     public function canPrepare(TenantExit $exit, User $user): bool
     {
+        return $this->canPrepareProperty($exit->property_id, $user);
+    }
+
+    public function canEditPreparation(int $propertyId, User $user): bool
+    {
+        return $this->canPrepareProperty($propertyId, $user)
+            || (!$user->block && $this->hasRole($user, self::PREPARATION_SUPPORT_ROLES));
+    }
+
+    private function canPrepareProperty(int $propertyId, User $user): bool
+    {
         return $this->isDirector($user)
             || (!$user->block && $this->hasRole($user, ['field_officer', 'Field Officer'])
-                && $this->assignedStaff($user, DB::table('sys_pm_properties')->where('id', $exit->property_id)->value('field_officer_id')));
+                && $this->assignedStaff($user, DB::table('sys_pm_properties')->where('id', $propertyId)->value('field_officer_id')));
     }
 
     public function canViewAll(User $user): bool
     {
         return !$user->block && ($this->hasRole($user, ['internal_auditor', 'Internal Auditor', 'directors', 'Directors'])
             || $this->canReconcile($user));
+    }
+
+    public function canViewSetup(User $user): bool
+    {
+        if ($user->block) {
+            return false;
+        }
+
+        $role = (int) DB::table('cb_role_user')->where('user_id', $user->id)->value('role_id');
+
+        return TenantReviewAccess::roleHasPage($role, TenantReviewAccess::SETUP)
+            && TenantReviewAccess::roleHasPage($role, TenantExitReview::PAGE);
     }
 
     public function visibleTo(User $user)

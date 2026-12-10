@@ -58,7 +58,7 @@ class ReturnStatementService
      */
     public function statement(ReturnSummary $return, Collection $lines, ?Collection $ledgerGaps = null, string $part = self::PART_ALL): array {
         if ($part === self::PART_UTILITY) {
-            return $this->utilityStatement($lines);
+            return $this->withTenantExitSnapshot($return, $this->utilityStatement($lines));
         }
 
         $storedNet = null;
@@ -84,6 +84,56 @@ class ReturnStatementService
         if ($part === self::PART_ALL && str_starts_with((string) $return->return_code, 'RU')) {
             $data['columns'] = $this->columnsFor(self::PART_UTILITY);
             $data['summaryRows'] = array_values(array_filter($data['summaryRows'], fn($row) => in_array($row[0], ['bills', 'service_charge', 'other_payments', 'total_income'], true)));
+        }
+
+        return $this->withTenantExitSnapshot($return, $data);
+    }
+
+    private function withTenantExitSnapshot(ReturnSummary $return, array $data): array {
+        $snapshot = $return->tenant_exit_snapshot ?? [];
+        $rooms = $snapshot['rooms'] ?? [];
+        $data['narrations'] = [];
+
+        foreach ($data['tenantRows'] as &$row) {
+            $unitId = $row['unit_id'] ?? null;
+            if (isset($rooms[$unitId])) {
+                $row['tenant_name'] = $rooms[$unitId]['occupant'];
+                unset($rooms[$unitId]);
+            }
+        }
+        unset($row);
+
+        // Keep a room visible on the main statement when its former tenant has only outstanding invoices.
+        if ($return->return_type === 'MAINRETURN' && $data['part'] !== self::PART_UTILITY && $rooms) {
+            $shown = array_map('strtolower', array_column($data['tenantRows'], 'unit_code'));
+            foreach ($rooms as $room) {
+                $existing = array_search(strtolower($room['room']), $shown, true);
+                if ($existing !== false) {
+                    $data['tenantRows'][$existing]['tenant_name'] = $room['occupant'];
+                    continue;
+                }
+                $row = array_fill_keys(array_diff(array_keys(self::COLUMNS), ['unit_code', 'tenant_name', 'remarks']), 0.0);
+                $data['tenantRows'][] = $row + ['unit_code' => $room['room'], 'tenant_name' => $room['occupant'],
+                    'remarks' => '', 'remarks_line_id' => null];
+            }
+            usort($data['tenantRows'], fn ($a, $b) => strnatcasecmp($a['unit_code'], $b['unit_code']));
+        }
+
+        $notes = collect($snapshot['narrations'] ?? [])->sort(fn ($a, $b) => strnatcasecmp($a['room'], $b['room'])
+            ?: strcasecmp($a['tenant'], $b['tenant']));
+        foreach ($notes as $note) {
+            $parts = $data['part'] === self::PART_ALL ? $note['parts'] : array_intersect_key($note['parts'], [$data['part'] => true]);
+            $details = [];
+            foreach (['included' => ' included in this return', 'outstanding' => ' outstanding'] as $kind => $suffix) {
+                foreach ($parts as $amounts) {
+                    foreach ($amounts[$kind] ?? [] as $item => $amount) {
+                        $details[] = ucfirst(strtolower($item)) . ' KES ' . number_format($amount, 2) . $suffix;
+                    }
+                }
+            }
+            if ($details) {
+                $data['narrations'][] = 'Unit ' . $note['room'] . ' – Former tenant ' . $note['tenant'] . '. ' . implode('. ', $details) . '.';
+            }
         }
 
         return $data;
@@ -189,7 +239,7 @@ class ReturnStatementService
 
             $row = array_fill_keys(array_diff(array_keys(self::COLUMNS), ['unit_code', 'tenant_name', 'remarks']), 0.0);
             $rows[] = $row + ['unit_code' => $room, 'tenant_name' => $tenants[$unit->id]->names ?? '[VACANT]',
-                'remarks' => '', 'remarks_line_id' => null];
+                'unit_id' => $unit->id, 'remarks' => '', 'remarks_line_id' => null];
             $labels[mb_strtolower($room)] = true;
         }
 
@@ -244,9 +294,10 @@ class ReturnStatementService
             if (!isset($rows[$key])) {
                 $rows[$key] = array_merge(array_fill_keys($numeric, 0.0), [
                     'unit_code' => $this->roomLabel($line) ?: '-', 'tenant_name' => '-', 'name_rank' => 3, 'seq' => null,
-                    'remarks' => '', 'remarks_line_id' => null, 'remarks_priority' => null,
+                    'unit_id' => $line->unit_id ?? null, 'remarks' => '', 'remarks_line_id' => null, 'remarks_priority' => null,
                 ]);
             }
+            $rows[$key]['unit_id'] ??= $line->unit_id ?? null;
 
             // The room shows its current tenant, else any named tenant (arrears of a former one), else the vacant label.
             $name = trim((string) ($line->tenant_name ?? ''));

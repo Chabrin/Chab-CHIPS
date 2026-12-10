@@ -633,6 +633,8 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::post('/ajax/reports/accounts/returns-summary',       [AccountsReportsController::class, 'getReturnsSummary'])->name('ajax.reports.accounts.returns-summary');
     Route::post('/ajax/reports/accounts/commission',            [AccountsReportsController::class, 'getCommission'])->name('ajax.reports.accounts.commission');
     Route::post('/ajax/reports/accounts/deposit-refunds',       [AccountsReportsController::class, 'getDepositRefunds'])->name('ajax.reports.accounts.deposit-refunds');
+    Route::post('/reports/accounts/deposit-refunds/{refund}/payment', [AccountsReportsController::class, 'recordDepositRefundPayment'])
+        ->whereNumber('refund')->name('reports.accounts.deposit-refunds.record-payment');
 
     // ── Accounts Reports — Excel exports ───────────────────────────────────────
     Route::post('/reports/accounts/arrears/export',               [AccountsReportsController::class, 'exportArrears'])->name('reports.accounts.arrears.export');
@@ -1642,7 +1644,6 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::post('/property/confirmations/{id}/reject', [PropertyConfirmationController::class, 'reject'])->name('property.confirmations.reject');
     Route::post('/property/confirmations/bulk-approve', [PropertyConfirmationController::class, 'bulkApprove'])->name('property.confirmations.bulk-approve');
     Route::post('/property/confirmations/bulk-reject', [PropertyConfirmationController::class, 'bulkReject'])->name('property.confirmations.bulk-reject');
-    Route::post('/property/confirmations/tenant-exit-settlements/{id}/resend-consent', [PropertyConfirmationController::class, 'resendLandlordConsent'])->name('property.confirmations.tenant-exit-settlements.resend-consent');
     Route::get('/ajax/property/confirmations/landlord-onboarding/list', [PropertyConfirmationController::class, 'landlordOnboardingList'])->name('property.confirmations.landlord-onboarding.list');
     Route::post('/property/confirmations/landlord-onboarding/approve', [PropertyConfirmationController::class, 'landlordOnboardingApprove'])->name('property.confirmations.landlord-onboarding.approve');
     Route::post('/property/confirmations/landlord-onboarding/reject', [PropertyConfirmationController::class, 'landlordOnboardingReject'])->name('property.confirmations.landlord-onboarding.reject');
@@ -1744,13 +1745,10 @@ Route::middleware(['throttle:5,1', 'signed'])->group(function () {
     Route::post('/advances/approve/{encryptedId}', [App\Http\Controllers\ClientAdvanceController::class, 'confirmApproveAdvance'])->name('property.advances.approve.confirm');
 });
 
-// Public tenant-exit landlord consent routes — landlord clicks link from consent-request
-// email (no auth, rate-limited, signature+expiry enforced) to approve/reject having a
-// tenant's refund deducted from their payout. GET renders the review page; POST (from
-// that page's form) records the decision.
+// Already-issued refund consent links explain that no landlord action is required.
 Route::middleware(['throttle:5,1', 'signed'])->group(function () {
-    Route::get('/exit-settlements/consent/{encryptedId}', [App\Http\Controllers\TenantExitLandlordConsentController::class, 'show'])->name('property.exit-consents.show');
-    Route::post('/exit-settlements/consent/{encryptedId}', [App\Http\Controllers\TenantExitLandlordConsentController::class, 'decide'])->name('property.exit-consents.decide');
+    Route::get('/exit-settlements/consent/{encryptedId}', [App\Http\Controllers\TenantExitLandlordConsentController::class, 'retired'])->name('property.exit-consents.show');
+    Route::post('/exit-settlements/consent/{encryptedId}', [App\Http\Controllers\TenantExitLandlordConsentController::class, 'retired'])->name('property.exit-consents.decide');
 });
 
 

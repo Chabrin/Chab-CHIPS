@@ -6,6 +6,8 @@ use Illuminate\Database\Eloquent\Model;
 
 class TenantAccountTransaction extends Model
 {
+    public const EXIT_DEPOSIT_CREDIT = 'Exit Deposit Applied';
+
     protected $table = 'sys_pm_tenants_accounts_trans';
     protected $primaryKey = 'id';
     public $timestamps = false;
@@ -43,6 +45,11 @@ class TenantAccountTransaction extends Model
         'debit_amount' => 'decimal:4',
         'credit_amount' => 'decimal:4',
     ];
+
+    public function scopeExitDepositCredits($query)
+    {
+        return $query->where('current_status_id', 1)->where('pay_for', self::EXIT_DEPOSIT_CREDIT);
+    }
 
     public function tenant()
     {

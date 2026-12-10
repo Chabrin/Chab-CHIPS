@@ -13,6 +13,7 @@ use App\Exports\GenericReportExport;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use App\Services\ErrorDispatcher;
 use App\Services\RecoveryReportService;
+use App\Services\TenantExitReviewService;
 use App\Models\TenantPayment;
 use App\Models\TenantAccountTransaction;
 use App\Models\DebtorInvoice;
@@ -21,6 +22,10 @@ use App\Models\ProcessedReturn;
 use App\Models\Client;
 use App\Models\Property;
 use App\Models\TenantExit;
+use App\Models\TenantExitDepositRefund;
+use App\Models\PaymentVoucherHeader;
+use Illuminate\Support\Collection;
+use Illuminate\Validation\ValidationException;
 
 class AccountsReportsController extends Controller
 {
@@ -1895,159 +1900,158 @@ class AccountsReportsController extends Controller
     // 7. DEPOSIT REFUNDS
     // ═══════════════════════════════════════════════════════════
 
-    public function depositRefunds(): View
+    public function depositRefunds(Request $request, TenantExitReviewService $reviews): View
     {
         $properties = Property::select('id', 'property_name', 'reference_number')
             ->orderBy('property_name')
             ->get();
+        $statuses = TenantExitDepositRefund::PAYMENT_STATUSES;
+        $canRecordPayments = $request->user() && $reviews->canReconcile($request->user());
 
-        return view('reports.accounts.deposit-refunds', compact('properties'));
+        return view('reports.accounts.deposit-refunds', compact('properties', 'statuses', 'canRecordPayments'));
     }
 
     public function getDepositRefunds(Request $request): JsonResponse
     {
         try {
-            $dateFrom   = $request->input('date_from');
-            $dateTo     = $request->input('date_to');
-            $propertyId = $request->input('property_id');
+            $rows = $this->depositRefundRows($request);
 
-            $query = TenantExit::with(['tenant', 'property', 'unit'])
-                ->completed()
-                ->orderBy('actual_exit_date', 'desc');
-
-            if ($dateFrom) { $query->whereDate('actual_exit_date', '>=', $dateFrom); }
-            if ($dateTo)   { $query->whereDate('actual_exit_date', '<=', $dateTo); }
-            if ($propertyId) { $query->where('property_id', $propertyId); }
-
-            $exits = $query->get();
-
-            // Bulk load refunds and deposits keyed by tenant_id
-            $exitIds = $exits->pluck('id');
-            $tenantIds = $exits->pluck('tenant_id');
-            $propertyIds = $exits->pluck('property_id');
-
-            $refunds = DB::table('cb_tenant_exit_deposit_refunds')
-                ->whereIn('exit_id', $exitIds)
-                ->selectRaw('exit_id, SUM(refund_amount) as total_refunded, MAX(refunded_at) as refunded_at')
-                ->groupBy('exit_id')
-                ->get()
-                ->keyBy('exit_id');
-
-            $deposits = DB::table('sys_pm_deposits')
-                ->whereIn('tenant_id', $tenantIds)
-                ->selectRaw('tenant_id, property_id, SUM(amount) as total_deposit')
-                ->groupBy('tenant_id', 'property_id')
-                ->get();
-
-            $depositMap = $deposits->mapWithKeys(
-                fn($d) => [$d->tenant_id . '_' . $d->property_id => $d->total_deposit]
-            );
-
-            $data = $exits->map(function ($exit, $index) use ($refunds, $depositMap) {
-                $refundRow      = $refunds->get($exit->id);
-                $depositKey     = $exit->tenant_id . '_' . $exit->property_id;
-                $originalDeposit = $depositMap->get($depositKey, 0);
-                $refunded        = $refundRow?->total_refunded ?? 0;
-                $refundDate      = $refundRow?->refunded_at
-                    ? Carbon::parse($refundRow->refunded_at)->format('d/m/Y')
-                    : '-';
-
-                return [
-                    'no'               => $index + 1,
-                    'exit_date'        => $exit->actual_exit_date ? $exit->actual_exit_date->format('d/m/Y') : 'N/A',
-                    'tenant_name'      => $exit->tenant?->names ?? 'N/A',
-                    'tenant_ref'       => $exit->tenant?->reference_number ?? 'N/A',
-                    'property'         => $exit->property?->property_name ?? 'N/A',
-                    'unit'             => $exit->unit?->unit_code ?? 'N/A',
-                    'original_deposit' => number_format((float) $originalDeposit, 2),
-                    'refunded'         => number_format((float) $refunded, 2),
-                    'refund_date'      => $refundDate,
-                ];
-            });
-
-            return response()->json([
-                'success' => true,
-                'data'    => $data,
-                'count'   => $data->count(),
-            ]);
+            return response()->json(['success' => true, 'data' => $rows, 'count' => $rows->count()]);
         } catch (\Exception $e) {
             ErrorDispatcher::dispatch($e);
-            Log::error('AccountsReportsController::getDepositRefunds — ' . $e->getMessage());
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
+            Log::error('AccountsReportsController::getDepositRefunds - ' . $e->getMessage());
+
+            return response()->json(['success' => false, 'message' => 'Failed to load deposit refunds.'], 500);
         }
+    }
+
+    public function recordDepositRefundPayment(Request $request, int $refund, TenantExitReviewService $reviews): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless($user && $reviews->canReconcile($user), 403);
+
+        $data = $request->validate([
+            'paid_at' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
+            'payment_reference' => ['required', 'string', 'max:120'],
+            'voucher_number' => ['nullable', 'string', 'max:100'],
+        ]);
+
+        DB::transaction(function () use ($refund, $data, $user) {
+            $record = TenantExitDepositRefund::whereHas('exit', fn ($exit) => $exit->completed())
+                ->where('refund_amount', '>', 0)->lockForUpdate()->findOrFail($refund);
+
+            abort_if($record->paid_at, 409, 'Payment has already been recorded for this refund.');
+
+            $voucherId = null;
+            if (filled($data['voucher_number'] ?? null)) {
+                $voucherId = PaymentVoucherHeader::where('voucher_number', strtoupper($data['voucher_number']))
+                    ->where('is_deleted', 0)->where('voucher_status', '!=', 'Cancelled')
+                    ->value('id');
+
+                if ($voucherId === null) {
+                    throw ValidationException::withMessages(['voucher_number' => 'Enter a valid, non-cancelled voucher number.']);
+                }
+            }
+
+            $record->update([
+                'paid_at' => $data['paid_at'],
+                'payment_reference' => $data['payment_reference'],
+                'payment_voucher_id' => $voucherId,
+                'payment_recorded_by' => $user->id,
+                'payment_recorded_at' => now(),
+            ]);
+        });
+
+        return response()->json(['success' => true, 'message' => 'Refund payment recorded.']);
     }
 
     public function exportDepositRefunds(Request $request)
     {
         try {
-            $dateFrom   = $request->input('date_from');
-            $dateTo     = $request->input('date_to');
-            $propertyId = $request->input('property_id');
+            $rows = $this->depositRefundRows($request)->map(fn ($row, $i) => [
+                $i + 1, $row['exit_date'], $row['tenant_name'], $row['tenant_ref'], $row['property'], $row['unit'],
+                $row['original_deposit'], $row['refund_amount'], $row['payment_status'], $row['approval_date'],
+                $row['paid_date'], $this->refundExportReference($row['payment_reference']), $row['voucher_number'],
+            ])->all();
+            $headings = [
+                '#', 'Exit Date', 'Tenant Name', 'Tenant Ref', 'Property', 'Unit', 'Original Deposit (KES)',
+                'Refund Amount (KES)', 'Payment Status', 'Approval / Record Date', 'Paid Date', 'Payment Reference', 'Voucher',
+            ];
 
-            $query = TenantExit::with(['tenant', 'property', 'unit'])
-                ->completed()
-                ->orderBy('actual_exit_date', 'desc');
-
-            if ($dateFrom) { $query->whereDate('actual_exit_date', '>=', $dateFrom); }
-            if ($dateTo)   { $query->whereDate('actual_exit_date', '<=', $dateTo); }
-            if ($propertyId) { $query->where('property_id', $propertyId); }
-
-            $exits = $query->get();
-            $exitIds   = $exits->pluck('id');
-            $tenantIds = $exits->pluck('tenant_id');
-
-            $refunds = DB::table('cb_tenant_exit_deposit_refunds')
-                ->whereIn('exit_id', $exitIds)
-                ->selectRaw('exit_id, SUM(refund_amount) as total_refunded, MAX(refunded_at) as refunded_at')
-                ->groupBy('exit_id')
-                ->get()
-                ->keyBy('exit_id');
-
-            $deposits = DB::table('sys_pm_deposits')
-                ->whereIn('tenant_id', $tenantIds)
-                ->selectRaw('tenant_id, property_id, SUM(amount) as total_deposit')
-                ->groupBy('tenant_id', 'property_id')
-                ->get();
-
-            $depositMap = $deposits->mapWithKeys(
-                fn($d) => [$d->tenant_id . '_' . $d->property_id => $d->total_deposit]
-            );
-
-            $headings = ['#', 'Exit Date', 'Tenant Name', 'Tenant Ref', 'Property', 'Unit', 'Original Deposit (KES)', 'Refunded (KES)', 'Refund Date'];
-            $rows = $exits->map(function ($exit, $i) use ($refunds, $depositMap) {
-                $refundRow       = $refunds->get($exit->id);
-                $depositKey      = $exit->tenant_id . '_' . $exit->property_id;
-                $originalDeposit = $depositMap->get($depositKey, 0);
-                $refunded        = $refundRow?->total_refunded ?? 0;
-                $refundDate      = $refundRow?->refunded_at
-                    ? Carbon::parse($refundRow->refunded_at)->format('d/m/Y')
-                    : '-';
-                return [
-                    $i + 1,
-                    $exit->actual_exit_date ? $exit->actual_exit_date->format('d/m/Y') : 'N/A',
-                    $exit->tenant?->names ?? 'N/A',
-                    $exit->tenant?->reference_number ?? 'N/A',
-                    $exit->property?->property_name ?? 'N/A',
-                    $exit->unit?->unit_code ?? 'N/A',
-                    number_format((float) $originalDeposit, 2),
-                    number_format((float) $refunded, 2),
-                    $refundDate,
-                ];
-            })->toArray();
-
-            return Excel::download(
-                GenericReportExport::build(
-                    'Deposit Refunds Report',
-                    $headings,
-                    $rows,
-                    ['Period: ' . ($dateFrom ?? 'All') . ' to ' . ($dateTo ?? 'All'), 'Generated: ' . now()->format('d/m/Y H:i:s')]
-                ),
-                'deposit-refunds-' . now()->format('Ymd') . '.xlsx'
-            );
+            return Excel::download(GenericReportExport::build(
+                'Deposit Refunds Report',
+                $headings,
+                $rows,
+                ['Period: ' . ($request->input('date_from') ?? 'All') . ' to ' . ($request->input('date_to') ?? 'All'),
+                    'Generated: ' . now()->format('d/m/Y H:i:s')]
+            ), 'deposit-refunds-' . now()->format('Ymd') . '.xlsx');
         } catch (\Exception $e) {
             ErrorDispatcher::dispatch($e);
-            Log::error('AccountsReportsController::exportDepositRefunds — ' . $e->getMessage());
-            return back()->with('error', 'Export failed: ' . $e->getMessage());
+            Log::error('AccountsReportsController::exportDepositRefunds - ' . $e->getMessage());
+
+            return back()->with('error', 'Failed to export deposit refunds.');
         }
+    }
+
+    private function depositRefundRows(Request $request): Collection
+    {
+        $exits = TenantExit::with([
+            'tenant.tenantRecord:id,names', 'property', 'unit', 'settlement:id,exit_id,deposit_on_record',
+            'depositRefunds.paymentVoucher:id,voucher_number',
+        ])
+            ->completed()->orderByDesc('actual_exit_date')->orderByDesc('id')
+            ->when($request->filled('date_from'), fn ($q) => $q->whereDate('actual_exit_date', '>=', $request->input('date_from')))
+            ->when($request->filled('date_to'), fn ($q) => $q->whereDate('actual_exit_date', '<=', $request->input('date_to')))
+            ->when($request->filled('property_id'), fn ($q) => $q->where('property_id', $request->input('property_id')))
+            ->get();
+
+        $depositMap = DB::table('sys_pm_deposits')->whereIn('tenant_id', $exits->pluck('tenant_id'))
+            ->selectRaw('tenant_id, property_id, SUM(amount) as total_deposit')->groupBy('tenant_id', 'property_id')
+            ->get()->mapWithKeys(fn ($deposit) => [$deposit->tenant_id . '_' . $deposit->property_id => $deposit->total_deposit]);
+        $user = $request->user();
+        $canRecord = $user && app(TenantExitReviewService::class)->canReconcile($user);
+        $statusFilter = $request->input('payment_status');
+        $rows = collect();
+
+        foreach ($exits as $exit) {
+            $deposit = $exit->settlement?->deposit_on_record ?? $depositMap->get($exit->tenant_id . '_' . $exit->property_id, 0);
+            $refunds = $exit->depositRefunds->isEmpty() ? [null] : $exit->depositRefunds->sortBy('id');
+            foreach ($refunds as $refund) {
+                $status = $refund?->paymentStatus() ?? 'no_refund';
+                if ($statusFilter && $status !== $statusFilter) {
+                    continue;
+                }
+
+                $rows->push([
+                    'exit_date' => $exit->actual_exit_date?->format('d/m/Y') ?? '-',
+                    'tenant_name' => $exit->tenant?->names ?? '-',
+                    'tenant_ref' => $exit->tenant?->reference_number ?? '-',
+                    'property' => $exit->property?->property_name ?? '-',
+                    'unit' => $exit->unit?->unit_code ?? '-',
+                    'original_deposit' => $deposit === null ? '' : number_format((float) $deposit, 2),
+                    'refund_amount' => number_format((float) ($refund?->refund_amount ?? 0), 2),
+                    'payment_status_code' => $status,
+                    'payment_status' => TenantExitDepositRefund::PAYMENT_STATUSES[$status],
+                    'approval_date' => ($refund?->approved_at ?? $refund?->refunded_at)?->format('d/m/Y') ?? '-',
+                    'paid_date' => $refund?->paid_at?->format('d/m/Y') ?? '-',
+                    'payment_reference' => $refund?->payment_reference ?? '-',
+                    'voucher_number' => $refund?->paymentVoucher?->voucher_number ?? '-',
+                    'voucher_url' => $canRecord && $refund?->paymentVoucher
+                        ? route('payment.vouchers.details', encrypt($refund->paymentVoucher->id)) : null,
+                    'record_payment_url' => $canRecord && $refund && !$refund->paid_at && $refund->refund_amount > 0
+                        ? route('reports.accounts.deposit-refunds.record-payment', $refund) : null,
+                ]);
+                // A historical exit can have several refund records. Show its deposit once.
+                $deposit = null;
+            }
+        }
+
+        return $rows;
+    }
+
+    private function refundExportReference(string $reference): string
+    {
+        // The payment reference is entered by staff. Keep it as text in Excel.
+        return str_starts_with(ltrim($reference), '=') ? "'" . $reference : $reference;
     }
 }

@@ -70,7 +70,7 @@
                                 <th>Property</th>
                                 <th>Unit</th>
                                 <th>Reason</th>
-                                <th class="text-end">Deposit Refunded (KES)</th>
+                                <th class="text-end">Refund Recorded (KES)</th>
                                 <th>Finalised By</th>
                             </tr>
                         </thead>

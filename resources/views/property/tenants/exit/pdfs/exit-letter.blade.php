@@ -110,17 +110,17 @@
 <div class="section-title">Deposit Refund</div>
 <table class="meta">
     <tr>
-        <td class="lbl">Total Deposit Refunded:</td>
-        <td class="val {{ $totalRefunded > 0 ? 'balance-pos' : '' }}">
-            KES {{ number_format($totalRefunded, 2) }}
+        <td class="lbl">Total Refund Recorded</td>
+        <td class="val">
+            KES {{ number_format($totalRefundRecorded, 2) }}
         </td>
         <td></td><td></td>
     </tr>
     @foreach($exit->depositRefunds as $refund)
     <tr>
-        <td class="lbl" style="padding-left:20px;">Refund on {{ $refund->refunded_at ? $refund->refunded_at->format('d M Y') : '—' }}:</td>
+        <td class="lbl" style="padding-left:20px;">{{ $refund->paymentStatusLabel() }}{{ $refund->paid_at ? ' on ' . $refund->paid_at->format('d M Y') : '' }}</td>
         <td class="val">KES {{ number_format($refund->refund_amount, 2) }}</td>
-        <td class="lbl">Notes:</td>
+        <td class="lbl">Notes</td>
         <td>{{ $refund->refund_notes ?? '—' }}</td>
     </tr>
     @endforeach

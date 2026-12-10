@@ -179,6 +179,8 @@
     </table>
     @endif
 
+    @include('property.processed-returns.partials.statement-narrations')
+
     <div class="statement-closing">
     @include('property.processed-returns.partials.pdf-signoff')
     </div>
