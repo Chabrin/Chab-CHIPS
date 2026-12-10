@@ -886,6 +886,7 @@ class ReturnPermissionsPostgresTest extends TestCase
         $source = preg_replace('/^@extends.*\R/', '', file_get_contents(resource_path('views/property/tenant-reviews/setup.blade.php')), 1);
         $version = $setup->current();
         $html = \Illuminate\Support\Facades\Blade::render($source . "\n@yield('content')", [
+            'canManageWorkflows' => true,
             'version' => $version, 'roles' => DB::table('cb_roles')->get(), 'history' => collect(),
             'returnVersion' => $version, 'returnHistory' => \App\Models\ReturnApprovalWorkflowVersion::with('author')->get(),
             'errors' => new \Illuminate\Support\ViewErrorBag(),

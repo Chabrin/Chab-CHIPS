@@ -33,7 +33,8 @@ class ViewServiceProvider extends ServiceProvider
             $allowedSubmenus = $allowedSubmenus->filter(function ($entry) use ($user) {
                 return match ($entry->sub_module_url) {
                     \App\Services\TenantReviewAccess::REVIEWS => \App\Services\TenantReviewAccess::allows($user, 'view_tenant_onboarding'),
-                    \App\Services\TenantReviewAccess::SETUP => app(\App\Services\TenantReviewWorkflowService::class)->canManage($user),
+                    \App\Services\TenantReviewAccess::SETUP => app(\App\Services\TenantReviewWorkflowService::class)->canManage($user)
+                        || app(\App\Services\TenantExitReviewService::class)->canViewSetup($user),
                     \App\Services\TenantReviewAccess::ACCOUNTS => app(\App\Services\TenantReviewService::class)->canReconcile($user),
                     default => true,
                 };

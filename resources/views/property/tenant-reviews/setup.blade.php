@@ -2,24 +2,28 @@
 @section('content')
 <div class="page-body container-fluid">
     <h1>Approval Setup</h1>
-    <nav class="d-flex gap-2 mb-3" aria-label="Approval setup sections">
-        <a href="#tenant-approval" class="btn btn-outline-primary">Tenant onboarding</a>
-        <a href="#returns-approval" class="btn btn-outline-primary">Client returns</a>
-        <a href="#tenant-exit-approval" class="btn btn-outline-primary">Tenant Exit</a>
-    </nav>
-    <section class="border rounded p-3 mb-4" id="tenant-exit-approval" aria-labelledby="tenant-exit-approval-title">
-        <h2 id="tenant-exit-approval-title" class="h5">Tenant Exit Approval</h2>
-        <ol class="mb-2">
-            <li>The assigned Field Officer confirms and submits the move-out.</li>
-            <li>The assigned Zone Manager reviews the vacancy.</li>
-            <li>The Internal Auditor gives final approval and releases the unit.</li>
-        </ol>
-        <p>After vacancy approval, the Field Officer submits the proposed settlement. Accounts verifies it and closes the tenant account. Accounts can see the billing handover as soon as the move-out is submitted.</p>
-        <p class="mb-0">A Director can approve the vacancy directly, prepare the settlement and complete the financial closure. Direct decisions are recorded in the review history.</p>
-    </section>
-    <h2 id="tenant-approval">New Tenant Onboarding</h2>
+    @if($canManageWorkflows)
+        <nav class="d-flex gap-2 mb-3" aria-label="Approval setup sections">
+            <a href="#tenant-approval" class="btn btn-outline-primary">Tenant onboarding</a>
+            <a href="#returns-approval" class="btn btn-outline-primary">Client returns</a>
+            <a href="#tenant-exit-approval" class="btn btn-outline-primary">Tenant Exit</a>
+        </nav>
+    @endif
     @if(session('success'))<div class="alert alert-success" role="status">{{ session('success') }}</div>@endif
     @if($errors->any())<div class="alert alert-danger" role="alert">{{ $errors->first() }}</div>@endif
+    <section class="border rounded p-3 mb-4" id="tenant-exit-approval" aria-labelledby="tenant-exit-approval-title">
+        <h2 id="tenant-exit-approval-title" class="h5 mb-0">Tenant Exit Approval</h2>
+        <ol class="my-3">
+            <li><strong>Assigned Field Officer.</strong> Confirms and submits the move-out.</li>
+            <li><strong>Assigned Zone Manager.</strong> Reviews the vacancy.</li>
+            <li><strong>Internal Auditor.</strong> Gives final vacancy approval and releases the unit.</li>
+            <li><strong>Assigned Field Officer.</strong> Submits the proposed settlement.</li>
+            <li><strong>Accounts.</strong> Verifies the settlement and closes the tenant account.</li>
+        </ol>
+        <p class="mb-0">Accounts can see the billing handover as soon as the move-out is submitted. A Director can approve the vacancy directly, prepare the settlement and close the account. Direct decisions are recorded in the review history.</p>
+    </section>
+    @if($canManageWorkflows)
+    <h2 id="tenant-approval">New Tenant Onboarding</h2>
     <p>The preparing Field Officer signs when saving the tenant. Choose the approval roles that follow. The last step gives final approval to the tenant and lease.</p>
     <p>Before adding an approver role, grant it the <strong>New Tenant Approvals</strong> module and the <strong>view_tenant_onboarding</strong> and <strong>review_tenant_onboarding</strong> permissions in Roles. Selecting a role here does not grant those permissions.</p>
     <p>Publishing applies the new sequence to new tenant submissions. Reviews already in progress, including returned corrections, keep their saved version.</p>
@@ -92,6 +96,7 @@
         <p>Apply the flexible returns approval migration to enable returns setup. Tenant onboarding setup remains available.</p>
         @endif
     </section>
+    @endif
 </div>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
