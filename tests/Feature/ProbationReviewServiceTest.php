@@ -82,8 +82,8 @@ class ProbationReviewServiceTest extends TestCase
         return $days;
     }
 
-    /** A probation whose review meeting was set for 5 June and whose day has come (10 June, end 30 June). */
-    private function readyToDecide(int $months = 6): Contract
+    /** A probation whose review meeting was set for 5 June, whose day has come (10 June, end 30 June), and that nobody has recorded as held yet. */
+    private function meetingDay(int $months = 6): Contract
     {
         $id = $this->contractWithProbation(1, '2027-01-01', $months);
         $this->clock('2027-06-01 09:00:00');
@@ -91,6 +91,21 @@ class ProbationReviewServiceTest extends TestCase
         $this->clock('2027-06-10 09:00:00');
 
         return $this->contract($id);
+    }
+
+    /** Record that the meeting took place (the employee, Mary, and her boss were there), with the minutes. */
+    private function hold(Contract $contract, string $at = '2027-06-05 10:00:00', array $attendees = [1, 2]): ProbationReview
+    {
+        return $this->service()->recordMeetingHeld($this->contract($contract->id), CarbonImmutable::parse($at), $attendees, $this->pdf('minutes.pdf'), null, self::HR);
+    }
+
+    /** The same, with the meeting recorded as held: the decision can now be made. */
+    private function readyToDecide(int $months = 6): Contract
+    {
+        $contract = $this->meetingDay($months);
+        $this->hold($contract);
+
+        return $this->contract($contract->id);
     }
 
     private function error(callable $work, string $field): string
@@ -120,14 +135,20 @@ class ProbationReviewServiceTest extends TestCase
         $this->assertSame('danger', $state['colour']);
     }
 
-    public function test_a_meeting_moves_it_to_scheduled_then_held_and_the_end_date_still_turns_it_overdue(): void
+    public function test_a_meeting_moves_it_to_scheduled_then_due_then_held_and_the_end_date_still_turns_it_overdue(): void
     {
         $id = $this->contractWithProbation(1, '2027-01-01', 6);
         $this->clock('2027-06-01 09:00:00');
         $this->service()->scheduleMeeting($this->contract($id), CarbonImmutable::parse('2027-06-12 14:00:00'), null, [], self::HR);
 
         $this->assertSame('meeting_set', $this->stage($id, '2027-06-11'));
-        $this->assertSame('meeting_held', $this->stage($id, '2027-06-12'), 'from the day of the meeting');
+        $this->assertSame('meeting_set', $this->stage($id, '2027-06-12 13:59'), 'on the day, but the time has not come');
+        $this->assertSame('meeting_due', $this->stage($id, '2027-06-12 14:00'), 'from the planned time, until HR records that it took place');
+        $this->assertSame('meeting_due', $this->stage($id, '2027-06-20'), 'a date passing is not proof: it stays due');
+
+        $this->clock('2027-06-12 15:00:00');
+        $this->service()->recordMeetingHeld($this->contract($id), CarbonImmutable::parse('2027-06-12 14:00:00'), [1], $this->pdf('minutes.pdf'), null, self::HR);
+        $this->assertSame('meeting_held', $this->stage($id, '2027-06-12'));
         $this->assertSame('overdue', $this->stage($id, '2027-07-02'), 'no decision by the end date: red, whatever the meeting');
     }
 
@@ -378,6 +399,12 @@ class ProbationReviewServiceTest extends TestCase
         $second = $this->error(fn () => $this->service()->confirm($this->contract($id), 'Good.', $this->pdf(), self::HR), 'comments');
         $this->assertStringContainsString('The review meeting is on 20 Jun 2027', $second);
         $this->assertSame(0, DB::table('employee_documents')->count(), 'nothing was saved');
+
+        // The day has come, but nobody has said the meeting took place: the decision is still locked
+        $this->clock('2027-06-20 18:00:00');
+        $third = $this->error(fn () => $this->service()->confirm($this->contract($id), 'Good.', $this->pdf(), self::HR), 'comments');
+        $this->assertStringContainsString('Record that the review meeting was held first', $third);
+        $this->assertSame(0, DB::table('employee_documents')->count(), 'nothing was saved');
     }
 
     public function test_confirming_records_the_outcome_keeps_the_evaluation_form_and_changes_nothing_else(): void
@@ -434,7 +461,7 @@ class ProbationReviewServiceTest extends TestCase
 
         $this->assertStringContainsString('already saved for another employee', $message);
         $this->assertNull(ProbationReview::where('contract_id', $contract->id)->value('outcome'));
-        $this->assertSame(1, DB::table('employee_documents')->count());
+        $this->assertSame(2, DB::table('employee_documents')->count(), 'the minutes of the meeting and the other file, nothing more');
     }
 
     // ── the outcome: extend ─────────────────────────────────────────────
@@ -453,7 +480,7 @@ class ProbationReviewServiceTest extends TestCase
         $this->assertNull($review->last_reminder_on);
         $event = ProbationEvent::where('contract_id', $contract->id)->where('type', 'extended')->firstOrFail();
         $this->assertSame(['2027-06-30', '2027-09-30', 3, 9], [$event->data['previous_end'], $event->data['new_end'], $event->data['months'], $event->data['total_months']]);
-        $this->assertSame(['Probation Evaluation Form', 'Probation Extension Agreement'], DB::table('employee_documents')->orderBy('id')->pluck('title')->all());
+        $this->assertSame(['Probation Meeting Minutes', 'Probation Evaluation Form', 'Probation Extension Agreement'], DB::table('employee_documents')->orderBy('id')->pluck('title')->all());
         $this->assertSame(['MARY WANJIKU'], $this->service()->openRows()->map(fn ($row) => $row['staff']->full_names)->all(), 'still an open probation');
         // the reminders start again a month before the new end date, not for the old one
         $days = $this->reminderDays('2027-06-11', '2027-08-31');
@@ -471,6 +498,7 @@ class ProbationReviewServiceTest extends TestCase
 
         $this->clock('2027-09-20 09:00:00');
         $this->service()->scheduleMeeting($this->contract($contract->id), CarbonImmutable::parse('2027-09-10 10:00:00'), null, [], self::HR);
+        $this->hold($contract, '2027-09-10 10:00:00', [1]);
         $message = $this->error(fn () => $this->service()->extend($this->contract($contract->id), 4, 'Too long.', $this->pdf(), $this->pdf(), self::HR), 'months');
         $this->assertStringContainsString('never be longer than 12 months in total', $message);
         $this->assertStringContainsString('at most 3 more', $message);
@@ -482,14 +510,16 @@ class ProbationReviewServiceTest extends TestCase
 
         $this->clock('2027-12-20 09:00:00');
         $this->service()->scheduleMeeting($this->contract($contract->id), CarbonImmutable::parse('2027-12-10 10:00:00'), null, [], self::HR);
+        $this->hold($contract, '2027-12-10 10:00:00', [1]);
         $this->assertStringContainsString('it cannot be extended', $this->error(fn () => $this->service()->extend($this->contract($contract->id), 1, 'More.', $this->pdf(), $this->pdf(), self::HR), 'months'));
     }
 
     public function test_a_probation_that_is_already_twelve_months_cannot_be_extended_at_all(): void
     {
-        $contract = $this->readyToDecide(12);
+        $contract = $this->meetingDay(12);
         $this->clock('2027-12-20 09:00:00');
         $this->service()->scheduleMeeting($this->contract($contract->id), CarbonImmutable::parse('2027-12-10 10:00:00'), null, [], self::HR);
+        $this->hold($contract, '2027-12-10 10:00:00', [1]);
 
         $this->assertStringContainsString('it cannot be extended', $this->error(fn () => $this->service()->extend($this->contract($contract->id), 1, 'More.', $this->pdf(), $this->pdf(), self::HR), 'months'));
     }
@@ -502,8 +532,8 @@ class ProbationReviewServiceTest extends TestCase
         $this->error(fn () => $this->service()->extend($contract, 3, 'Needs time.', $same, $same, self::HR), 'agreement');
 
         $this->assertSame(6, (int) $this->contract($contract->id)->probation_months);
-        $this->assertSame(0, DB::table('employee_documents')->count());
-        $this->assertSame([], Storage::disk('local')->allFiles());
+        $this->assertSame(1, DB::table('employee_documents')->count(), 'only the minutes of the meeting: no evaluation form or agreement was kept');
+        $this->assertSame([DB::table('employee_documents')->value('file_path')], Storage::disk('local')->allFiles(), 'and no file of the failed extension is left on disk');
     }
 
     // ── the outcome: terminate ──────────────────────────────────────────
@@ -518,7 +548,7 @@ class ProbationReviewServiceTest extends TestCase
         $this->assertSame('2027-06-09', $review->termination_notice_date->toDateString());
         $this->assertSame('Did not meet the targets set at the start.', $review->termination_reasons);
         $this->assertSame('Said she understood.', $review->termination_response);
-        $this->assertSame(['Probation Evaluation Form', 'Probation Termination Letter'], DB::table('employee_documents')->orderBy('id')->pluck('title')->all());
+        $this->assertSame(['Probation Meeting Minutes', 'Probation Evaluation Form', 'Probation Termination Letter'], DB::table('employee_documents')->orderBy('id')->pluck('title')->all());
         $this->assertSame(1, (int) DB::table('sys_staff')->where('id', 1)->value('current_status_id'), 'HR completes it in Employee Termination');
         $this->assertSame(5, (int) DB::table('sys_hr_employee_contracts')->where('id', $contract->id)->value('current_status_id'));
         $this->assertSame('terminated', ProbationEvent::where('contract_id', $contract->id)->latest('id')->first()->type);
@@ -575,6 +605,214 @@ class ProbationReviewServiceTest extends TestCase
 
         $this->assertSame($newest, $found['contract']->id);
         $this->assertNull($this->service()->forStaff(2));
+    }
+
+    // ── the meeting: held, or not held ──────────────────────────────────
+
+    public function test_recording_the_meeting_as_held_keeps_when_who_and_the_minutes_and_unlocks_the_decision(): void
+    {
+        $contract = $this->meetingDay();
+        $this->assertSame('meeting_due', $this->stage($contract->id, '2027-06-10'));
+
+        $review = $this->service()->recordMeetingHeld($this->contract($contract->id), CarbonImmutable::parse('2027-06-05 10:30:00'), [2, 1], $this->pdf('minutes.pdf'), '  It went well.  ', self::HR);
+
+        $this->assertSame('2027-06-05 10:30', $review->meeting_held_at->format('Y-m-d H:i'), 'when it really took place, not when it was planned');
+        $this->assertSame([['staff_id' => 1, 'name' => 'MARY WANJIKU'], ['staff_id' => 2, 'name' => 'PETER BOSS']], $review->meeting_held_attendees);
+        $this->assertSame(self::HR, (int) $review->meeting_held_by);
+        $this->assertNotNull($review->meeting_held_recorded_at);
+        $this->assertSame('It went well.', $review->meeting_held_notes);
+        $document = DB::table('employee_documents')->find($review->meeting_minutes_document_id);
+        $this->assertSame('Probation Meeting Minutes', $document->title);
+        $this->assertSame(1, (int) $document->employee_id);
+        Storage::disk('local')->assertExists($document->file_path);
+        $event = ProbationEvent::where('contract_id', $contract->id)->where('type', 'meeting_held')->firstOrFail();
+        $this->assertStringContainsString('MARY WANJIKU, PETER BOSS', $event->summary);
+        $this->assertSame([$document->id], $event->data['document_ids']);
+        $this->assertSame('meeting_held', $this->stage($contract->id, '2027-06-10'));
+
+        $this->assertSame('confirmed', $this->service()->confirm($this->contract($contract->id), 'Met every target.', $this->pdf(), self::HR)->outcome, 'the decision is open now');
+    }
+
+    public function test_the_meeting_day_must_have_come_and_the_time_cannot_be_in_the_future_or_before_the_contract(): void
+    {
+        $id = $this->contractWithProbation(1, '2027-01-01', 6);
+        $this->clock('2027-06-10 09:00:00');
+        $this->service()->scheduleMeeting($this->contract($id), CarbonImmutable::parse('2027-06-20 10:00:00'), null, [1], self::HR);
+
+        $early = $this->error(fn () => $this->service()->recordMeetingHeld($this->contract($id), CarbonImmutable::parse('2027-06-10 08:00:00'), [1], $this->pdf(), null, self::HR), 'held_at');
+        $this->assertStringContainsString('The review meeting is on 20 Jun 2027', $early);
+
+        $this->clock('2027-06-20 11:00:00');
+        $future = $this->error(fn () => $this->service()->recordMeetingHeld($this->contract($id), CarbonImmutable::parse('2027-06-20 12:00:00'), [1], $this->pdf(), null, self::HR), 'held_at');
+        $this->assertStringContainsString('has not come yet', $future);
+
+        $before = $this->error(fn () => $this->service()->recordMeetingHeld($this->contract($id), CarbonImmutable::parse('2026-12-31 10:00:00'), [1], $this->pdf(), null, self::HR), 'held_at');
+        $this->assertStringContainsString('before the contract started on 01 Jan 2027', $before);
+        $this->assertSame(0, DB::table('employee_documents')->count(), 'nothing was saved');
+        $this->assertNull(ProbationReview::where('contract_id', $id)->value('meeting_held_at'));
+    }
+
+    public function test_there_has_to_be_a_meeting_to_record_and_it_cannot_be_recorded_twice_or_after_a_decision(): void
+    {
+        $id = $this->contractWithProbation(1, '2027-01-01', 6);
+        $this->clock('2027-06-10 09:00:00');
+        $this->assertStringContainsString('Enter the review meeting date first', $this->error(fn () => $this->service()->recordMeetingHeld($this->contract($id), CarbonImmutable::parse('2027-06-10 08:00:00'), [1], $this->pdf(), null, self::HR), 'held_at'));
+
+        $contract = $this->meetingDay();   // a second contract is not needed: Mary's own, set up properly
+        $this->hold($contract);
+        $this->assertStringContainsString('already been recorded as held', $this->error(fn () => $this->hold($contract), 'held_at'));
+
+        $this->service()->confirm($this->contract($contract->id), 'Good.', $this->pdf(), self::HR);
+        $this->assertStringContainsString('already been recorded', $this->error(fn () => $this->hold($contract), 'held_at'));
+    }
+
+    public function test_someone_must_have_attended_and_so_must_the_employee_unless_the_setting_says_otherwise(): void
+    {
+        $contract = $this->meetingDay();
+        $record = fn (array $who) => $this->service()->recordMeetingHeld($this->contract($contract->id), CarbonImmutable::parse('2027-06-05 10:00:00'), $who, $this->pdf(), null, self::HR);
+
+        $this->assertStringContainsString('Choose who attended', $this->error(fn () => $record([]), 'attendees'));
+        $this->assertStringContainsString('MARY WANJIKU has to be among those who attended', $this->error(fn () => $record([2]), 'attendees'));
+        $this->assertSame(0, DB::table('employee_documents')->count(), 'nothing was saved');
+
+        config(['probation.employee_must_attend' => false]);
+        $this->assertSame([['staff_id' => 2, 'name' => 'PETER BOSS']], $record([2])->meeting_held_attendees);
+    }
+
+    public function test_the_minutes_get_the_same_file_checks_as_every_staff_document(): void
+    {
+        $contract = $this->meetingDay();
+        Storage::disk('local')->put('employee_documents/2/other.pdf', "%PDF-1.4\nsomeone else's minutes");
+        DB::table('employee_documents')->insert(['employee_id' => 2, 'document_type_id' => 1, 'file_path' => 'employee_documents/2/other.pdf']);
+        $same = UploadedFile::fake()->createWithContent('copy.pdf', "%PDF-1.4\nsomeone else's minutes");
+
+        $message = $this->error(fn () => $this->service()->recordMeetingHeld($this->contract($contract->id), CarbonImmutable::parse('2027-06-05 10:00:00'), [1], $same, null, self::HR), 'minutes');
+
+        $this->assertStringContainsString('already saved for another employee', $message);
+        $this->assertNull(ProbationReview::where('contract_id', $contract->id)->value('meeting_held_at'));
+        $this->assertSame(1, DB::table('employee_documents')->count());
+    }
+
+    public function test_a_meeting_that_was_held_cannot_be_moved(): void
+    {
+        $contract = $this->readyToDecide();
+
+        $message = $this->error(fn () => $this->service()->scheduleMeeting($this->contract($contract->id), CarbonImmutable::parse('2027-06-12 10:00:00'), null, [], self::HR), 'meeting_at');
+
+        $this->assertStringContainsString('already been recorded as held, so it cannot be moved', $message);
+    }
+
+    public function test_recording_that_the_meeting_did_not_take_place_clears_it_keeps_the_history_and_the_reminders_start_again(): void
+    {
+        $contract = $this->meetingDay();
+        $this->assertNull($this->service()->reminderKind($this->contract($contract->id), CarbonImmutable::parse('2027-06-11')), 'with a meeting date entered there are no reminders');
+
+        $review = $this->service()->recordMeetingNotHeld($this->contract($contract->id), 'The employee was on sick leave.', self::HR);
+
+        $this->assertNull($review->meeting_at);
+        $this->assertNull($review->meeting_held_at);
+        $this->assertNull($review->last_reminder_on);
+        $event = ProbationEvent::where('contract_id', $contract->id)->where('type', 'meeting_not_held')->firstOrFail();
+        $this->assertStringContainsString('planned for 05 Jun 2027 at 10:00 did not take place', $event->summary);
+        $this->assertSame('The employee was on sick leave.', $event->data['reason']);
+        $this->assertSame(['MARY WANJIKU', 'PETER BOSS'], $event->data['planned_attendees']);
+        $this->assertSame('needs_meeting', $this->stage($contract->id, '2027-06-10'));
+        $this->assertSame('due', $this->service()->reminderKind($this->contract($contract->id), CarbonImmutable::parse('2027-06-11')), 'the reminders are back');
+        $this->assertStringContainsString('Enter the review meeting date first', $this->error(fn () => $this->service()->confirm($this->contract($contract->id), 'Good.', $this->pdf(), self::HR), 'comments'));
+
+        // A new meeting, held this time, opens the decision
+        $this->service()->scheduleMeeting($this->contract($contract->id), CarbonImmutable::parse('2027-06-12 10:00:00'), null, [1], self::HR);
+        $this->clock('2027-06-12 12:00:00');
+        $this->hold($contract, '2027-06-12 10:00:00', [1]);
+        $this->assertSame('confirmed', $this->service()->confirm($this->contract($contract->id), 'Good.', $this->pdf(), self::HR)->outcome);
+    }
+
+    public function test_not_held_needs_a_reason_a_meeting_whose_day_has_come_and_one_that_was_not_already_recorded_as_held(): void
+    {
+        $id = $this->contractWithProbation(1, '2027-01-01', 6);
+        $this->clock('2027-06-01 09:00:00');
+        $this->assertStringContainsString('no review meeting to record', $this->error(fn () => $this->service()->recordMeetingNotHeld($this->contract($id), 'It was cancelled.', self::HR), 'reason'));
+
+        $this->service()->scheduleMeeting($this->contract($id), CarbonImmutable::parse('2027-06-20 10:00:00'), null, [1], self::HR);
+        $this->assertStringContainsString('still to come, on 20 Jun 2027', $this->error(fn () => $this->service()->recordMeetingNotHeld($this->contract($id), 'It was cancelled.', self::HR), 'reason'));
+
+        $this->clock('2027-06-20 18:00:00');
+        $this->assertStringContainsString('at least 5 characters', $this->error(fn () => $this->service()->recordMeetingNotHeld($this->contract($id), 'no', self::HR), 'reason'));
+        $this->assertNotNull(ProbationReview::where('contract_id', $id)->value('meeting_at'), 'the meeting is still there');
+
+        $this->service()->recordMeetingHeld($this->contract($id), CarbonImmutable::parse('2027-06-20 10:00:00'), [1], $this->pdf(), null, self::HR);
+        $this->assertStringContainsString('already been recorded as held', $this->error(fn () => $this->service()->recordMeetingNotHeld($this->contract($id), 'It was cancelled.', self::HR), 'reason'));
+    }
+
+    public function test_an_extension_clears_the_held_record_so_the_next_decision_needs_a_new_meeting_held(): void
+    {
+        $contract = $this->readyToDecide();
+        $minutes = ProbationReview::where('contract_id', $contract->id)->value('meeting_minutes_document_id');
+
+        $review = $this->service()->extend($contract, 3, 'More time.', $this->pdf(), $this->pdf(), self::HR);
+
+        $this->assertNull($review->meeting_held_at);
+        $this->assertNull($review->meeting_held_attendees);
+        $this->assertNull($review->meeting_minutes_document_id);
+        $this->assertNotNull(DB::table('employee_documents')->find($minutes), 'the old minutes stay on file');
+        $this->assertStringContainsString('Enter the review meeting date first', $this->error(fn () => $this->service()->confirm($this->contract($contract->id), 'Good.', $this->pdf(), self::HR), 'comments'));
+    }
+
+    public function test_the_dashboard_counts_a_meeting_day_that_has_not_been_recorded_and_a_recorded_one_waiting_for_the_decision(): void
+    {
+        $this->contractWithProbation(1, '2027-01-01', 6);
+        $this->clock('2027-06-01 09:00:00');
+        $this->service()->scheduleMeeting($this->contract(1), CarbonImmutable::parse('2027-06-20 10:00:00'), null, [], self::HR);
+        $this->assertSame(0, $this->service()->dashboardTasks()['count'], 'a meeting still to come is not a task');
+
+        $this->clock('2027-06-20 18:00:00');
+        $this->assertSame(1, $this->service()->dashboardTasks()['count'], 'the meeting day has come: record that it was held');
+        $this->assertSame('Meeting due: record that it was held', $this->service()->state($this->contract(1))['label']);
+
+        $this->service()->recordMeetingHeld($this->contract(1), CarbonImmutable::parse('2027-06-20 10:00:00'), [1], $this->pdf(), null, self::HR);
+        $this->assertSame(1, $this->service()->dashboardTasks()['count'], 'held, and waiting for the decision');
+    }
+
+    public function test_on_the_day_of_the_meeting_nothing_can_be_recorded_before_its_planned_time(): void
+    {
+        $id = $this->contractWithProbation(1, '2027-01-01', 6);
+        $this->clock('2027-06-20 09:00:00');
+        $this->service()->scheduleMeeting($this->contract($id), CarbonImmutable::parse('2027-06-20 14:00:00'), null, [1], self::HR);
+
+        $this->clock('2027-06-20 13:59:00');
+        $this->assertSame('meeting_set', $this->stage($id, '2027-06-20 13:59'));
+        $this->assertStringContainsString('The review meeting is on 20 Jun 2027 at 14:00', $this->error(fn () => $this->service()->recordMeetingHeld($this->contract($id), CarbonImmutable::parse('2027-06-20 13:00:00'), [1], $this->pdf(), null, self::HR), 'held_at'));
+        $this->assertStringContainsString('still to come, on 20 Jun 2027 at 14:00', $this->error(fn () => $this->service()->recordMeetingNotHeld($this->contract($id), 'It was cancelled.', self::HR), 'reason'));
+        $this->assertStringContainsString('The review meeting is on 20 Jun 2027 at 14:00', $this->error(fn () => $this->service()->confirm($this->contract($id), 'Good.', $this->pdf(), self::HR), 'comments'));
+        $this->assertSame(0, $this->service()->dashboardTasks()['count'], 'not a task yet');
+
+        $this->clock('2027-06-20 14:01:00');
+        $this->assertSame('meeting_due', $this->stage($id, '2027-06-20 14:01'));
+        $this->assertSame(1, $this->service()->dashboardTasks()['count']);
+        $this->assertNotNull($this->service()->recordMeetingHeld($this->contract($id), CarbonImmutable::parse('2027-06-20 14:00:00'), [1], $this->pdf(), null, self::HR)->meeting_held_at, 'recorded once the time has come');
+    }
+
+    public function test_a_meeting_cannot_be_set_before_the_contract_starts(): void
+    {
+        $id = $this->contractWithProbation(1, '2027-01-01', 6);
+        $this->clock('2027-01-02 09:00:00');
+
+        $message = $this->error(fn () => $this->service()->scheduleMeeting($this->contract($id), CarbonImmutable::parse('2026-12-31 10:00:00'), null, [1], self::HR), 'meeting_at');
+
+        $this->assertStringContainsString('cannot be before the contract starts on 01 Jan 2027', $message);
+        $this->assertSame(0, ProbationReview::count(), 'nothing was saved');
+        $this->assertNull(ProbationReview::where('contract_id', $id)->value('meeting_at'));
+    }
+
+    public function test_the_meeting_held_migration_adds_its_columns_and_the_minutes_document_type_once(): void
+    {
+        foreach (['meeting_held_at', 'meeting_held_attendees', 'meeting_held_by', 'meeting_held_recorded_at', 'meeting_minutes_document_id', 'meeting_held_notes'] as $column) {
+            $this->assertTrue(Schema::hasColumn('hr_probation_reviews', $column), $column);
+        }
+
+        (require database_path('migrations/2026_12_10_110000_add_meeting_held_to_probation_reviews.php'))->up(); // safe to run twice
+
+        $this->assertSame(1, DB::table('document_types')->where('name', 'Probation Meeting Minutes')->count());
     }
 
     public function test_the_migration_adds_the_tables_and_the_three_document_types_once(): void

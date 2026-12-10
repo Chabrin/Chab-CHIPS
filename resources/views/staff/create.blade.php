@@ -251,7 +251,10 @@ $carriedFrom = fn ($field) => $fromDraft($field) ? 'Saved with your draft' : 'Re
                                         </div>
                                         <div class="col-md-4 mb-3">
                                             <label for="birth_date" class="form-label">Date of Birth <span class="text-danger">*</span></label>
-                                            <input type="date" class="form-control @error('birth_date') is-invalid @enderror" id="birth_date" name="birth_date" value="{{ $val('birth_date') }}" required>
+                                            {{-- Staff must be at least 18 and no more than 100 years old; the server checks the same --}}
+                                            <input type="date" class="form-control @error('birth_date') is-invalid @enderror" id="birth_date" name="birth_date" value="{{ $val('birth_date') }}"
+                                                   min="{{ now()->subYears(100)->format('Y-m-d') }}" max="{{ now()->subYears(18)->format('Y-m-d') }}" required>
+                                            <small class="text-muted">Must be at least 18 years old.</small>
                                             @error('birth_date')
                                             <div class="invalid-feedback">{{ $message }}</div>
                                             @enderror

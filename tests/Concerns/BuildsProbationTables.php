@@ -87,6 +87,7 @@ trait BuildsProbationTables
         });
         (require database_path('migrations/2026_01_23_115917_create_notifications_table.php'))->up();
         (require database_path('migrations/2026_11_25_100000_create_probation_review_tables.php'))->up();
+        (require database_path('migrations/2026_12_10_110000_add_meeting_held_to_probation_reviews.php'))->up();
 
         DB::table('sys_set_staff_positions')->insert([['id' => 10, 'position_name' => 'Field Officer', 'reports_to_id' => 11], ['id' => 11, 'position_name' => 'Senior Field Officer', 'reports_to_id' => null]]);
         DB::table('sys_staff')->insert([

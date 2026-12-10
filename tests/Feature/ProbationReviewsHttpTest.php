@@ -28,7 +28,8 @@ class ProbationReviewsHttpTest extends TestCase
 
     private const HR = 101;
     private const ACCOUNTANT = 105;
-    private const EVERYTHING = ['read_probation_reviews', 'update_probation_reviews', 'read_staff'];
+    // The termination form a review leads to asks for its own permission too
+    private const EVERYTHING = ['read_probation_reviews', 'update_probation_reviews', 'read_staff', 'create_employee_terminations'];
 
     protected function setUp(): void
     {
@@ -76,11 +77,20 @@ class ProbationReviewsHttpTest extends TestCase
         return UploadedFile::fake()->createWithContent($name, "%PDF-1.4\n" . $name . uniqid('', true));
     }
 
-    /** A probation (6 months from 1 Jan 2027, ending 30 June) with its review meeting set for 5 June, so on 10 June a decision can be recorded. */
-    private function readyToDecide(int $months = 6): int
+    /** A probation (6 months from 1 Jan 2027, ending 30 June) with its review meeting set for 5 June: on 10 June the day has come but nobody has said it was held. */
+    private function meetingDay(int $months = 6): int
     {
         $id = $this->contractWithProbation(1, '2027-01-01', $months);
         app(ProbationReviews::class)->scheduleMeeting(Contract::findOrFail($id), CarbonImmutable::parse('2027-06-05 10:00:00'), 'Boardroom', [1, 2], self::HR);
+
+        return $id;
+    }
+
+    /** The same, with the meeting recorded as held (Mary and her boss, with the minutes), so a decision can be recorded. */
+    private function readyToDecide(int $months = 6): int
+    {
+        $id = $this->meetingDay($months);
+        app(ProbationReviews::class)->recordMeetingHeld(Contract::findOrFail($id), CarbonImmutable::parse('2027-06-05 10:00:00'), [1, 2], $this->pdf('minutes.pdf'), null, self::HR);
 
         return $id;
     }
@@ -164,6 +174,8 @@ class ProbationReviewsHttpTest extends TestCase
         $this->post(route('probation.confirm', $this->id($id)), ['comments' => 'Fine.', 'evaluation' => $this->pdf()])->assertForbidden();
         $this->post(route('probation.extend', $this->id($id)), ['months' => 3])->assertForbidden();
         $this->post(route('probation.terminate', $this->id($id)), ['reasons' => 'Not suitable at all.'])->assertForbidden();
+        $this->post(route('probation.meeting-held', $this->id($id)), ['held_date' => '2027-06-05', 'held_time' => '10:00', 'attendees' => [1], 'minutes' => $this->pdf(), 'confirmed' => 1])->assertForbidden();
+        $this->post(route('probation.meeting-not-held', $this->id($id)), ['reason' => 'It was cancelled.'])->assertForbidden();
         $this->assertNull(ProbationReview::first()->outcome);
     }
 
@@ -201,7 +213,7 @@ class ProbationReviewsHttpTest extends TestCase
 
         $this->assertStringContainsString('Schedule the review meeting.', $html);
         $this->assertStringContainsString('Set the meeting', $html);
-        $this->assertStringContainsString('Enter the review meeting date first. The decision is recorded after the meeting.', $html);
+        $this->assertStringContainsString('Enter the review meeting date first. The meeting is recorded, and then the decision made, after it.', $html);
         $this->assertStringContainsString('Probation ends', $html);
         $this->assertStringContainsString('30 Jun 2027', $html);
         $this->assertStringContainsString('PETER BOSS', $html, 'the line manager');
@@ -223,7 +235,7 @@ class ProbationReviewsHttpTest extends TestCase
         $this->assertStringContainsString('20 Jun 2027, 14:30', $html);
         $this->assertStringContainsString('Venue: Boardroom', $html);
         $this->assertStringContainsString('Move the meeting', $html);
-        $this->assertStringContainsString('The review meeting is on 20 Jun 2027. Record the decision on or after that day.', $html);
+        $this->assertStringContainsString('The review meeting is on 20 Jun 2027 at 14:30. Once it has taken place, record here that it was held', $html);
     }
 
     public function test_a_meeting_after_the_end_of_probation_or_without_a_date_is_refused_with_the_reason(): void
@@ -264,11 +276,164 @@ class ProbationReviewsHttpTest extends TestCase
         $id = $this->contractWithProbation(1, '2026-06-01', 12);
         $this->clock('2027-05-20 09:00:00');
         app(ProbationReviews::class)->scheduleMeeting(Contract::findOrFail($id), CarbonImmutable::parse('2027-05-10 10:00:00'), null, [], self::HR);
+        app(ProbationReviews::class)->recordMeetingHeld(Contract::findOrFail($id), CarbonImmutable::parse('2027-05-10 10:00:00'), [1], $this->pdf(), null, self::HR);
 
         $html = $this->page($id);
 
         $this->assertStringContainsString('the longest it can be (12 months in total). It cannot be extended.', $html);
         $this->assertStringNotContainsString('Extend probation</button>', $html);
+    }
+
+    // ── the meeting: held, or not held ──────────────────────────────────
+
+    public function test_on_the_meeting_day_the_page_asks_for_the_meeting_to_be_recorded_and_the_decision_stays_locked(): void
+    {
+        $this->actingWith(self::EVERYTHING);
+        $id = $this->meetingDay();
+
+        $html = $this->page($id);
+
+        foreach (['id="meetingHeldForm"', 'id="meetingDueNotice"', 'Meeting due: record that it was held', 'The meeting was planned for 05 Jun 2027 at 10:00', 'The meeting did not take place',
+            'Record the meeting as held', 'name="minutes"', 'name="confirmed"', 'I confirm the review meeting took place with the people listed.'] as $text) {
+            $this->assertStringContainsString($text, $html, $text);
+        }
+        foreach (['id="pane-confirm"', 'id="pane-extend"', 'id="pane-terminate"', 'id="meetingHeldSummary"'] as $text) {
+            $this->assertStringNotContainsString($text, $html, $text . ' must wait');
+        }
+        // The people invited are chosen for the attendance list, and the employee is named as someone who has to be there
+        $this->assertMatchesRegularExpression('/<option value="1" selected>MARY WANJIKU/', $html);
+        $this->assertStringContainsString('MARY WANJIKU has to be there for the meeting to count', $html);
+    }
+
+    public function test_on_the_day_but_before_the_planned_time_the_page_does_not_say_the_meeting_is_due(): void
+    {
+        $this->actingWith(self::EVERYTHING);
+        $id = $this->contractWithProbation(1, '2027-01-01', 6);
+        $this->clock('2027-06-20 09:00:00');
+        app(ProbationReviews::class)->scheduleMeeting(Contract::findOrFail($id), CarbonImmutable::parse('2027-06-20 15:40:00'), null, [1], self::HR);
+
+        $this->clock('2027-06-20 15:39:00');
+        $early = $this->page($id);
+        $this->assertStringContainsString('id="meetingNotYet"', $early);
+        $this->assertStringContainsString('The review meeting is on 20 Jun 2027 at 15:40', $early);
+        foreach (['id="meetingHeldForm"', 'id="meetingDueNotice"', 'was due on', 'Meeting due: record that it was held'] as $text) {
+            $this->assertStringNotContainsString($text, $early, $text . ' must wait for the planned time');
+        }
+
+        $this->clock('2027-06-20 15:41:00');
+        $late = $this->page($id);
+        $this->assertStringContainsString('The review meeting was due on 20 Jun 2027 at 15:40.', $late);
+        $this->assertStringContainsString('id="meetingHeldForm"', $late);
+        $this->assertStringNotContainsString('id="meetingNotYet"', $late);
+    }
+
+    public function test_a_contract_that_has_not_started_says_it_starts_and_a_meeting_before_it_is_refused(): void
+    {
+        $this->actingWith(self::EVERYTHING);
+        $id = $this->contractWithProbation(1, '2027-06-12', 3);
+        $page = route('probation.show', $this->id($id));
+
+        $html = $this->page($id);
+        $this->assertStringContainsString('Contract starts', $html);
+        $this->assertStringNotContainsString('Contract started', $html);
+
+        $refused = $this->from($page)->followingRedirects()->post(route('probation.meeting', $this->id($id)), ['meeting_date' => '2027-06-10', 'meeting_time' => '10:00']);
+        $this->assertStringContainsString('cannot be before the contract starts on 12 Jun 2027', $refused->getContent());
+        $this->assertSame(0, ProbationReview::count());
+    }
+
+    public function test_before_the_meeting_day_there_is_nothing_to_record_yet(): void
+    {
+        $this->actingWith(self::EVERYTHING);
+        $id = $this->contractWithProbation(1, '2027-01-01', 6);
+        app(ProbationReviews::class)->scheduleMeeting(Contract::findOrFail($id), CarbonImmutable::parse('2027-06-20 10:00:00'), null, [1], self::HR);
+
+        $html = $this->page($id);
+
+        $this->assertStringContainsString('Once it has taken place, record here that it was held', $html);
+        $this->assertStringNotContainsString('id="meetingHeldForm"', $html);
+    }
+
+    public function test_recording_the_meeting_as_held_unlocks_the_decision_and_the_page_shows_what_was_recorded(): void
+    {
+        $this->actingWith(self::EVERYTHING);
+        $id = $this->meetingDay();
+
+        $response = $this->post(route('probation.meeting-held', $this->id($id)), [
+            'held_date' => '2027-06-05', 'held_time' => '10:30', 'attendees' => [1, 2], 'minutes' => $this->pdf('minutes.pdf'), 'notes' => 'Went well.', 'confirmed' => '1',
+        ]);
+
+        $this->assertGoesToTheReview($response, $id);
+        $this->assertStringContainsString('recorded as held', session('success'));
+        $review = ProbationReview::firstOrFail();
+        $this->assertSame('2027-06-05 10:30', $review->meeting_held_at->format('Y-m-d H:i'));
+        $this->assertSame(['MARY WANJIKU', 'PETER BOSS'], array_column($review->meeting_held_attendees, 'name'));
+
+        $html = $this->page($id);
+        $this->assertStringContainsString('id="meetingHeldSummary"', $html);
+        $this->assertStringContainsString('Meeting held on 05 Jun 2027 at 10:30', $html);
+        $this->assertStringContainsString('Attended: MARY WANJIKU, PETER BOSS', $html);
+        $this->assertStringContainsString('Held 05 Jun 2027, 10:30', $html, 'in the summary boxes');
+        $this->assertStringContainsString('Probation Meeting Minutes', $html, 'among the documents');
+        $this->assertStringContainsString('minutes.pdf', $html);
+        $this->assertStringContainsString('Review meeting recorded as held on 05 Jun 2027 at 10:30', $html, 'in the history');
+        $this->assertStringContainsString('Notes: Went well.', $html);
+        foreach (['id="pane-confirm"', 'id="pane-extend"', 'id="pane-terminate"', 'id="meetingLockedNote"'] as $text) {
+            $this->assertStringContainsString($text, $html, $text);
+        }
+        $this->assertStringNotContainsString('id="meetingHeldForm"', $html);
+        // and the decision goes through
+        $this->assertGoesToTheReview($this->post(route('probation.confirm', $this->id($id)), ['comments' => 'Met every target.', 'evaluation' => $this->pdf('evaluation.pdf')]), $id);
+    }
+
+    public function test_the_meeting_form_refuses_what_is_missing_or_wrong_and_keeps_what_was_typed(): void
+    {
+        $this->actingWith(self::EVERYTHING);
+        $id = $this->meetingDay();
+        $page = route('probation.show', $this->id($id));
+        $good = ['pane' => 'held', 'held_date' => '2027-06-05', 'held_time' => '10:00', 'attendees' => [1, 2], 'confirmed' => '1']; // pane is the hidden field the real form sends
+        $post = fn (array $data, ?UploadedFile $minutes = null) => $this->from($page)->followingRedirects()
+            ->post(route('probation.meeting-held', $this->id($id)), $data + ['minutes' => $minutes ?? $this->pdf('minutes.pdf')])->getContent();
+
+        $this->assertStringContainsString('Choose who attended the meeting.', $post(['attendees' => []] + $good));
+        $this->assertStringContainsString('MARY WANJIKU has to be among those who attended', $post(['attendees' => [2]] + $good));
+        $this->assertStringContainsString('Tick the box to confirm that the meeting took place with the people listed.', $post(['confirmed' => null] + $good));
+        $this->assertStringContainsString('Enter the date the meeting took place.', $post(['held_date' => ''] + $good));
+        $this->assertStringContainsString('cannot be recorded as held on a day that has not come yet', $post(['held_date' => '2027-06-11'] + $good));
+        $this->assertStringContainsString('Enter the time like 14:30.', $post(['held_time' => '25:99'] + $good));
+        $this->assertStringContainsString('The file must be a PDF or an image (PNG or JPG).', $post($good, UploadedFile::fake()->create('notes.exe', 10, 'application/x-msdownload')));
+        $this->assertStringContainsString('Attach the minutes of the meeting, or an attendance sheet signed by those who attended.', $this->from($page)->followingRedirects()->post(route('probation.meeting-held', $this->id($id)), $good)->getContent());
+
+        // What was typed is still in the form after a refusal
+        $kept = $post(['notes' => 'My notes are kept.', 'attendees' => [2]] + $good);
+        $this->assertStringContainsString('My notes are kept.', $kept);
+        $this->assertStringContainsString('id="meetingHeldForm"', $kept);
+
+        $this->assertNull(ProbationReview::firstOrFail()->meeting_held_at);
+        $this->assertSame(0, DB::table('employee_documents')->count(), 'nothing was saved');
+    }
+
+    public function test_saying_the_meeting_did_not_take_place_clears_the_date_and_asks_for_a_new_one(): void
+    {
+        $this->actingWith(self::EVERYTHING);
+        $id = $this->meetingDay();
+        $page = route('probation.show', $this->id($id));
+
+        $short = $this->from($page)->followingRedirects()->post(route('probation.meeting-not-held', $this->id($id)), ['reason' => 'no'])->getContent();
+        $this->assertStringContainsString('Say why the meeting did not take place', $short);
+        $this->assertNotNull(ProbationReview::firstOrFail()->meeting_at, 'still planned');
+
+        $response = $this->post(route('probation.meeting-not-held', $this->id($id)), ['reason' => 'The employee was on sick leave.']);
+
+        $this->assertGoesToTheReview($response, $id);
+        $this->assertStringContainsString('the meeting did not take place', session('success'));
+        $this->assertNull(ProbationReview::firstOrFail()->meeting_at);
+        $html = $this->page($id);
+        $this->assertStringContainsString('Not scheduled', $html);
+        $this->assertStringContainsString('Set the meeting', $html);
+        $this->assertStringContainsString('did not take place. A new date has to be set.', $html, 'in the history');
+        $this->assertStringContainsString('Reason: The employee was on sick leave.', $html);
+        $this->assertStringNotContainsString('id="meetingHeldForm"', $html);
     }
 
     // ── confirm ─────────────────────────────────────────────────────────
@@ -305,7 +470,7 @@ class ProbationReviewsHttpTest extends TestCase
         $this->assertStringContainsString('The file must be a PDF or an image (PNG or JPG).', $post(['comments' => 'Fine.', 'evaluation' => UploadedFile::fake()->create('form.exe', 10, 'application/x-msdownload')]));
         $this->assertStringContainsString('The file is too big (the limit is 5 MB).', $post(['comments' => 'Fine.', 'evaluation' => UploadedFile::fake()->create('big.pdf', 6000, 'application/pdf')]));
         $this->assertNull(ProbationReview::first()->outcome);
-        $this->assertSame(0, DB::table('employee_documents')->count());
+        $this->assertSame(1, DB::table('employee_documents')->count(), 'only the minutes of the meeting');
     }
 
     public function test_deciding_before_the_meeting_is_refused_with_the_reason(): void

@@ -61,12 +61,59 @@ use App\Models\StaffDisciplineDocumentTracker;
 use Illuminate\Validation\ValidationException;
 use App\Traits\HandlesStaffSignature;
 use App\Models\EmployeeTerminationDocumentTracker;
+use App\Http\Middleware\RequiresPermission;
+use Illuminate\Routing\Controllers\HasMiddleware;
+use Illuminate\Routing\Controllers\Middleware;
 
-class StaffController extends Controller
+class StaffController extends Controller implements HasMiddleware
 {
     use HandlesStaffSignature;
 
     public function __construct(private NssfCalculator $nssfCalculator) {
+    }
+
+    /**
+     * Who may open or change what. The menu settings (AccessChecker) only protect the pages listed in the menu, so a profile, a contract
+     * or a termination, which hold salary, bank details and severance pay, ask for their own permission here. Each permission is one
+     * ticked for a role on the roles screen. A person can always open their own profile.
+     *
+     * Not guarded here because they check for themselves or show no pay: the staff list, the add staff form, saving a new staff member
+     * (needs create users), changing a status, converting to a user, the signature, bulk contract editing (needs update contracts), the
+     * discipline tracker, attendance and communication.
+     */
+    public static function middleware(): array
+    {
+        $own = fn (Request $request, $user) => self::isOwnRecord($request->route('id'), $user);
+
+        return [
+            new Middleware(RequiresPermission::make('read_staff', $own), only: ['show']),
+            new Middleware(RequiresPermission::make('read_staff'), only: ['export']),
+            new Middleware(RequiresPermission::make('update_staff'), only: ['edit', 'update']),
+            new Middleware(RequiresPermission::make('delete_staff'), only: ['destroy']),
+
+            new Middleware(RequiresPermission::make('read_contracts'), only: ['contractsIndex', 'contractList']),
+            new Middleware(RequiresPermission::make('create_contracts'), only: ['contractsCreate', 'contractStore']),
+            new Middleware(RequiresPermission::make('update_contracts'), only: ['contractsEdit', 'contractUpdate']),
+
+            new Middleware(RequiresPermission::make('read_employee_terminations'), only: ['employeeTerminationIndex', 'employeeTerminationList', 'employeeTerminationShow']),
+            new Middleware(RequiresPermission::make('create_employee_terminations'), only: ['employeeTerminationCreate', 'employeeTerminationStore']),
+            new Middleware(RequiresPermission::make('update_employee_terminations'), only: ['employeeTerminationEdit', 'employeeTerminationUpdate', 'employeeTerminationDocumentDelete']),
+            // The salary and items of a contract, offered on the new termination form (and when one is edited)
+            new Middleware(RequiresPermission::make(['create_employee_terminations', 'update_employee_terminations']), only: ['terminationContractList']),
+        ];
+    }
+
+    /** Whether the profile link (the staff id, encrypted) is the signed-in person's own staff record. */
+    private static function isOwnRecord(mixed $encryptedId, $user): bool
+    {
+        try {
+            $id = (int) Crypt::decrypt((string) $encryptedId);
+        } catch (\Throwable) {
+            return false;
+        }
+        $own = $user->linkedStaff();
+
+        return $own !== null && (int) $own->id === $id;
     }
 
     /** Friendlier field names for validation messages on the banking & statutory section. */
@@ -1575,7 +1622,14 @@ private function syncStaffFiles(Request $request, Staff $staff): array
             'date_end' => ($openEnded ? 'nullable' : 'required_without:period_value|nullable') . '|date|after_or_equal:date_start',
             'period_value' => 'nullable|integer|min:1|max:3650',
             'period_unit' => 'required_with:period_value|nullable|in:' . implode(',', ContractPeriod::UNITS),
-            'probation_months' => 'nullable|integer|min:1|max:60',
+            // Probation can never be longer than the maximum in config/probation.php (12 months), even after extensions, so the
+            // first period cannot start above it either.
+            'probation_months' => ['bail', 'nullable', 'integer', 'min:1', function (string $attribute, mixed $value, \Closure $fail): void {
+                $max = (int) config('probation.max_total_months', 12);
+                if ((int) $value > $max) {
+                    $fail("Probation can never be longer than {$max} months.");
+                }
+            }],
         ]];
     }
 

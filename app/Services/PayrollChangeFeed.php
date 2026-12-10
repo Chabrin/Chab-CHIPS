@@ -13,6 +13,7 @@ use App\Models\PayrollPeriod;
 use App\Models\PayrollPeriodItem;
 use App\Models\Position;
 use App\Models\ProratedDeduction;
+use App\Models\SalaryAdvance;
 use App\Models\Staff;
 use App\Models\TaxBand;
 use App\Models\User;
@@ -78,6 +79,7 @@ class PayrollChangeFeed
         ];
         $includedGroups = [
             ['one_time', 'One-time items entered for this month', 'Bonuses, arrears and deductions for this month only.', $safely('one-time items', fn () => $this->oneTimeRows($period))],
+            ['advances', 'Salary advances for this month', 'Advances that were paid are taken from this month\'s pay. One that is not paid yet is not in this run: if it is paid after the run, it is taken from next month.', $safely('salary advances', fn () => $this->advanceRows($period))],
             ['sick_leave', 'Sick leave that reduces pay this month', 'Unpaid days are taken off pay for these staff.', $safely('sick leave', fn () => $this->sickLeaveRows($start, $end, $withContract))],
         ];
 
@@ -370,6 +372,38 @@ class PayrollChangeFeed
 
             return $this->row($item->staff?->full_names ?? 'All staff', $item->element?->element_name ?? 'Item', $detail, $item->created_by, $item->created_at, false);
         });
+    }
+
+    /**
+     * Salary advances for the month: those paid (taken from this month's pay) and those still moving towards being paid, which this
+     * run will not take. An advance paid after an earlier payroll and recovered from this month is listed too.
+     */
+    private function advanceRows(PayrollPeriod $period): Collection
+    {
+        if (!Schema::hasTable('sys_hr_salary_advances')) {
+            return collect();
+        }
+        $names = $this->staffNames();
+        $month = $period->start_date->copy()->startOfMonth()->toDateString();
+
+        return SalaryAdvance::query()
+            ->where(fn ($query) => $query->where(fn ($open) => $open->whereDate('payroll_month', $month)->whereIn('status', SalaryAdvance::OPEN))
+                ->orWhere(fn ($paid) => $paid->where('status', SalaryAdvance::PAID)->whereDate('recover_month', $month)))
+            ->orderBy('id')->get()
+            ->map(function (SalaryAdvance $advance) use ($names, $month) {
+                $paid = $advance->status === SalaryAdvance::PAID;
+                $detail = 'KES ' . $this->money($advance->final_amount);
+                if ($paid) {
+                    $detail .= $advance->payroll_month?->toDateString() !== $month ? ' (paid after the ' . $advance->payroll_month?->format('F Y') . ' payroll)' : '';
+                } else {
+                    $detail .= ' (' . strtolower($advance->status_label) . ')';
+                }
+
+                return $this->row(
+                    $names[$advance->staff_id] ?? 'Unknown', $paid ? 'Salary advance, paid' : 'Salary advance, not paid yet', $detail,
+                    $paid ? $advance->paid_by : $advance->hr_by, $paid ? $advance->paid_at : $advance->created_at, !$paid
+                );
+            });
     }
 
     private function sickLeaveRows(string $start, string $end, array $withContract): Collection

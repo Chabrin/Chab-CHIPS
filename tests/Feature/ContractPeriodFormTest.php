@@ -288,12 +288,56 @@ class ContractPeriodFormTest extends TestCase
         $this->assertNull($this->contract()->probation_end);
     }
 
-    public function test_probation_must_be_a_whole_number_of_months_up_to_five_years(): void
+    public function test_probation_must_be_a_whole_number_of_months_up_to_twelve(): void
     {
-        foreach ([0, 61, 1.5, 'abc'] as $months) {
+        foreach ([0, 13, 60, 61, 1.5, 'abc'] as $months) {
             $this->store(['period_value' => 12, 'period_unit' => 'months', 'probation_months' => $months])->assertSessionHasErrors('probation_months');
         }
         $this->assertSame(0, Contract::count());
+    }
+
+    public function test_probation_of_twelve_months_is_the_longest_that_can_be_saved(): void
+    {
+        $this->store(['staff_id' => self::PERMANENT, 'probation_months' => 12])->assertSessionHasNoErrors();
+
+        $this->assertSame(12, (int) $this->contract()->probation_months);
+    }
+
+    public function test_a_probation_over_the_maximum_says_so_in_plain_words(): void
+    {
+        $errors = $this->store(['staff_id' => self::PERMANENT, 'probation_months' => 24])->assertSessionHasErrors('probation_months')->baseResponse->getSession()->get('errors');
+
+        $this->assertSame('Probation can never be longer than 12 months.', $errors->first('probation_months'));
+        $this->assertCount(1, $errors->get('probation_months'), 'one message, not one for each rule');
+    }
+
+    public function test_a_word_instead_of_a_number_gets_only_the_number_message(): void
+    {
+        $errors = $this->store(['staff_id' => self::PERMANENT, 'probation_months' => 'abc'])->assertSessionHasErrors('probation_months')->baseResponse->getSession()->get('errors');
+
+        $this->assertCount(1, $errors->get('probation_months'));
+        $this->assertStringNotContainsString('12 months', $errors->first('probation_months'));
+    }
+
+    public function test_a_saved_contract_cannot_be_changed_to_a_probation_over_the_maximum(): void
+    {
+        DB::table('sys_hr_employee_contracts')->insert(['id' => 41, 'staff_id' => self::PERMANENT, 'date_start' => '2020-01-01', 'date_end' => null, 'basic_salary' => 25000]);
+
+        $this->call('PUT', route('contract.update', 41), $this->fields(['staff_id' => self::PERMANENT, 'date_start' => '2020-01-01', 'probation_months' => 36]))->assertSessionHasErrors('probation_months');
+
+        $this->assertNull(Contract::find(41)->probation_months);
+    }
+
+    public function test_the_probation_box_and_its_note_use_the_same_maximum_as_the_rule(): void
+    {
+        config(['probation.max_total_months' => 9]);
+
+        $html = $this->fieldsHtml(null, false);
+
+        $this->assertStringContainsString('name="probation_months" id="probation_months" min="1" max="9"', $html);
+        $this->assertStringContainsString('At most 9 months, including any extension.', $html);
+
+        $this->store(['staff_id' => self::PERMANENT, 'probation_months' => 10])->assertSessionHasErrors('probation_months');
     }
 
     // ── changing a contract ───────────────────────────────────────────────
@@ -464,7 +508,7 @@ class ContractPeriodFormTest extends TestCase
         $this->assertStringContainsString('name="period_value" id="period_value" min="1" max="3650" step="1" value="" placeholder="e.g. 12" disabled', $html);
         $this->assertStringContainsString('This contract has no end date. Only the probation period is recorded.', $html);
         $this->assertStringContainsString('id="probation_months"', $html);
-        $this->assertStringNotContainsString('id="probation_months" min="1" max="60" step="1" value="" placeholder="e.g. 3" disabled', $html);
+        $this->assertStringNotContainsString('id="probation_months" min="1" max="12" step="1" value="" placeholder="e.g. 3" disabled', $html);
     }
 
     public function test_a_saved_contract_shows_its_period_end_and_probation_again(): void
@@ -477,7 +521,7 @@ class ContractPeriodFormTest extends TestCase
         $this->assertStringContainsString('value="12"', $html);
         $this->assertStringContainsString('<option value="months" selected>Months</option>', $html);
         $this->assertStringContainsString('value="2027-12-31"', $html);
-        $this->assertStringContainsString('name="probation_months" id="probation_months" min="1" max="60" step="1" value="3"', $html);
+        $this->assertStringContainsString('name="probation_months" id="probation_months" min="1" max="12" step="1" value="3"', $html);
         $this->assertStringContainsString('id="probation_end" value="2027-03-31"', $html);
     }
 

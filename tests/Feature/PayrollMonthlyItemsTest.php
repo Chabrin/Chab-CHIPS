@@ -234,7 +234,7 @@ class PayrollMonthlyItemsTest extends TestCase
 
     private function actingAsHr(): void
     {
-        $this->actingWith(['read_payroll_processing', 'create_payroll_processing', 'update_contracts']);
+        $this->actingWith(['read_payroll_processing', 'create_payroll_processing', 'create_contracts', 'update_contracts']);
     }
 
     private function addItem(array $data)

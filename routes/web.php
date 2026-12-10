@@ -345,6 +345,8 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::get('/hr/probation-reviews', [App\Http\Controllers\ProbationReviewsController::class, 'index'])->name('probation.index');
     Route::get('/hr/probation-reviews/{encryptedId}', [App\Http\Controllers\ProbationReviewsController::class, 'show'])->name('probation.show');
     Route::post('/hr/probation-reviews/{encryptedId}/meeting', [App\Http\Controllers\ProbationReviewsController::class, 'meeting'])->name('probation.meeting');
+    Route::post('/hr/probation-reviews/{encryptedId}/meeting-held', [App\Http\Controllers\ProbationReviewsController::class, 'meetingHeld'])->name('probation.meeting-held');
+    Route::post('/hr/probation-reviews/{encryptedId}/meeting-not-held', [App\Http\Controllers\ProbationReviewsController::class, 'meetingNotHeld'])->name('probation.meeting-not-held');
     Route::post('/hr/probation-reviews/{encryptedId}/confirm', [App\Http\Controllers\ProbationReviewsController::class, 'confirm'])->name('probation.confirm');
     Route::post('/hr/probation-reviews/{encryptedId}/extend', [App\Http\Controllers\ProbationReviewsController::class, 'extend'])->name('probation.extend');
     Route::post('/hr/probation-reviews/{encryptedId}/terminate', [App\Http\Controllers\ProbationReviewsController::class, 'terminate'])->name('probation.terminate');
@@ -480,6 +482,19 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::get('/payroll/akiba-uploads/{encryptedId}/file', [App\Http\Controllers\AkibaUploadsController::class, 'file'])->name('akiba.file');
     Route::get('/payroll/akiba-uploads/{encryptedId}/report', [App\Http\Controllers\AkibaUploadsController::class, 'report'])->name('akiba.report');
     Route::post('/payroll/akiba-uploads/{encryptedId}/consent', [App\Http\Controllers\AkibaUploadsController::class, 'attachConsent'])->name('akiba.consent');
+
+    // Salary Advances (staff ask for part of their pay early: supervisor, HR and the accountant decide, payroll takes it back the same month)
+    Route::get('/payroll/salary-advances', [App\Http\Controllers\SalaryAdvancesController::class, 'index'])->name('salary-advances.index');
+    Route::post('/payroll/salary-advances', [App\Http\Controllers\SalaryAdvancesController::class, 'storeForStaff'])->name('salary-advances.store');
+    Route::post('/payroll/salary-advances/settings', [App\Http\Controllers\SalaryAdvancesController::class, 'saveSettings'])->name('salary-advances.settings');
+    Route::get('/payroll/salary-advances/{token}', [App\Http\Controllers\SalaryAdvancesController::class, 'show'])->name('salary-advances.show');
+    Route::post('/payroll/salary-advances/{token}/hr-approve', [App\Http\Controllers\SalaryAdvancesController::class, 'hrApprove'])->name('salary-advances.hr-approve');
+    Route::post('/payroll/salary-advances/{token}/hr-reject', [App\Http\Controllers\SalaryAdvancesController::class, 'hrReject'])->name('salary-advances.hr-reject');
+    Route::post('/payroll/salary-advances/{token}/override', [App\Http\Controllers\SalaryAdvancesController::class, 'override'])->name('salary-advances.override');
+    Route::post('/payroll/salary-advances/{token}/pay', [App\Http\Controllers\SalaryAdvancesController::class, 'pay'])->name('salary-advances.pay');
+    Route::post('/payroll/salary-advances/{token}/pay-reject', [App\Http\Controllers\SalaryAdvancesController::class, 'payReject'])->name('salary-advances.pay-reject');
+    Route::post('/payroll/salary-advances/{token}/cancel', [App\Http\Controllers\SalaryAdvancesController::class, 'cancel'])->name('salary-advances.cancel');
+
     // HR Settings - Income Tax Settings
     Route::get('/hrsettings/incometax/settings', [PayrollController::class, 'incomeTaxSettingsIndex'])->name('settings.hr.incometax.settings');
 
@@ -1956,6 +1971,14 @@ Route::middleware(['auth', 'onelogin', 'acess_checker'])->group(function () {
     Route::get('/self-service/leave-handovers/{id}/files/{attachment}', [\App\Http\Controllers\LeaveHandoverController::class, 'download'])
         ->whereNumber('id')->whereUuid('attachment')->name('leave-handover.download');
     Route::get('/self-service/my-disciplinary-cases', [SelfServiceController::class, 'showSelf'])->name('self-service.my-disciplinary-cases');
+
+    // My Salary Advancements (a request for part of the pay early, and the requests waiting for a supervisor or reliever to decide)
+    Route::get('/self-service/my-salary-advancements', [App\Http\Controllers\SalaryAdvancesController::class, 'mine'])->name('self-service.salary-advancements');
+    Route::get('/self-service/my-salary-advancements/check', [App\Http\Controllers\SalaryAdvancesController::class, 'check'])->name('self-service.salary-advancements.check');
+    Route::post('/self-service/my-salary-advancements', [App\Http\Controllers\SalaryAdvancesController::class, 'apply'])->name('self-service.salary-advancements.apply');
+    Route::post('/self-service/my-salary-advancements/{token}/cancel', [App\Http\Controllers\SalaryAdvancesController::class, 'cancel'])->name('self-service.salary-advancements.cancel');
+    Route::post('/self-service/my-salary-advancements/{token}/approve', [App\Http\Controllers\SalaryAdvancesController::class, 'supervisorApprove'])->name('self-service.salary-advancements.approve');
+    Route::post('/self-service/my-salary-advancements/{token}/reject', [App\Http\Controllers\SalaryAdvancesController::class, 'supervisorReject'])->name('self-service.salary-advancements.reject');
 
     // Cheque Books
     Route::get('/finance/cheque-books', [ChequeBookController::class, 'index'])->name('cheque-books.index');

@@ -261,7 +261,7 @@ class ComplianceChecklist
         if (!Schema::hasTable('hr_probation_reviews')) {
             return $this->needsData('probation', 'Probation decision overdue or review not scheduled', self::HIGH, 'Probation must be confirmed, extended or ended before it runs out.', 'The probation tables are not set up.');
         }
-        $rows = app(ProbationReviews::class)->openRows(null, $today)->filter(fn ($r) => in_array($r['state']['stage'], [ProbationReviews::STAGE_OVERDUE, ProbationReviews::STAGE_NEEDS_MEETING, ProbationReviews::STAGE_MEETING_HELD], true))
+        $rows = app(ProbationReviews::class)->openRows(null, $today)->filter(fn ($r) => in_array($r['state']['stage'], [ProbationReviews::STAGE_OVERDUE, ProbationReviews::STAGE_NEEDS_MEETING, ProbationReviews::STAGE_MEETING_DUE, ProbationReviews::STAGE_MEETING_HELD], true))
             ->map(fn ($r) => $this->row($r['staff'], $r['state']['label'] . ': probation ends ' . $r['state']['end']->format('d M Y')));
 
         return $this->check('probation', 'Probation decision overdue or review not scheduled', self::HIGH, 'Probation must be confirmed, extended or ended before it runs out.', 'Open Probation Reviews and schedule the meeting or record the decision.', $rows);

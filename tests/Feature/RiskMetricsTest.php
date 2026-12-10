@@ -416,6 +416,58 @@ class RiskMetricsTest extends TestCase
         $this->assertEqualsWithDelta(5.0, $cost['value'], 0.0001);
         $this->assertSame('green', $cost['status']);
         $this->assertStringContainsString('KES 30,000 per hire, 2 hires', $cost['display']);
+        $this->assertStringContainsString('1 of the 2 new hires have no contract salary', $cost['note']);
+    }
+
+    /** A payroll element: an earning paid to the people whose contract holds it, unless told otherwise. */
+    private function element(array $over = []): int
+    {
+        return DB::table('sys_hr_payroll_elements')->insertGetId($over + ['element_type' => '2', 'current_status_id' => 5, 'formula_id' => 1, 'amount' => 0, 'recurrence' => 'recurring', 'applies_to' => 'specific']);
+    }
+
+    private function onContract(int $contractId, int $elementId, float $amount, array $over = []): void
+    {
+        DB::table('sys_hr_employee_contracts_279_repeat')->insert($over + ['parent_id' => $contractId, 'element_id' => $elementId, 'amount' => $amount, 'frequency' => 'monthly']);
+    }
+
+    public function test_cost_per_hire_compares_with_gross_salary_not_basic(): void
+    {
+        $this->finance();
+        $contract = (int) DB::table('sys_hr_employee_contracts')->where('staff_id', 4)->value('id'); // D: basic 50,000
+
+        $this->onContract($contract, $this->element(), 10000);                                          // monthly earning: counted
+        $this->onContract($contract, $this->element(['element_type' => '1']), 5000);                     // deduction: not pay
+        $this->onContract($contract, $this->element(), 99000, ['frequency' => 'once', 'once_month' => '2026-10-01']); // once only: left out
+        $this->onContract($contract, $this->element(['recurrence' => 'one_time']), 88000);               // one-off item: left out
+        $own = $this->element(['applies_to' => 'all', 'amount' => 7000]);
+        $this->onContract($contract, $own, 2000);                                                       // own amount replaces the all-staff one
+        $this->element(['applies_to' => 'all', 'amount' => 1000]);                                      // fixed, all staff
+        $this->element(['applies_to' => 'all', 'formula_id' => 2, 'amount' => 10]);                     // 10% of basic = 5,000
+        $this->element(['applies_to' => 'all', 'formula_id' => 3, 'amount' => 10]);                     // 10% of the 68,000 above = 6,800
+        $leftOut = $this->element(['applies_to' => 'all', 'amount' => 44000]);
+        DB::table('contract_element_exclusions')->insert(['contract_id' => $contract, 'element_id' => $leftOut, 'reason' => 'Not paid']);
+        $this->element(['applies_to' => 'all', 'amount' => 33000, 'current_status_id' => 1]);           // not approved
+        $this->element(['applies_to' => 'all', 'amount' => 22000, 'element_type' => '1']);              // all-staff deduction
+
+        $cost = $this->card()['cost_per_hire'];
+
+        // 50,000 + 10,000 + 2,000 + 1,000 + 5,000 + 6,800 = 74,800 a month = 897,600 a year; 30,000 per hire
+        $this->assertEqualsWithDelta(30000 / 897600 * 100, $cost['value'], 0.0001);
+        $this->assertStringContainsString('of gross annual salary', $cost['display']);
+        $this->assertStringContainsString('average gross salary KES 897,600 a year', $cost['display']);
+        $this->assertStringContainsString('Gross salary is', $cost['note']);
+    }
+
+    public function test_cost_per_hire_needs_data_when_no_new_hire_has_a_salary(): void
+    {
+        $this->finance();
+        DB::table('sys_hr_employee_contracts')->where('staff_id', 4)->update(['basic_salary' => 0]);
+
+        $cost = $this->card()['cost_per_hire'];
+
+        $this->assertNull($cost['value']);
+        $this->assertSame('grey', $cost['status']);
+        $this->assertStringContainsString('no contract salary', $cost['note']);
     }
 
     public function test_the_human_capital_expenses_figure_entered_wins_over_the_payroll_one(): void

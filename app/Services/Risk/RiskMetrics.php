@@ -44,6 +44,7 @@ class RiskMetrics
         private RiskTargets $targets,
         private PerformanceMetrics $performance,
         private RiskFinance $finance,
+        private ContractGross $contractGross,
     ) {
     }
 
@@ -558,18 +559,26 @@ class RiskMetrics
         if ($hires->isEmpty() || $cost <= 0) {
             return $this->needs('Recruitment costs are entered under Finance Inputs, and someone was hired in the period.');
         }
-        $salaries = [];
-        foreach (DB::table('sys_hr_employee_contracts')->whereIn('staff_id', $hires->pluck('id')->all())->where('current_status_id', 5)->orderByDesc('date_start')->get(['staff_id', 'basic_salary']) as $row) {
-            $salaries[(int) $row->staff_id] ??= (float) $row->basic_salary;
+        $contracts = [];
+        foreach (DB::table('sys_hr_employee_contracts')->whereIn('staff_id', $hires->pluck('id')->all())->where('current_status_id', 5)->orderByDesc('date_start')->get(['id', 'staff_id', 'basic_salary']) as $row) {
+            $contracts[(int) $row->staff_id] ??= $row;
         }
+        $basics = [];
+        foreach ($contracts as $row) {
+            $basics[(int) $row->id] = (float) $row->basic_salary;
+        }
+        $salaries = array_filter($this->contractGross->monthly($basics), fn (float $gross) => $gross > 0);
         if (!$salaries) {
             return $this->needs('The new hires have no contract salary on record to compare the cost with.');
         }
         $perHire = $cost / $hires->count();
         $annual = array_sum($salaries) / count($salaries) * 12;
         $share = $perHire / $annual * 100;
+        $without = $hires->count() - count($salaries);
 
-        return $this->value($share, $this->pct($share) . ' of annual salary (KES ' . number_format($perHire, 0) . ' per hire, ' . $hires->count() . ' hires)');
+        return $this->value($share, $this->pct($share) . ' of gross annual salary (KES ' . number_format($perHire, 0) . ' per hire, ' . $hires->count() . ' hires; average gross salary KES ' . number_format($annual, 0) . ' a year)',
+            ['note' => 'Gross salary is each new hire\'s basic salary plus the earnings paid every month, from the contract and those paid to all staff, × 12. One-off items are left out.'
+                . ($without > 0 ? " {$without} of the {$hires->count()} new hires have no contract salary and are left out of the average." : '')]);
     }
 
     // ── the data behind each figure ─────────────────────────────────────

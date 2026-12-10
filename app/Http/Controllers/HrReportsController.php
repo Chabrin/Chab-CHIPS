@@ -24,9 +24,40 @@ use Illuminate\Support\Facades\Log;
 use Maatwebsite\Excel\Facades\Excel;
 use App\Exports\StatutoryDeductionsExport;
 use App\Exports\GenericReportExport;
+use App\Http\Middleware\RequiresPermission;
+use Illuminate\Routing\Controllers\HasMiddleware;
+use Illuminate\Routing\Controllers\Middleware;
 
-class HrReportsController extends Controller
+class HrReportsController extends Controller implements HasMiddleware
 {
+    /**
+     * The reports that show pay, deductions, loans or bank details need the permission for the payroll; the staff directory, contracts and
+     * terminations reports need the one for staff, contracts and terminations. The menu settings do not protect these pages (they are not
+     * in the menu), so each report, the rows it loads and its download ask here. The leave, attendance, headcount, overtime and discipline
+     * reports are not about pay and are not guarded here.
+     */
+    public static function middleware(): array
+    {
+        // Each report is three actions: its page, the rows its table loads (get...) and its download
+        $payroll = [
+            'statutoryDeductions', 'getStatutoryDeductions', 'downloadStatutoryDeductions',
+            'payrollRegister', 'getPayrollRegister', 'exportPayrollRegister',
+            'payrollSummary', 'getPayrollSummary', 'exportPayrollSummary',
+            'helbSchedule', 'getHelbSchedule', 'exportHelbSchedule',
+            'loanSchedule', 'getLoanSchedule', 'exportLoanSchedule',
+            'payrollElements', 'getPayrollElements', 'exportPayrollElements',
+            'bankAccounts', 'getBankAccounts', 'exportBankAccounts',
+            'payrollPeriods', 'getPayrollPeriods', 'exportPayrollPeriods',
+        ];
+
+        return [
+            new Middleware(RequiresPermission::make('read_payroll_processing'), only: $payroll),
+            new Middleware(RequiresPermission::make('read_staff'), only: ['staffDirectory', 'getStaffDirectory', 'exportStaffDirectory']),
+            new Middleware(RequiresPermission::make('read_contracts'), only: ['contracts', 'getContracts', 'exportContracts']),
+            new Middleware(RequiresPermission::make('read_employee_terminations'), only: ['terminations', 'getTerminations', 'exportTerminations']),
+        ];
+    }
+
     /**
      * Display statutory deductions report page
      */

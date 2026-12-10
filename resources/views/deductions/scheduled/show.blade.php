@@ -139,6 +139,9 @@
                             <p class="mb-1"><strong>{{ $deduction->consent_name }}</strong></p>
                             <p class="text-muted small mb-2">Added {{ $deduction->consent_at?->format('d M Y H:i') }}{{ $deduction->consenter ? ' by ' . $deduction->consenter->name : '' }}</p>
                             <a href="{{ route('scheduled-deductions.consent.download', $encryptedId) }}" target="_blank" class="btn btn-outline-primary btn-sm">View the form</a>
+                        @elseif($deduction->consent_at)
+                            <p class="mb-1"><strong>Declaration made when applying</strong></p>
+                            <p class="text-muted small mb-0">The staff member agreed to this deduction when they applied for the salary advance, on {{ $deduction->consent_at->format('d M Y H:i') }}. That stands as their consent, so there is no form to add.</p>
                         @else
                             <p class="text-muted mb-0">No signed form yet. The deduction stays on hold until one is added.</p>
                         @endif

@@ -13,6 +13,10 @@ return [
     'max_extension_months' => (int) env('PROBATION_MAX_EXTENSION_MONTHS', 6),
     'max_total_months' => (int) env('PROBATION_MAX_TOTAL_MONTHS', 12),
 
+    // A review meeting only counts as held when the employee was there. If they did not come, HR records that the meeting did not take place
+    // and sets a new date. Set to false to allow a meeting without the employee to be recorded as held.
+    'employee_must_attend' => (bool) env('PROBATION_EMPLOYEE_MUST_ATTEND', true),
+
     // Ending employment during probation needs at least this many days' written notice, or the same number of days' pay instead.
     'notice_days' => (int) env('PROBATION_NOTICE_DAYS', 7),
 
