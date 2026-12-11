@@ -36,6 +36,8 @@ class ViewServiceProvider extends ServiceProvider
                     \App\Services\TenantReviewAccess::SETUP => app(\App\Services\TenantReviewWorkflowService::class)->canManage($user)
                         || app(\App\Services\TenantExitReviewService::class)->canViewSetup($user),
                     \App\Services\TenantReviewAccess::ACCOUNTS => app(\App\Services\TenantReviewService::class)->canReconcile($user),
+                    // Ownership transfers also need the view permission, so a role granted only the page does not get a menu entry that ends in a 403.
+                    \App\Services\PropertyTransferAccess::PAGE => \App\Services\PropertyTransferAccess::allows($user, 'view'),
                     default => true,
                 };
             });

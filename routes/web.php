@@ -1549,7 +1549,7 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::post('/approvals/tenant-exits/{review}/decision', [\App\Http\Controllers\TenantExitReviewController::class, 'decide'])->whereNumber('review')->name('tenant-exit-reviews.decide');
     Route::post('/approvals/tenant-exits/{review}/accounts', [PropertyConfirmationController::class, 'closeTenantExitAccount'])->whereNumber('review')->name('tenant-exit-reviews.reconcile');
 
-    Route::prefix('tenant-exit')->name('tenant.exit.')->group(function () {
+    Route::prefix('tenant-exit')->name('tenant.exit.')->middleware(\App\Http\Middleware\EnsureTenantExitAccess::class)->group(function () {
 
         // Page
         Route::get('/',                     [TenantExitController::class, 'index'])->name('index');

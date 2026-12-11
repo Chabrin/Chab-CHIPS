@@ -77,6 +77,12 @@ class TenantExitReviewTest extends TestCase
         }
         (require database_path('migrations/2026_12_08_150000_create_tenant_exit_reviews.php'))->up();
         (require database_path('migrations/2026_12_09_150000_track_tenant_exit_refund_payments.php'))->up();
+        // Every /tenant-exit address needs the Tenant Exit page grant (EnsureTenantExitAccess); the seeder gives it to all of these roles.
+        // Added after the migration so the menu row it creates keeps the id these tests expect.
+        DB::table('cb_sub_modules')->insert(['id' => 20, 'sub_module_url' => '/tenant-exit', 'sub_module_name' => 'Tenant Exit', 'module_id' => 1]);
+        foreach (range(1, 8) as $roleId) {
+            DB::table('cb_sub_module_permissions')->insert(['role_id' => $roleId, 'sub_module_id' => 20]);
+        }
         DB::table('sys_set_zones')->insert(['id' => 1, 'zone_manager_id' => 102]);
         DB::table('sys_pm_properties')->insert(['id' => 1, 'field_officer_id' => 101, 'zone_id' => 1, 'client_id' => 20]);
         DB::table('sys_pm_clients')->insert(['id' => 10, 'property_id' => 1, 'unit_id' => 1]);

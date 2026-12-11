@@ -1417,10 +1417,19 @@ class TenantExitController extends Controller
 
         $this->authorizePreparation($request, $validated);
 
+        $exit = TenantExit::findOrFail($validated['exit_id']);
+
+        // The settlement works its figures out from this flag, so it cannot change once the exit is closed or a
+        // settlement is waiting for approval (reject the settlement first to correct it).
+        if ((int) $exit->current_status_id === 2) {
+            return response()->json(['success' => false, 'message' => 'This tenant exit has already been finalised.'], 409);
+        }
+        if (TenantExitSettlement::where('exit_id', $exit->id)->whereIn('current_status_id', [1, 5])->exists()) {
+            return response()->json(['success' => false, 'message' => 'A settlement for this exit is already awaiting or has received approval. Reject it before changing deposit-as-rent.'], 409);
+        }
+
         DB::beginTransaction();
         try {
-            $exit = TenantExit::findOrFail($validated['exit_id']);
-
             if ($validated['deposit_as_rent']) {
                 // Eligibility gates
                 if ($exit->vacate_type !== 'With Notice') {
