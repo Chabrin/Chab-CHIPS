@@ -256,18 +256,37 @@ class RiskDataEntryTest extends TestCase
         app(RiskTargets::class)->save('tenure', ['green_low' => '30', 'red_low' => '20'], self::HR);
     }
 
-    public function test_the_daily_check_tells_hr_and_the_directors_which_metrics_are_red(): void
+    public function test_the_daily_check_tells_hr_and_the_directors_which_risks_are_critical_and_what_to_do(): void
     {
         $this->redTenure();
 
-        $this->artisan('risk:check-metrics')->expectsOutputToContain('red')->assertSuccessful();
+        $this->artisan('risk:check-metrics')->expectsOutputToContain('critical')->assertSuccessful();
 
         $notes = Notification::where('type', 'RiskComplianceSummary')->get();
         $this->assertSame([self::HR, 102], $notes->pluck('notifiable_id')->sort()->values()->all(), 'the HR Manager and the Directors, not the Accountant');
         $this->assertSame('Risk and Compliance', $notes[0]->title);
         $this->assertStringContainsString('Length of Service (Tenure)', $notes[0]->message);
-        $this->assertStringContainsString('red on the Risk and Compliance scorecard', $notes[0]->message);
+        $this->assertStringContainsString('on the Risk and Compliance scorecard (year to date)', $notes[0]->message);
+        $this->assertStringContainsString('Escalate to the Risk Committee.', $notes[0]->message);
+        $this->assertStringContainsString('red line under 20 years', $notes[0]->message, 'the bell carries the red line, so a member needs no scorecard access');
+        $this->assertStringContainsString('To do: Structural career mapping and leadership training', $notes[0]->message);
         $this->assertSame('/hr/risk-compliance', $notes[0]->action_url);
+    }
+
+    public function test_the_committee_is_told_as_well_and_a_member_without_a_login_is_not_a_recipient(): void
+    {
+        $this->redTenure();
+        (require database_path('migrations/2026_12_15_100000_create_risk_committee_members_table.php'))->up();
+        $member = $this->addStaff(['full_names' => 'COMMITTEE PERSON']);
+        $withoutLogin = $this->addStaff(['full_names' => 'NO LOGIN']);
+        DB::table('josya_users')->insert(['id' => 140, 'name' => 'Committee Person', 'staff_id' => $member]);
+        \App\Models\RiskCommitteeMember::create(['staff_id' => $member]);
+        \App\Models\RiskCommitteeMember::create(['staff_id' => $withoutLogin]);
+
+        $this->artisan('risk:check-metrics')->assertSuccessful();
+
+        $recipients = Notification::where('type', 'RiskComplianceSummary')->pluck('notifiable_id')->sort()->values()->all();
+        $this->assertSame([self::HR, 102, 140], $recipients, 'HR, the Directors and the member who has a login');
     }
 
     public function test_the_alert_is_updated_while_unread_and_cleared_when_nothing_is_red(): void
@@ -281,7 +300,7 @@ class RiskDataEntryTest extends TestCase
         $this->artisan('risk:check-metrics')->assertSuccessful();
 
         $this->assertSame(0, Notification::where('type', 'RiskComplianceSummary')->unread()->count());
-        $this->assertSame('No Risk and Compliance metric is red now.', Notification::where('type', 'RiskComplianceSummary')->first()->message);
+        $this->assertStringContainsString('No Risk and Compliance metric is Critical now.', Notification::where('type', 'RiskComplianceSummary')->first()->message);
     }
 
     public function test_the_daily_check_saves_last_months_figures_once(): void

@@ -382,6 +382,13 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::get('/hr/risk-compliance/targets', [App\Http\Controllers\RiskComplianceController::class, 'targets'])->name('risk.targets');
     Route::post('/hr/risk-compliance/targets', [App\Http\Controllers\RiskComplianceController::class, 'saveTarget'])->name('risk.targets.save');
     Route::post('/hr/risk-compliance/targets/{key}/reset', [App\Http\Controllers\RiskComplianceController::class, 'resetTarget'])->name('risk.targets.reset');
+    Route::get('/hr/risk-compliance/committee', [App\Http\Controllers\RiskComplianceController::class, 'committee'])->name('risk.committee');
+    Route::post('/hr/risk-compliance/committee', [App\Http\Controllers\RiskComplianceController::class, 'addCommitteeMember'])->name('risk.committee.add');
+    Route::post('/hr/risk-compliance/committee/copy', [App\Http\Controllers\RiskComplianceController::class, 'copyCommittee'])->name('risk.committee.copy');
+    Route::post('/hr/risk-compliance/committee/{id}/secretary', [App\Http\Controllers\RiskComplianceController::class, 'makeSecretary'])->whereNumber('id')->name('risk.committee.secretary');
+    Route::post('/hr/risk-compliance/committee/{id}/remove', [App\Http\Controllers\RiskComplianceController::class, 'removeCommitteeMember'])->name('risk.committee.remove');
+    Route::post('/hr/risk-compliance/escalate', [App\Http\Controllers\RiskComplianceController::class, 'escalate'])->name('risk.escalate');
+    Route::post('/hr/risk-compliance/escalations/{id}/decision', [App\Http\Controllers\RiskComplianceController::class, 'decideEscalation'])->whereNumber('id')->name('risk.escalation.decide');
     Route::get('/hr/risk-compliance/finance', [App\Http\Controllers\RiskComplianceController::class, 'finance'])->name('risk.finance');
     Route::post('/hr/risk-compliance/finance', [App\Http\Controllers\RiskComplianceController::class, 'saveFinance'])->name('risk.finance.save');
     Route::get('/hr/risk-compliance/export/pdf', [App\Http\Controllers\RiskComplianceController::class, 'exportPdf'])->name('risk.export.pdf');

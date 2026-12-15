@@ -66,6 +66,22 @@ class RiskMetrics
         return ['period' => $period, 'as_of' => $this->today, 'metrics' => $metrics, 'readiness' => $this->readiness()];
     }
 
+    /**
+     * How many measures are at each rank, for the counts at the top of the page. The ones with no rank are counted as for information (no target) or
+     * needing data.
+     *
+     * @return array{critical: int, high: int, medium: int, low: int, info: int, grey: int}
+     */
+    public static function rankCounts(array $metrics): array
+    {
+        $counts = [RiskRank::CRITICAL => 0, RiskRank::HIGH => 0, RiskRank::MEDIUM => 0, RiskRank::LOW => 0, self::INFO => 0, self::GREY => 0];
+        foreach ($metrics as $metric) {
+            $counts[$metric['rank'] ?? $metric['status']]++;
+        }
+
+        return $counts;
+    }
+
     /** How many metrics are in each state, for the tiles and the bell. @return array{red: int, amber: int, green: int, info: int, grey: int} */
     public static function counts(array $metrics): array
     {
@@ -112,6 +128,8 @@ class RiskMetrics
         if ($value !== null && ($result['force_red'] ?? false)) {
             $status = self::RED;
         }
+        // The rank HR's note speaks of: Low, Medium, High or Critical (none for a figure with no target, or without data)
+        $rank = $value === null ? null : RiskRank::of($definition['shape'], $status, (float) ($result['judged'] ?? $value), $target);
 
         return [
             'key' => $key,
@@ -126,6 +144,10 @@ class RiskMetrics
             'value' => $value,
             'display' => $value === null ? 'Needs data' : $result['display'],
             'status' => $status,
+            'rank' => $rank,
+            'working' => $value === null ? null : ($result['working'] ?? null),
+            'target_line' => $this->targets->line($key),
+            'red_line' => $this->targets->redLine($key),
             'note' => $value === null ? ($result['note'] ?? $definition['needs'] ?? null) : ($result['note'] ?? null),
             'judged_on' => $definition['judged_on'],
             'target_text' => $definition['target_text'],
@@ -221,7 +243,10 @@ class RiskMetrics
             : $this->pct($annual) . ' (' . $departures . ')';
         $notes = array_filter([$over ? 'Teams over the team limit: ' . implode(', ', $over) . '.' : null, $this->estimatedNote($leavers)]);
 
-        return $this->value($annual, $display, ['note' => $notes ? implode(' ', $notes) : null, 'force_red' => (bool) $over]);
+        $working = $leavers->count() . ' ÷ ' . $this->num($hc['avg']) . ' × 100 = ' . $this->pct($rate)
+            . ($this->period->annualFactor() > 1 ? ', × ' . $this->num($this->period->annualFactor(), 2) . ' for a whole year = ' . $this->pct($annual) : '');
+
+        return $this->value($annual, $display, ['note' => $notes ? implode(' ', $notes) : null, 'force_red' => (bool) $over, 'working' => $working]);
     }
 
     private function departmentIds(): array
@@ -238,7 +263,7 @@ class RiskMetrics
         $rate = ($hc['end'] - $this->leavers()->count()) / $hc['start'] * 100;
 
         return $this->value($rate, $this->pct($rate) . ' (end headcount ' . $hc['end'] . ', departures ' . $this->leavers()->count() . ', start headcount ' . $hc['start'] . ')',
-            ['note' => $this->estimatedNote($this->leavers())]);
+            ['note' => $this->estimatedNote($this->leavers()), 'working' => '(' . $hc['end'] . ' − ' . $this->leavers()->count() . ') ÷ ' . $hc['start'] . ' × 100 = ' . $this->pct($rate)]);
     }
 
     private function earlyTurnover(): array
@@ -250,7 +275,8 @@ class RiskMetrics
         $early = $this->leavers()->filter(fn ($p) => $p['start'] !== null && $p['start']->addYear()->gt($p['end']))->count();
         $rate = $early / $hires->count() * 100;
 
-        return $this->value($rate, $this->pct($rate) . " ({$early} leavers with under a year of service, {$hires->count()} hires)", ['note' => $this->estimatedNote($this->leavers())]);
+        return $this->value($rate, $this->pct($rate) . " ({$early} leavers with under a year of service, {$hires->count()} hires)",
+            ['note' => $this->estimatedNote($this->leavers()), 'working' => "{$early} ÷ {$hires->count()} × 100 = " . $this->pct($rate)]);
     }
 
     private function probationFailure(): array
@@ -262,7 +288,8 @@ class RiskMetrics
         $failed = $hires->filter(fn ($p) => $p['left'] && $p['end'] !== null && $p['end']->lte($this->period->to) && $p['end']->lte($p['start']->addDays(180)))->count();
         $rate = $failed / $hires->count() * 100;
 
-        return $this->value($rate, $this->pct($rate) . " ({$failed} of {$hires->count()} hires left within 180 days)", ['note' => $this->estimatedNote($hires->filter(fn ($p) => $p['left']))]);
+        return $this->value($rate, $this->pct($rate) . " ({$failed} of {$hires->count()} hires left within 180 days)",
+            ['note' => $this->estimatedNote($hires->filter(fn ($p) => $p['left'])), 'working' => "{$failed} ÷ {$hires->count()} × 100 = " . $this->pct($rate)]);
     }
 
     private function averageHeadcount(): array
@@ -278,7 +305,7 @@ class RiskMetrics
         $change = $before > 0 ? ($now - $before) / $before * 100 : null;
 
         return $this->value($hc['avg'], $this->num($hc['avg']) . ' (start ' . $hc['start'] . ', end ' . $hc['end'] . ')',
-            ['judged' => $change ?? 0.0, 'note' => $change === null ? 'Month-over-month change cannot be worked out: nobody was on the books two months back.'
+            ['working' => '(' . $hc['start'] . ' + ' . $hc['end'] . ') ÷ 2 = ' . $this->num($hc['avg']), 'judged' => $change ?? 0.0, 'note' => $change === null ? 'Month-over-month change cannot be worked out: nobody was on the books two months back.'
                 : 'Month-over-month change at the end of ' . $monthEnd->format('F Y') . ': ' . ($change >= 0 ? '+' : '') . $this->num($change, 1) . '% (' . $before . ' to ' . $now . ').']);
     }
 
@@ -291,7 +318,8 @@ class RiskMetrics
         $years = $staff->avg(fn ($p) => $p['start']->diffInDays($this->period->to) / 365);
         $missing = $this->workforce->employedStaff($this->period->to)->count() - $staff->count();
 
-        return $this->value($years, $this->num($years, 1) . ' years (average of ' . $staff->count() . ' staff)', ['note' => $missing > 0 ? "{$missing} staff have no hire date and are left out." : null]);
+        return $this->value($years, $this->num($years, 1) . ' years (average of ' . $staff->count() . ' staff)',
+            ['note' => $missing > 0 ? "{$missing} staff have no hire date and are left out." : null, 'working' => 'Average of ' . $staff->count() . ' staff, each (assessment date − hire date) ÷ 365 = ' . $this->num($years, 1) . ' years']);
     }
 
     // ── HR ratio, hours, attendance ─────────────────────────────────────
@@ -320,7 +348,7 @@ class RiskMetrics
         $ratio = $hr / $all * 100;
 
         return $this->value($ratio, $this->num($ratio, 2) . " ({$hr} HR full-time equivalent" . ($hr === 1 ? '' : 's') . " per 100 of {$all} employees)",
-            ['note' => 'Each person counts as one full-time equivalent: no part-time data is held.']);
+            ['note' => 'Each person counts as one full-time equivalent: no part-time data is held.', 'working' => "{$hr} ÷ {$all} × 100 = " . $this->num($ratio, 2)]);
     }
 
     /** The raw attendance and leave figures of everyone employed at the end of the period. @return Collection<int, array> */
@@ -350,7 +378,7 @@ class RiskMetrics
         }
         $hours = $rows->sum('normal_hours');
 
-        return $this->value($hours, number_format($hours, 0) . ' h across ' . $rows->count() . ' staff');
+        return $this->value($hours, number_format($hours, 0) . ' h across ' . $rows->count() . ' staff', ['working' => 'Normal hours of ' . $rows->count() . ' staff added up = ' . number_format($hours, 0) . ' h']);
     }
 
     private function absenteeism(): array
@@ -362,7 +390,8 @@ class RiskMetrics
         }
         $rate = $rows->sum('absent_days') / $scheduled * 100;
 
-        return $this->value($rate, $this->pct($rate) . ' (' . $this->num($rows->sum('absent_days')) . ' of ' . $this->num($scheduled) . ' scheduled days)', ['note' => $this->attendanceCoverage($rows)]);
+        return $this->value($rate, $this->pct($rate) . ' (' . $this->num($rows->sum('absent_days')) . ' of ' . $this->num($scheduled) . ' scheduled days)',
+            ['note' => $this->attendanceCoverage($rows), 'working' => $this->num($rows->sum('absent_days')) . ' ÷ ' . $this->num($scheduled) . ' × 100 = ' . $this->pct($rate)]);
     }
 
     private function overtimeHours(): array
@@ -375,7 +404,8 @@ class RiskMetrics
         $normal = $rows->sum('normal_hours');
         $rate = $overtime / $normal * 100;
 
-        return $this->value($rate, $this->pct($rate) . ' (' . $this->num($overtime) . ' overtime h of ' . number_format($normal, 0) . ' normal h)', ['note' => $this->attendanceCoverage($rows)]);
+        return $this->value($rate, $this->pct($rate) . ' (' . $this->num($overtime) . ' overtime h of ' . number_format($normal, 0) . ' normal h)',
+            ['note' => $this->attendanceCoverage($rows), 'working' => $this->num($overtime) . ' ÷ ' . number_format($normal, 0) . ' × 100 = ' . $this->pct($rate)]);
     }
 
     private function capacity(): array
@@ -386,7 +416,8 @@ class RiskMetrics
         }
         $rate = $rows->sum('worked_hours') / $rows->sum('normal_hours') * 100;
 
-        return $this->value($rate, $this->pct($rate) . ' (' . number_format($rows->sum('worked_hours'), 0) . ' h worked of ' . number_format($rows->sum('normal_hours'), 0) . ' h)', ['note' => $this->attendanceCoverage($rows)]);
+        return $this->value($rate, $this->pct($rate) . ' (' . number_format($rows->sum('worked_hours'), 0) . ' h worked of ' . number_format($rows->sum('normal_hours'), 0) . ' h)',
+            ['note' => $this->attendanceCoverage($rows), 'working' => number_format($rows->sum('worked_hours'), 0) . ' ÷ ' . number_format($rows->sum('normal_hours'), 0) . ' × 100 = ' . $this->pct($rate)]);
     }
 
     private function attendanceCoverage(Collection $rows): string
@@ -404,7 +435,8 @@ class RiskMetrics
         }
         $rate = $rows->sum('leave_taken') / $rows->sum('leave_allocated') * 100;
 
-        return $this->value($rate, $this->pct($rate) . ' (' . $this->num($rows->sum('leave_taken'), 2) . ' of ' . $this->num($rows->sum('leave_allocated'), 2) . ' days, ' . $this->period->to->year . ')');
+        return $this->value($rate, $this->pct($rate) . ' (' . $this->num($rows->sum('leave_taken'), 2) . ' of ' . $this->num($rows->sum('leave_allocated'), 2) . ' days, ' . $this->period->to->year . ')',
+            ['working' => $this->num($rows->sum('leave_taken'), 2) . ' ÷ ' . $this->num($rows->sum('leave_allocated'), 2) . ' × 100 = ' . $this->pct($rate)]);
     }
 
     /** The newest active contract's basic salary of each person employed at the end of the period. @return array<int, float> */
@@ -441,7 +473,8 @@ class RiskMetrics
         $missing = $this->figures()->count() - $rows->count();
 
         return $this->value($percent, 'KES ' . number_format($liability, 0) . ' (' . $this->pct($percent) . ' of annual payroll of KES ' . number_format($annualPayroll, 0) . ')',
-            ['note' => 'Unused days × (monthly basic ÷ ' . $daysInMonth . ' days in the month). ' . ($missing > 0 ? "{$missing} staff with no contract salary or no leave allocation are left out." : '')]);
+            ['note' => 'Unused days × (monthly basic ÷ ' . $daysInMonth . ' days in the month). ' . ($missing > 0 ? "{$missing} staff with no contract salary or no leave allocation are left out." : ''),
+                'working' => 'Unused leave days × daily rate = KES ' . number_format($liability, 0) . ', ÷ annual payroll KES ' . number_format($annualPayroll, 0) . ' × 100 = ' . $this->pct($percent)]);
     }
 
     // ── money: payroll and the finance inputs ───────────────────────────
@@ -505,7 +538,7 @@ class RiskMetrics
         }
 
         return $this->value($revenue['total'] / $hc['avg'], 'KES ' . number_format($revenue['total'] / $hc['avg'], 0) . ' (income KES ' . number_format($revenue['total'], 0) . ' over an average headcount of ' . $this->num($hc['avg']) . ')',
-            ['note' => $this->revenueNote($revenue)]);
+            ['note' => $this->revenueNote($revenue), 'working' => 'KES ' . number_format($revenue['total'], 0) . ' ÷ ' . $this->num($hc['avg']) . ' = KES ' . number_format($revenue['total'] / $hc['avg'], 0)]);
     }
 
     /**
@@ -550,7 +583,8 @@ class RiskMetrics
         $roi = ($revenue['total'] - ($opex - $hce['total'])) / $hce['total'];
 
         return $this->value($roi, $this->num($roi, 2) . ' (income KES ' . number_format($revenue['total'], 0) . ', operating expenses KES ' . number_format($opex, 0) . ', human capital expenses KES ' . number_format($hce['total'], 0) . ')',
-            ['note' => $this->revenueNote($revenue) . ' ' . $hce['note']]);
+            ['note' => $this->revenueNote($revenue) . ' ' . $hce['note'],
+                'working' => '(' . number_format($revenue['total'], 0) . ' − (' . number_format($opex, 0) . ' − ' . number_format($hce['total'], 0) . ')) ÷ ' . number_format($hce['total'], 0) . ' = ' . $this->num($roi, 2)]);
     }
 
     private function hrCost(): array
@@ -565,7 +599,9 @@ class RiskMetrics
         $perHead = ($salaries + ($operating ?? 0)) / $hc['avg'] * $this->period->annualFactor();
 
         return $this->value($perHead, 'KES ' . number_format($perHead, 0) . ' per employee, annualised',
-            ['note' => $operating === null ? 'HR operating expenses are typed under Finance Inputs (the system does not record the company\'s expenses) and none are typed: only HR salaries, from payroll, are counted.' : null]);
+            ['working' => '(HR salaries KES ' . number_format($salaries, 0) . ' + HR expenses KES ' . number_format($operating ?? 0, 0) . ') ÷ ' . $this->num($hc['avg']) . ' staff'
+                . ($this->period->annualFactor() > 1 ? ' × ' . $this->num($this->period->annualFactor(), 2) . ' for a year' : '') . ' = KES ' . number_format($perHead, 0),
+                'note' => $operating === null ? 'HR operating expenses are typed under Finance Inputs (the system does not record the company\'s expenses) and none are typed: only HR salaries, from payroll, are counted.' : null]);
     }
 
     private function healthCost(): array
@@ -577,7 +613,8 @@ class RiskMetrics
         }
         $perHead = $premiums / $covered * $this->period->annualFactor();
 
-        return $this->value($perHead, 'KES ' . number_format($perHead, 0) . ' per covered employee, annualised (' . $covered . ' covered)');
+        return $this->value($perHead, 'KES ' . number_format($perHead, 0) . ' per covered employee, annualised (' . $covered . ' covered)',
+            ['working' => 'KES ' . number_format($premiums, 0) . ' ÷ ' . $covered . ' covered' . ($this->period->annualFactor() > 1 ? ' × ' . $this->num($this->period->annualFactor(), 2) . ' for a year' : '') . ' = KES ' . number_format($perHead, 0)]);
     }
 
     private function trainingSpend(): array
@@ -589,7 +626,8 @@ class RiskMetrics
         }
         $perHead = $cost / $hc['avg'] * $this->period->annualFactor();
 
-        return $this->value($perHead, 'KES ' . number_format($perHead, 0) . ' per employee, annualised (training costs KES ' . number_format($cost, 0) . ')');
+        return $this->value($perHead, 'KES ' . number_format($perHead, 0) . ' per employee, annualised (training costs KES ' . number_format($cost, 0) . ')',
+            ['working' => 'KES ' . number_format($cost, 0) . ' ÷ ' . $this->num($hc['avg']) . ' staff' . ($this->period->annualFactor() > 1 ? ' × ' . $this->num($this->period->annualFactor(), 2) . ' for a year' : '') . ' = KES ' . number_format($perHead, 0)]);
     }
 
     private function trainingRoi(): array
@@ -601,7 +639,8 @@ class RiskMetrics
         }
         $roi = ($benefit - $cost) / $cost * 100;
 
-        return $this->value($roi, $this->pct($roi) . ' (benefits KES ' . number_format($benefit, 0) . ', cost KES ' . number_format($cost, 0) . ')');
+        return $this->value($roi, $this->pct($roi) . ' (benefits KES ' . number_format($benefit, 0) . ', cost KES ' . number_format($cost, 0) . ')',
+            ['working' => '(' . number_format($benefit, 0) . ' − ' . number_format($cost, 0) . ') ÷ ' . number_format($cost, 0) . ' × 100 = ' . $this->pct($roi)]);
     }
 
     private function costPerHire(): array
@@ -629,7 +668,8 @@ class RiskMetrics
         $without = $hires->count() - count($salaries);
 
         return $this->value($share, $this->pct($share) . ' of gross annual salary (KES ' . number_format($perHire, 0) . ' per hire, ' . $hires->count() . ' hires; average gross salary KES ' . number_format($annual, 0) . ' a year)',
-            ['note' => 'Gross salary is each new hire\'s basic salary plus the earnings paid every month, from the contract and those paid to all staff, × 12. One-off items are left out.'
+            ['working' => 'KES ' . number_format($cost, 0) . ' ÷ ' . $hires->count() . ' hires = KES ' . number_format($perHire, 0) . ' each, ÷ yearly gross salary KES ' . number_format($annual, 0) . ' × 100 = ' . $this->pct($share),
+                'note' => 'Gross salary is each new hire\'s basic salary plus the earnings paid every month, from the contract and those paid to all staff, × 12. One-off items are left out.'
                 . ($without > 0 ? " {$without} of the {$hires->count()} new hires have no contract salary and are left out of the average." : '')]);
     }
 
