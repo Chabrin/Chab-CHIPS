@@ -8,6 +8,13 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Ticket extends Model
 {
+    public const LEGACY_STAGES = ['open' => 'New', 'in_progress' => 'In progress', 'resolved' => 'Resolved', 'closed' => 'Closed'];
+
+    public function getDisplayStageAttribute(): string
+    {
+        return $this->stage ?? self::LEGACY_STAGES[$this->status] ?? $this->status;
+    }
+
     protected $table = 'cb_tickets';
 
     protected $fillable = [

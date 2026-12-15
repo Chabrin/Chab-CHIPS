@@ -19,7 +19,8 @@ class EnsureStaffPasswordIsCurrent
      */
     public function handle(Request $request, Closure $next)
     {
-        if ($request->user() && $this->policy->requiresChange($request->user())
+        if ($request->user() && ($this->policy->requiresChange($request->user())
+            || ($request->user()->requireReset && $request->user()->hasRole(\App\Services\TicketSupport::TEAM)))
             && !$request->routeIs('staff.password.*', 'user.profile', 'user.password.update', 'logout')) {
             if ($request->expectsJson()) {
                 return response()->json([

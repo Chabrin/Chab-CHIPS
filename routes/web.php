@@ -1697,6 +1697,14 @@ Route::middleware('throttle:5,1')->group(function () {
         // ──────────────────────────────────────────────────────────────────
         Route::prefix('admin/tickets')->name('tickets.admin.')->middleware(['auth'])->group(function () {
         
+            Route::controller(\App\Http\Controllers\SupportManagementController::class)->group(function () {
+                Route::get('reports', 'reports')->name('reports');
+                Route::get('settings', 'settings')->name('settings');
+                Route::post('settings', 'save')->name('settings.save');
+                Route::post('team', 'create')->name('team.create');
+                Route::patch('team/{id}', 'toggle')->name('team.toggle');
+            });
+
             // Ticket list + stats
             Route::get('/',                                  [TicketController::class, 'adminIndex'])->name('index');
         

@@ -121,6 +121,12 @@
                         </li>
 
 
+                        @if(auth()->user()?->hasRole(\App\Services\TicketSupport::CLIENT))
+                        <li><a href="{{ route('tickets.create',['page'=>request()->route()?->getName()]) }}" title="Report an issue" aria-label="Report an issue"><span class="material-symbols-outlined">contact_support</span></a></li>
+                        @endif
+                        @if(auth()->user()?->hasRole(\App\Services\TicketSupport::TEAM))
+                        <li><a href="{{ route('tickets.admin.index') }}" title="Developer queue" aria-label="Developer queue"><span class="material-symbols-outlined">support_agent</span></a></li>
+                        @endif
                         @include('layouts.contract-notifications')
                         <li class="profile-nav dropdown pe-0 py-0">
                         <button type="button" class="d-flex align-items-center profile-trigger-btn" id="account-menu-trigger" data-bs-toggle="dropdown" aria-expanded="false" aria-controls="account-menu" aria-label="Open account menu">
