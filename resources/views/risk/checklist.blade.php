@@ -96,7 +96,12 @@
                                                         <td>{{ $row['name'] }}</td>
                                                         <td>{{ $row['number'] ?: '-' }}</td>
                                                         @if(!$same)<td>{{ $row['detail'] }}</td>@endif
-                                                        <td class="text-end">@if($row['id'])<a href="{{ route('staff.show', \Illuminate\Support\Facades\Crypt::encrypt($row['id'])) }}" class="btn btn-outline-primary btn-sm py-0 text-nowrap">Open the record</a>@endif</td>
+                                                        <td class="text-end text-nowrap">@if($row['id'])<a href="{{ route('staff.show', \Illuminate\Support\Facades\Crypt::encrypt($row['id'])) }}" class="btn btn-outline-primary btn-sm py-0 text-nowrap">Open the record</a>
+                                                            {{-- An expired contract that will not be renewed: the exit starts with the contract's end as the last working day --}}
+                                                            @if($check['key'] === 'contract_expired' && auth()->user()?->isAbleTo('create_employee_terminations'))<a href="{{ route('employee.termination.create', ['staff' => $row['id'], 'way' => \App\Services\Exits\ExitTypes::CONTRACT_ENDED]) }}" class="btn btn-outline-secondary btn-sm py-0 text-nowrap ms-1">Start an exit</a>@endif
+                                                            {{-- Someone who left before the exit process, with no date: record their exit after the fact --}}
+                                                            @if($check['key'] === 'left_no_exit_date' && auth()->user()?->isAbleTo('create_employee_terminations'))<a href="{{ route('employee.termination.create', ['past' => 1, 'staff' => $row['id']]) }}" class="btn btn-outline-secondary btn-sm py-0 text-nowrap ms-1">Record their exit</a>@endif
+                                                        @endif</td>
                                                     </tr>
                                                 @endforeach
                                             </tbody>

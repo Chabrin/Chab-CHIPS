@@ -28,7 +28,7 @@ class HrPageAccessTest extends TestCase
 {
     use RendersPagesWithPlainLayout;
 
-    /** Routes in these two controllers that are deliberately not guarded by a permission, and why. A new route has to be added to a group below, or guarded. */
+    /** Routes in these controllers that are deliberately not guarded by a permission, and why. A new route has to be added to a group below, or guarded. */
     private const OPEN_ON_PURPOSE = [
         // Leave, attendance, headcount, overtime and discipline reports: not about pay
         'HrReportsController@attendance', 'HrReportsController@getAttendance', 'HrReportsController@exportAttendance',
@@ -141,6 +141,26 @@ class HrPageAccessTest extends TestCase
             ['POST', '/hr/employee/termination/5', ['update_employee_terminations']],
             ['DELETE', '/ajax/hr/employee/termination/document/5/delete', ['update_employee_terminations']],
             ['GET', '/ajax/hr/employee/termination/contracts/list/5', ['create_employee_terminations', 'update_employee_terminations']],
+            // The steps of a staff exit and its Certificate of Service
+            ['POST', '/hr/employee/termination/5/clearance', ['update_employee_terminations']],
+            ['POST', '/hr/employee/termination/5/interview', ['update_employee_terminations']],
+            ['POST', '/hr/employee/termination/5/interview/skip', ['update_employee_terminations']],
+            ['POST', '/hr/employee/termination/5/complete', ['update_employee_terminations']],
+            ['POST', '/hr/employee/termination/5/cancel', ['update_employee_terminations']],
+            ['POST', '/hr/employee/termination/5/reopen', ['update_employee_terminations']],
+            ['POST', '/hr/employee/termination/5/remove', ['update_employee_terminations']],
+            // The Final Dues page: anyone who may see it, HR who prepare and send, and those who approve and record the payment
+            ['GET', '/payroll/final-dues', ['read_final_dues']],
+            ['GET', '/payroll/final-dues/some-token', ['read_final_dues']],
+            ['POST', '/payroll/final-dues/prepare/5', ['update_employee_terminations']],
+            ['POST', '/payroll/final-dues/some-token/save', ['update_employee_terminations']],
+            ['POST', '/payroll/final-dues/some-token/recalculate', ['update_employee_terminations']],
+            ['POST', '/payroll/final-dues/some-token/submit', ['update_employee_terminations']],
+            ['POST', '/payroll/final-dues/some-token/reopen', ['update_employee_terminations']],
+            ['POST', '/payroll/final-dues/some-token/approve', ['approve_final_dues']],
+            ['POST', '/payroll/final-dues/some-token/send-back', ['approve_final_dues']],
+            ['POST', '/payroll/final-dues/some-token/settle', ['approve_final_dues']],
+            ['GET', '/hr/employee/termination/5/certificate', ['read_employee_terminations']],
         ]);
     }
 
@@ -161,7 +181,7 @@ class HrPageAccessTest extends TestCase
             $this->assertSame($refused, $this->outcome($method, $uri, $this->person([]), $ajax), "{$method} {$uri} should refuse someone with no permission");
             // Holding other pay permissions is no help: a payroll person does not get contracts, an HR person does not get the payroll reports
             $others = array_values(array_diff(
-                ['read_payroll_processing', 'read_staff', 'read_contracts', 'update_contracts', 'read_all_payslips', 'read_employee_terminations'],
+                ['read_payroll_processing', 'read_staff', 'read_contracts', 'update_contracts', 'read_all_payslips', 'read_employee_terminations', 'read_final_dues', 'approve_final_dues', 'update_employee_terminations'],
                 $permissions
             ));
             $this->assertSame($refused, $this->outcome($method, $uri, $this->person($others), $ajax), "{$method} {$uri} should refuse someone holding only " . implode(', ', $others));
@@ -209,7 +229,7 @@ class HrPageAccessTest extends TestCase
         $unlisted = [];
         foreach ($router->getRoutes() as $route) {
             $controller = $route->getAction('controller');
-            if (!is_string($controller) || !preg_match('/\\\\(StaffController|HrReportsController)@(\w+)$/', $controller, $match)) {
+            if (!is_string($controller) || !preg_match('/\\\\(StaffController|HrReportsController|StaffExitsController|FinalDuesController)@(\w+)$/', $controller, $match)) {
                 continue;
             }
             $route->setContainer(app());

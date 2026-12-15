@@ -330,16 +330,37 @@ Route::middleware('throttle:5,1')->group(function () {
     // Skip Step (for flexible workflow)
     Route::post('/discipline/tracker/case/{caseId}/skip-step', [DisciplineTrackerController::class, 'skipStep'])->name('discipline.tracker.skip.step');
 
-    // Employee Termination Routes
-    Route::get('/hr/employee/termination', [StaffController::class, 'employeeTerminationIndex'])->name('employee.termination.index');
-    Route::get('/hr/employees/termination/{encryptedTerminationID}', [StaffController::class, 'employeeTerminationShow'])->name('employee.termination.show');
-    Route::get('/ajax/hr/employee/termination/list', [StaffController::class, 'employeeTerminationList'])->name('ajax.employee.termination.list');
-    Route::get('/hr/employee/termination/create', [StaffController::class, 'employeeTerminationCreate'])->name('employee.termination.create');
-    Route::get('/hr/employee/termination/edit/{id}', [StaffController::class, 'employeeTerminationEdit'])->name('employee.termination.edit');
-    Route::post('/hr/employee/termination', [StaffController::class, 'employeeTerminationStore'])->name('employee.termination.store');
-    Route::get('/ajax/hr/employee/termination/contracts/list/{staffId}', [StaffController::class, 'terminationContractList'])->name('ajax.contract.list');
-    Route::post('/hr/employee/termination/{id}', [StaffController::class, 'employeeTerminationUpdate'])->name('employee.termination.update');
-    Route::delete('/ajax/hr/employee/termination/document/{id}/delete', [StaffController::class, 'employeeTerminationDocumentDelete']);
+    // Employee Termination: the staff exit process (start, clearance, exit interview, complete, reopen, cancel) and the Certificate of Service.
+    // The first addresses are the ones the termination pages always had, so the menu entry does not change.
+    Route::get('/hr/employee/termination', [App\Http\Controllers\StaffExitsController::class, 'index'])->name('employee.termination.index');
+    Route::get('/hr/employees/termination/{encryptedTerminationID}', [App\Http\Controllers\StaffExitsController::class, 'show'])->name('employee.termination.show');
+    Route::get('/ajax/hr/employee/termination/list', [App\Http\Controllers\StaffExitsController::class, 'list'])->name('ajax.employee.termination.list');
+    Route::get('/hr/employee/termination/create', [App\Http\Controllers\StaffExitsController::class, 'create'])->name('employee.termination.create');
+    Route::get('/hr/employee/termination/edit/{id}', [App\Http\Controllers\StaffExitsController::class, 'edit'])->name('employee.termination.edit');
+    Route::post('/hr/employee/termination', [App\Http\Controllers\StaffExitsController::class, 'store'])->name('employee.termination.store');
+    Route::get('/ajax/hr/employee/termination/contracts/list/{staffId}', [App\Http\Controllers\StaffExitsController::class, 'contractList'])->name('ajax.contract.list');
+    Route::post('/hr/employee/termination/{id}', [App\Http\Controllers\StaffExitsController::class, 'update'])->name('employee.termination.update');
+    Route::delete('/ajax/hr/employee/termination/document/{id}/delete', [App\Http\Controllers\StaffExitsController::class, 'documentDelete']);
+    Route::post('/hr/employee/termination/{id}/clearance', [App\Http\Controllers\StaffExitsController::class, 'clearance'])->name('employee.termination.clearance');
+    Route::post('/hr/employee/termination/{id}/interview', [App\Http\Controllers\StaffExitsController::class, 'interview'])->name('employee.termination.interview');
+    Route::post('/hr/employee/termination/{id}/interview/skip', [App\Http\Controllers\StaffExitsController::class, 'skipInterview'])->name('employee.termination.interview.skip');
+    Route::post('/hr/employee/termination/{id}/complete', [App\Http\Controllers\StaffExitsController::class, 'complete'])->name('employee.termination.complete');
+    Route::post('/hr/employee/termination/{id}/cancel', [App\Http\Controllers\StaffExitsController::class, 'cancel'])->name('employee.termination.cancel');
+    Route::post('/hr/employee/termination/{id}/reopen', [App\Http\Controllers\StaffExitsController::class, 'reopen'])->name('employee.termination.reopen');
+    Route::post('/hr/employee/termination/{id}/remove', [App\Http\Controllers\StaffExitsController::class, 'removePast'])->name('employee.termination.remove');
+    Route::get('/hr/employee/termination/{id}/certificate', [App\Http\Controllers\StaffExitsController::class, 'certificate'])->name('employee.termination.certificate');
+
+    // Final dues of staff exits (Payroll Mgt > Final Dues): HR works them out and sends them, the accountant approves and records the payment
+    Route::get('/payroll/final-dues', [App\Http\Controllers\FinalDuesController::class, 'index'])->name('final-dues.index');
+    Route::post('/payroll/final-dues/prepare/{exitId}', [App\Http\Controllers\FinalDuesController::class, 'prepare'])->name('final-dues.prepare');
+    Route::get('/payroll/final-dues/{token}', [App\Http\Controllers\FinalDuesController::class, 'show'])->name('final-dues.show');
+    Route::post('/payroll/final-dues/{token}/save', [App\Http\Controllers\FinalDuesController::class, 'save'])->name('final-dues.save');
+    Route::post('/payroll/final-dues/{token}/recalculate', [App\Http\Controllers\FinalDuesController::class, 'recalculate'])->name('final-dues.recalculate');
+    Route::post('/payroll/final-dues/{token}/submit', [App\Http\Controllers\FinalDuesController::class, 'submit'])->name('final-dues.submit');
+    Route::post('/payroll/final-dues/{token}/approve', [App\Http\Controllers\FinalDuesController::class, 'approve'])->name('final-dues.approve');
+    Route::post('/payroll/final-dues/{token}/send-back', [App\Http\Controllers\FinalDuesController::class, 'sendBack'])->name('final-dues.send-back');
+    Route::post('/payroll/final-dues/{token}/reopen', [App\Http\Controllers\FinalDuesController::class, 'reopen'])->name('final-dues.reopen');
+    Route::post('/payroll/final-dues/{token}/settle', [App\Http\Controllers\FinalDuesController::class, 'settle'])->name('final-dues.settle');
 
     // Probation reviews (UAT A4): the open tasks, the review meeting and the outcome (confirm, extend, terminate)
     Route::get('/hr/probation-reviews', [App\Http\Controllers\ProbationReviewsController::class, 'index'])->name('probation.index');
@@ -363,8 +384,6 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::post('/hr/risk-compliance/targets/{key}/reset', [App\Http\Controllers\RiskComplianceController::class, 'resetTarget'])->name('risk.targets.reset');
     Route::get('/hr/risk-compliance/finance', [App\Http\Controllers\RiskComplianceController::class, 'finance'])->name('risk.finance');
     Route::post('/hr/risk-compliance/finance', [App\Http\Controllers\RiskComplianceController::class, 'saveFinance'])->name('risk.finance.save');
-    Route::get('/hr/risk-compliance/exits', [App\Http\Controllers\RiskComplianceController::class, 'exits'])->name('risk.exits');
-    Route::post('/hr/risk-compliance/exits', [App\Http\Controllers\RiskComplianceController::class, 'saveExits'])->name('risk.exits.save');
     Route::get('/hr/risk-compliance/export/pdf', [App\Http\Controllers\RiskComplianceController::class, 'exportPdf'])->name('risk.export.pdf');
     Route::get('/hr/risk-compliance/export/excel', [App\Http\Controllers\RiskComplianceController::class, 'exportExcel'])->name('risk.export.excel');
 

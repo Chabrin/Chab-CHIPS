@@ -4,7 +4,6 @@
         ['risk.checklist', 'Compliance checklist'],
         ['risk.targets', 'Targets and definitions'],
         ['risk.finance', 'Finance inputs'],
-        ['risk.exits', 'Exit dates'],
     ];
 @endphp
 {{-- The theme's "secondary" colour is terracotta, which reads like a warning. "Needs data" must look plain grey, so these pages use their own. --}}

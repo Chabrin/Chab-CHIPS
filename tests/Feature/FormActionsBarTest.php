@@ -23,8 +23,8 @@ class FormActionsBarTest extends TestCase
         'staff/contracts/contracts_edit.blade.php' => ['staffContractCreateForm', 'createButton'],
         'staff/discipline_tracker/create.blade.php' => ['disciplineForm', 'createButton'],
         'staff/discipline_tracker/edit.blade.php' => ['disciplineForm', 'updateButton'],
+        // Starting an exit and changing its details share this one form (the separate edit page is gone)
         'staff/employee_termination/create.blade.php' => ['terminationForm', 'createButton'],
-        'staff/employee_termination/edit.blade.php' => ['terminationForm', 'editButton'],
         'discipline_tracker/create_incident.blade.php' => ['incidentForm', 'createButton'],
     ];
 

@@ -395,8 +395,8 @@ class RiskMetricsTest extends TestCase
         $card = $this->card();
 
         $this->assertEqualsWithDelta(750000, $card['revenue_per_employee']['value'], 0.01, 'revenue 3,000,000 ÷ average headcount 4');
-        // Human capital expenses: payroll 300,000 + health 10,000 + WIBA 5,000 + training 15,000 = 330,000
-        $this->assertEqualsWithDelta((3000000 - (2000000 - 330000)) / 330000, $card['hc_roi']['value'], 0.0001);
+        // Human capital expenses: payroll 300,000 + NITA (4 payslips × 50 = 200) + health 10,000 + WIBA 5,000 + training 15,000 = 330,200
+        $this->assertEqualsWithDelta((3000000 - (2000000 - 330200)) / 330200, $card['hc_roi']['value'], 0.0001);
         $this->assertSame('green', $card['hc_roi']['status']);
         $this->assertEqualsWithDelta(15000 / 4 * self::FACTOR, $card['training_spend']['value'], 0.01);
         $this->assertEqualsWithDelta(200.0, $card['training_roi']['value'], 0.0001, '(45,000 − 15,000) ÷ 15,000 × 100');
@@ -404,6 +404,97 @@ class RiskMetricsTest extends TestCase
         $this->assertEqualsWithDelta(15000 / 4 * self::FACTOR, $card['health_cost']['value'], 0.01, '(10,000 + 5,000) ÷ 4 employees covered, annualised');
         $this->assertEqualsWithDelta((100000 + 20000) / 4 * self::FACTOR, $card['hr_cost_per_employee']['value'], 0.01, 'HR payroll 100,000 + HR expenses 20,000 over the average headcount, annualised');
         $this->assertSame('info', $card['revenue_per_employee']['status']);
+    }
+
+    /** One return the Returns module recorded: commission in the month it covers. */
+    private function returnOf(string $month, float $commission, array $over = []): void
+    {
+        [$year, $number] = array_map('intval', explode('-', $month));
+        DB::table('cb_returns_summary')->insert($over + ['return_type' => 'MAINRETURN', 'year' => $year, 'month' => $number, 'commission_amount' => $commission, 'paid_status' => 1, 'approved_status' => 1]);
+    }
+
+    public function test_income_is_the_commission_the_returns_module_records_without_master_returns_or_unapproved_ones(): void
+    {
+        $this->returnOf('2026-10', 400000);                                                        // paid and approved
+        $this->returnOf('2026-10', 100000, ['paid_status' => 0]);                                  // approved, not paid yet: counts
+        $this->returnOf('2026-10', 900000, ['return_type' => 'MASTERRETURN']);                     // repeats the returns merged into it: left out
+        $this->returnOf('2026-10', 50000, ['paid_status' => 0, 'approved_status' => 0]);           // still pending: left out
+        $this->returnOf('2026-10', 10000, ['return_type' => 'MINIRETURN']);                        // counts
+        $this->returnOf('2025-10', 777000);                                                        // outside the period
+
+        $card = $this->card();
+
+        $this->assertEqualsWithDelta(510000 / 4, $card['revenue_per_employee']['value'], 0.01, 'income 510,000 over an average headcount of 4: nothing was typed');
+        $this->assertStringContainsString('commission on approved and paid returns from the Returns module (master returns left out).', $card['revenue_per_employee']['note']);
+    }
+
+    public function test_a_figure_typed_for_a_month_replaces_the_commission_of_that_month_only(): void
+    {
+        $this->returnOf('2026-09', 300000);
+        $this->returnOf('2026-10', 500000);
+        $this->finance('2026-10', ['gross_revenue' => 800000]);
+
+        $card = $this->card();
+
+        $this->assertEqualsWithDelta((800000 + 300000) / 4, $card['revenue_per_employee']['value'], 0.01, 'October as typed, September from returns');
+        $this->assertStringContainsString('except for 1 month(s) where a figure was typed under Finance Inputs instead', $card['revenue_per_employee']['note']);
+    }
+
+    public function test_human_capital_expenses_add_the_employers_statutory_costs_from_payroll(): void
+    {
+        DB::table('sys_hr_payroll_summary')->where('period', '2026-10-01')->update(['nssf' => 2160, 'housing_levy' => 1500]); // each of the 4 payslips
+        $this->returnOf('2026-10', 3000000);
+        app(RiskFinance::class)->save('2026-10', ['total_operating_expenses' => 2000000], 101);
+
+        $card = $this->card();
+
+        // payroll 300,000 + employer NSSF 8,640 + employer Housing Levy 6,000 + NITA 200 = 314,840
+        $this->assertEqualsWithDelta((3000000 - (2000000 - 314840)) / 314840, $card['hc_roi']['value'], 0.0001);
+        $this->assertStringContainsString('gross pay KES 300,000 + employer NSSF KES 8,640 + employer Housing Levy KES 6,000 + NITA KES 200 (all from payroll)', $card['hc_roi']['note']);
+    }
+
+    public function test_the_nita_levy_is_a_setting(): void
+    {
+        config(['risk.nita_per_employee_month' => 0]);
+        $this->returnOf('2026-10', 3000000);
+        app(RiskFinance::class)->save('2026-10', ['total_operating_expenses' => 2000000], 101);
+
+        $this->assertEqualsWithDelta((3000000 - (2000000 - 300000)) / 300000, $this->card()['hc_roi']['value'], 0.0001);
+    }
+
+    public function test_a_total_typed_for_human_capital_expenses_replaces_the_system_total(): void
+    {
+        $this->returnOf('2026-10', 3000000);
+        app(RiskFinance::class)->save('2026-10', ['total_operating_expenses' => 2000000, 'human_capital_expenses' => 400000], 101);
+
+        $card = $this->card();
+
+        $this->assertEqualsWithDelta((3000000 - (2000000 - 400000)) / 400000, $card['hc_roi']['value'], 0.0001);
+        $this->assertStringContainsString('Human capital expenses are the figure typed under Finance Inputs.', $card['hc_roi']['note']);
+    }
+
+    public function test_figures_the_system_cannot_supply_say_why_they_are_needed(): void
+    {
+        $this->returnOf('2026-10', 3000000); // income and payroll are there; everything typed is not
+
+        $card = $this->card();
+
+        $this->assertSame('Needs data', $card['hc_roi']['display']);
+        $this->assertStringContainsString('does not record the company\'s expenses', $card['hc_roi']['note']);
+        $this->assertStringContainsString('no insurance policy or premium is recorded anywhere in the system', $card['health_cost']['note']);
+        $this->assertStringContainsString('training sessions are recorded, but what each one cost is not', $card['training_spend']['note']);
+        $this->assertStringContainsString('The benefit is a judgement', $card['training_roi']['note']);
+        $this->assertSame('Needs data', $card['training_roi']['display'], 'stays Needs data until the benefit is typed');
+        $this->assertStringContainsString('the system has no recruitment record', $card['cost_per_hire']['note']);
+        $this->assertNotSame('Needs data', $card['revenue_per_employee']['display'], 'but income needs nothing typed');
+    }
+
+    public function test_without_commission_or_a_typed_figure_income_needs_data_and_says_where_it_looked(): void
+    {
+        $revenue = $this->card()['revenue_per_employee'];
+
+        $this->assertSame('Needs data', $revenue['display']);
+        $this->assertStringContainsString('The Returns module has recorded no commission for these months, and no income is typed under Finance Inputs.', $revenue['note']);
     }
 
     public function test_cost_per_hire_is_judged_as_a_share_of_the_new_hires_annual_salary(): void

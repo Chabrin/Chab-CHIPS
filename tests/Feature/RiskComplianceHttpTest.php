@@ -72,7 +72,7 @@ class RiskComplianceHttpTest extends TestCase
     {
         return [
             'scorecard' => ['risk.scorecard'], 'metric' => ['risk.metric', ['key' => 'tenure']], 'checklist' => ['risk.checklist'], 'targets' => ['risk.targets'],
-            'finance' => ['risk.finance'], 'exits' => ['risk.exits'], 'pdf' => ['risk.export.pdf'], 'excel' => ['risk.export.excel'],
+            'finance' => ['risk.finance'], 'pdf' => ['risk.export.pdf'], 'excel' => ['risk.export.excel'],
             'metric pdf' => ['risk.metric.pdf', ['key' => 'tenure']], 'metric excel' => ['risk.metric.excel', ['key' => 'tenure']],
         ];
     }
@@ -81,17 +81,15 @@ class RiskComplianceHttpTest extends TestCase
     {
         $this->actingWith(self::READ);
 
-        foreach (['risk.scorecard', 'risk.checklist', 'risk.targets', 'risk.finance', 'risk.exits'] as $route) {
+        foreach (['risk.scorecard', 'risk.checklist', 'risk.targets', 'risk.finance'] as $route) {
             $this->get(route($route))->assertOk();
         }
         $this->assertStringNotContainsString('>Save<', $this->get(route('risk.targets'))->getContent());
         $this->assertStringContainsString('look at these figures but not change them', $this->get(route('risk.finance'))->getContent());
-        $this->assertStringNotContainsString('Save the dates typed in', $this->get(route('risk.exits'))->getContent());
 
         $this->post(route('risk.targets.save'), ['metric' => 'turnover', 'green_high' => 10])->assertForbidden();
         $this->post(route('risk.targets.reset', 'turnover'))->assertForbidden();
         $this->post(route('risk.finance.save'), ['month' => '2026-10', 'gross_revenue' => 5])->assertForbidden();
-        $this->post(route('risk.exits.save'), ['action' => 'accept', 'staff' => [3]])->assertForbidden();
         $this->assertSame(0, DB::table('risk_metric_targets')->count() + DB::table('risk_finance_inputs')->count());
     }
 
@@ -384,7 +382,7 @@ class RiskComplianceHttpTest extends TestCase
         $this->actingWith(self::EVERYTHING);
         $quoting = '~the document|document says|document\'s|HR wrote|Document: ~i';
 
-        foreach (['risk.scorecard', 'risk.targets', 'risk.checklist', 'risk.finance', 'risk.exits'] as $route) {
+        foreach (['risk.scorecard', 'risk.targets', 'risk.checklist', 'risk.finance'] as $route) {
             $html = html_entity_decode($this->get(route($route))->assertOk()->getContent(), ENT_QUOTES);
             $this->assertDoesNotMatchRegularExpression($quoting, $html, $route);
         }
@@ -462,14 +460,45 @@ class RiskComplianceHttpTest extends TestCase
     public function test_the_finance_page_saves_a_month_and_shows_it_in_the_list(): void
     {
         $this->actingWith(self::EVERYTHING);
-        $this->assertStringContainsString('Finance inputs: October 2026', $this->get(route('risk.finance', ['month' => '2026-10']))->assertOk()->getContent());
+        $first = $this->get(route('risk.finance', ['month' => '2026-10']))->assertOk()->getContent();
+        $this->assertStringContainsString('Typed in: October 2026', $first);
+        $this->assertStringContainsString('Taken from the system: October 2026', $first);
 
         $this->post(route('risk.finance.save'), ['month' => '2026-10', 'gross_revenue' => '12,500,000', 'training_costs' => '150000', 'employees_covered' => '80'])->assertRedirect();
 
         $this->assertStringContainsString('The figures for October 2026 were saved.', session('success'));
         $html = $this->get(route('risk.finance', ['month' => '2026-10']))->getContent();
         $this->assertStringContainsString('value="12500000"', $html);
-        $this->assertStringContainsString('revenue KES 12,500,000', $html, 'in the list of months entered');
+        $this->assertStringContainsString('3 figures typed', $html, 'in the list of months with typed figures');
+    }
+
+    public function test_the_finance_page_shows_what_the_system_supplies_and_why_the_rest_is_typed_in(): void
+    {
+        $this->actingWith(self::EVERYTHING);
+        DB::table('cb_returns_summary')->insert([
+            ['return_type' => 'MAINRETURN', 'year' => 2026, 'month' => 10, 'commission_amount' => 4000000, 'paid_status' => 1, 'approved_status' => 1],
+            ['return_type' => 'MASTERRETURN', 'year' => 2026, 'month' => 10, 'commission_amount' => 9000000, 'paid_status' => 1, 'approved_status' => 1],
+        ]);
+        DB::table('sys_hr_payroll_summary')->insert(['staff_id' => 1, 'period' => '2026-10-01', 'total_earnings' => 100000, 'nssf' => 2160, 'housing_levy' => 1500]);
+
+        $html = html_entity_decode($this->get(route('risk.finance', ['month' => '2026-10']))->assertOk()->getContent(), ENT_QUOTES);
+
+        // What the system supplies, with where it comes from
+        $this->assertStringContainsString('Income: commission on returns', $html);
+        $this->assertStringContainsString('KES 4,000,000', $html);
+        $this->assertStringNotContainsString('KES 13,000,000', $html, 'master returns are left out');
+        $this->assertStringContainsString('KES 100,000', $html);
+        $this->assertStringContainsString('KES 2,160', $html);
+        $this->assertStringContainsString('KES 1,500', $html);
+        $this->assertStringContainsString('KES 50 for each payslip (1 this month)', $html);
+        $this->assertStringContainsString('The system has KES 4,000,000 from returns for this month. Leave this box empty to use it.', $html);
+        // Why each typed figure is typed
+        $this->assertStringContainsString('The system does not record the company\'s expenses', $html);
+        $this->assertStringContainsString('No insurance policy or premium is recorded anywhere in the system.', $html);
+        $this->assertStringContainsString('Training sessions are recorded under Learning and Development, but what each one cost is not.', $html);
+        $this->assertStringContainsString('The benefit of training is a judgement', $html);
+        $this->assertStringContainsString('There is no recruitment record in the system', $html);
+        $this->assertSame(11, substr_count($html, 'Why it is typed in:'), 'every typed figure says why');
     }
 
     public function test_finance_figures_that_are_not_amounts_are_refused_with_the_reason_shown(): void
@@ -481,59 +510,18 @@ class RiskComplianceHttpTest extends TestCase
 
         $this->assertStringContainsString('Enter an amount, zero or more.', $html);
         $this->assertSame(0, DB::table('risk_finance_inputs')->count());
-        $this->assertStringContainsString('Finance inputs: ', $this->get(route('risk.finance', ['month' => 'garbage']))->assertOk()->getContent(), 'an unreadable month falls back to last month');
+        $this->assertStringContainsString('Typed in: ', $this->get(route('risk.finance', ['month' => 'garbage']))->assertOk()->getContent(), 'an unreadable month falls back to last month');
     }
 
     // ── the exit dates ──────────────────────────────────────────────────
 
-    public function test_the_exit_dates_page_lists_who_needs_a_date_and_where_each_estimate_came_from(): void
+    public function test_the_exit_dates_page_is_gone_exit_dates_come_from_employee_termination(): void
     {
         $this->actingWith(self::EVERYTHING);
 
-        $html = $this->get(route('risk.exits'))->assertOk()->getContent();
-
-        $this->assertStringContainsString('Need confirming (1)', $html);
-        $this->assertStringContainsString('CAROL LEFT', $html);
-        $this->assertStringContainsString('Estimated from the last payslip', $html);
-        $this->assertStringContainsString('31 May 2026', $html);
-        $this->assertStringContainsString('Save the dates typed in', $html);
-        $this->assertStringContainsString('Everyone who left (1)', $html);
-    }
-
-    public function test_typing_an_exit_date_saves_it_and_the_person_leaves_the_list_of_those_to_confirm(): void
-    {
-        $this->actingWith(self::EVERYTHING);
-
-        $this->post(route('risk.exits.save'), ['action' => 'save', 'rows' => [3 => ['exit_date' => '2026-05-20', 'exit_type' => 'resigned', 'exit_reason' => 'Better offer']]])->assertRedirect();
-
-        $this->assertSame('The exit date was saved.', session('success'));
-        $this->assertSame('2026-05-20', substr(DB::table('sys_staff')->find(3)->exit_date, 0, 10));
-        $this->assertStringContainsString('Nobody to show here', $this->get(route('risk.exits'))->getContent());
-        $this->assertStringContainsString('Confirmed', $this->get(route('risk.exits', ['show' => 'recorded']))->getContent());
-    }
-
-    public function test_an_exit_date_in_the_future_is_refused_with_the_reason_shown(): void
-    {
-        $this->actingWith(self::EVERYTHING);
-        $page = route('risk.exits');
-
-        $html = $this->from($page)->followingRedirects()->post(route('risk.exits.save'), ['action' => 'save', 'rows' => [3 => ['exit_date' => '2027-01-01']]])->getContent();
-
-        $this->assertStringContainsString('The exit date cannot be in the future.', $html);
-        $this->assertNull(DB::table('sys_staff')->find(3)->exit_date);
-    }
-
-    public function test_the_ticked_estimates_can_be_recorded_as_proposals_and_then_confirmed(): void
-    {
-        $this->actingWith(self::EVERYTHING);
-
-        $this->post(route('risk.exits.save'), ['action' => 'accept', 'staff' => [3]])->assertRedirect();
-        $this->assertStringContainsString('1 estimated exit dates were recorded as proposals', session('success'));
-        $this->assertStringContainsString('Proposed: not confirmed yet', $this->get(route('risk.exits'))->getContent());
-
-        $this->post(route('risk.exits.save'), ['action' => 'confirm', 'staff' => [3]])->assertRedirect();
-        $this->assertStringContainsString('1 proposed exit dates were confirmed', session('success'));
-        $this->assertSame(0, (int) DB::table('sys_staff')->find(3)->exit_date_estimated);
+        $this->assertFalse(\Illuminate\Support\Facades\Route::has('risk.exits'));
+        $this->get('/hr/risk-compliance/exits')->assertNotFound();
+        $this->assertStringNotContainsString('risk-compliance/exits', $this->get(route('risk.scorecard'))->assertOk()->getContent());
     }
 
     // ── the downloads ───────────────────────────────────────────────────
@@ -638,7 +626,7 @@ class RiskComplianceHttpTest extends TestCase
         $this->actingWith(self::EVERYTHING);
         Schema::drop('risk_metric_snapshots');
 
-        foreach (['risk.scorecard', 'risk.checklist', 'risk.targets', 'risk.finance', 'risk.exits'] as $route) {
+        foreach (['risk.scorecard', 'risk.checklist', 'risk.targets', 'risk.finance'] as $route) {
             $response = $this->get(route($route))->assertStatus(503);
             $this->assertStringContainsString('not set up on this database yet', $response->getContent(), $route);
         }
@@ -661,6 +649,6 @@ class RiskComplianceHttpTest extends TestCase
 
     public static function views(): array
     {
-        return array_map(fn ($view) => [$view], ['risk/scorecard', 'risk/metric', 'risk/metric-pdf', 'risk/checklist', 'risk/targets', 'risk/finance', 'risk/exits', 'risk/pdf', 'risk/not-ready', 'risk/partials/nav']);
+        return array_map(fn ($view) => [$view], ['risk/scorecard', 'risk/metric', 'risk/metric-pdf', 'risk/checklist', 'risk/targets', 'risk/finance', 'risk/pdf', 'risk/not-ready', 'risk/partials/nav']);
     }
 }

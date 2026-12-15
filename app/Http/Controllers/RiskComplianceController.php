@@ -4,8 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Exports\GenericReportExport;
 use App\Services\Risk\ComplianceChecklist;
-use App\Services\Risk\ExitDates;
 use App\Services\Risk\RiskFinance;
+use App\Services\Risk\RiskFinanceSources;
 use App\Services\Risk\RiskMetricDefinitions;
 use App\Services\Risk\RiskMetrics;
 use App\Services\Risk\RiskPeriod;
@@ -31,7 +31,7 @@ class RiskComplianceController extends Controller
         private RiskMetrics $metrics,
         private RiskTargets $targets,
         private RiskFinance $finance,
-        private ExitDates $exits,
+        private RiskFinanceSources $sources,
         private ComplianceChecklist $checklist,
     ) {
     }
@@ -52,7 +52,7 @@ class RiskComplianceController extends Controller
         return response()->view('risk.not-ready', [], 503);
     }
 
-    // ── the scorecard ───────────────────────────────────────────────────
+    // â”€â”€ the scorecard â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     public function scorecard(Request $request)
     {
@@ -91,7 +91,7 @@ class RiskComplianceController extends Controller
         return view('risk.metric', ['period' => $period, 'detail' => $detail, 'key' => $key, 'definition' => RiskMetricDefinitions::get($key)]);
     }
 
-    // ── the checklist ───────────────────────────────────────────────────
+    // â”€â”€ the checklist â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     public function checklist()
     {
@@ -104,7 +104,7 @@ class RiskComplianceController extends Controller
         return view('risk.checklist', ['checks' => $checks, 'counts' => ComplianceChecklist::counts($checks), 'canChange' => Auth::user()->isAbleTo('update_risk_compliance')]);
     }
 
-    // ── the targets ─────────────────────────────────────────────────────
+    // â”€â”€ the targets â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     public function targets()
     {
@@ -144,7 +144,7 @@ class RiskComplianceController extends Controller
         return redirect()->to(route('risk.targets') . '#metric-' . $key)->with('success', $changed > 0 ? RiskMetricDefinitions::get($key)['name'] . ' is back to the default numbers.' : 'It already uses the default numbers.');
     }
 
-    // ── the finance figures ─────────────────────────────────────────────
+    // â”€â”€ the finance figures â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     public function finance(Request $request)
     {
@@ -161,7 +161,8 @@ class RiskComplianceController extends Controller
         }
 
         return view('risk.finance', [
-            'month' => $month, 'row' => $this->finance->find($month), 'fields' => RiskFinance::FIELDS, 'entered' => $this->finance->all(),
+            'month' => $month, 'row' => $this->finance->find($month), 'fields' => RiskFinance::FIELDS, 'groups' => RiskFinance::GROUPS, 'guide' => RiskFinance::GUIDE,
+            'pulled' => $this->sources->forMonth($month), 'entered' => $this->finance->all(),
             'canChange' => Auth::user()->isAbleTo('update_risk_compliance'),
         ]);
     }
@@ -175,45 +176,7 @@ class RiskComplianceController extends Controller
         return redirect()->route('risk.finance', ['month' => $month])->with('success', 'The figures for ' . CarbonImmutable::createFromFormat('!Y-m', $month)->format('F Y') . ' were saved.');
     }
 
-    // ── exit dates ──────────────────────────────────────────────────────
-
-    public function exits(Request $request)
-    {
-        $this->allow('read_risk_compliance');
-        if (!$this->tablesReady()) {
-            return $this->notReady();
-        }
-        $show = in_array($request->query('show'), ['needs_confirming', 'unknown', 'recorded', 'all'], true) ? $request->query('show') : 'needs_confirming';
-        $all = $this->exits->rows('all');
-
-        return view('risk.exits', [
-            'show' => $show, 'rows' => $this->exits->rows($show), 'types' => ExitDates::TYPES,
-            'counts' => ['needs_confirming' => $all->filter(fn ($p) => !$p['recorded'])->count(), 'unknown' => $all->filter(fn ($p) => $p['end'] === null)->count(),
-                'recorded' => $all->filter(fn ($p) => $p['recorded'])->count(), 'all' => $all->count()],
-            'canChange' => Auth::user()->isAbleTo('update_risk_compliance'),
-        ]);
-    }
-
-    public function saveExits(Request $request)
-    {
-        $this->allow('update_risk_compliance');
-        $action = (string) $request->input('action', 'save');
-
-        if ($action === 'accept') {
-            $count = $this->exits->acceptEstimates((array) $request->input('staff', []));
-            $message = "{$count} estimated exit dates were recorded as proposals. They stay marked until you confirm them.";
-        } elseif ($action === 'confirm') {
-            $count = $this->exits->confirm((array) $request->input('staff', []));
-            $message = "{$count} proposed exit dates were confirmed.";
-        } else {
-            $count = $this->exits->save((array) $request->input('rows', []), Auth::id());
-            $message = $count === 1 ? 'The exit date was saved.' : "{$count} exit dates were saved.";
-        }
-
-        return redirect()->route('risk.exits', array_filter(['show' => $request->input('show')]))->with('success', $message);
-    }
-
-    // ── one metric's "See who" list, to take away ───────────────────────
+    // â”€â”€ one metric's "See who" list, to take away â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     private const STATUS_WORDS = ['green' => 'On target', 'amber' => 'Watch', 'red' => 'Needs action', 'info' => 'For information', 'grey' => 'Needs data'];
 
@@ -292,7 +255,7 @@ class RiskComplianceController extends Controller
         return str_starts_with($cell, '=') ? ' ' . $cell : $cell;
     }
 
-    // ── the report ──────────────────────────────────────────────────────
+    // â”€â”€ the report â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     public function exportPdf(Request $request)
     {
@@ -346,3 +309,4 @@ class RiskComplianceController extends Controller
         return Excel::download(new GenericReportExport($rows, 5, 6, ['A' => 34, 'B' => 38, 'C' => 44, 'D' => 18, 'E' => 46, 'F' => 70]), 'risk-and-compliance-' . $period->to->format('Y-m-d') . '.xlsx');
     }
 }
+

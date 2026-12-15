@@ -458,6 +458,21 @@ class SalaryAdvances
         });
     }
 
+    /**
+     * Cancel a request still waiting (at any step before it is paid) because the staff member has left. Used when their exit is completed;
+     * the person is not told, their login is already off.
+     */
+    public function cancelBecauseLeft(SalaryAdvance $advance, ?int $userId, string $reason): SalaryAdvance
+    {
+        return DB::transaction(function () use ($advance, $userId, $reason) {
+            $advance = $this->fresh($advance, SalaryAdvance::OPEN);
+            $advance->update(['status' => SalaryAdvance::CANCELLED, 'cancelled_at' => now()]);
+            $this->log($advance, 'cancelled', $reason, $userId);
+
+            return $advance;
+        });
+    }
+
     /* ------------------------------------------------------------------- reading */
 
     /** A staff member's own requests, newest first. */

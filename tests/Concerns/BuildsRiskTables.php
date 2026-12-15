@@ -96,6 +96,18 @@ trait BuildsRiskTables
             $t->integer('staff_id');
             $t->date('period')->nullable();
             $t->decimal('total_earnings', 14, 2)->default(0);
+            $t->decimal('nssf', 14, 2)->default(0);
+            $t->decimal('housing_levy', 14, 2)->default(0);
+        });
+        // What the Returns module records: the commission of each return, in the month it covers
+        Schema::create('cb_returns_summary', function (Blueprint $t) {
+            $t->id();
+            $t->string('return_type')->nullable();
+            $t->integer('year');
+            $t->integer('month');
+            $t->decimal('commission_amount', 14, 2)->default(0);
+            $t->integer('paid_status')->default(0);
+            $t->integer('approved_status')->default(0);
         });
         Schema::create('josya_users', function (Blueprint $t) {
             $t->id();

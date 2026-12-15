@@ -92,7 +92,7 @@
                                     <li class="py-1">
                                         <span class="badge bg-{{ $readinessColour[$item['level']] ?? 'risk-grey' }} me-1">{{ $item['label'] }}</span>
                                         {{ $item['detail'] }}
-                                        @if($item['where'])<a href="{{ route($item['where']) }}" class="ms-1 small">Open</a>@endif
+                                        @if($item['where'])<a href="{{ route($item['where']) }}" class="ms-1 small">Open</a>@elseif($item['url'] ?? null)<a href="{{ $item['url'] }}" class="ms-1 small">Record a past exit</a>@endif
                                     </li>
                                 @endforeach
                             </ul>

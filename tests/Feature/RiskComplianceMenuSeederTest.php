@@ -89,13 +89,13 @@ class RiskComplianceMenuSeederTest extends TestCase
         $this->assertSame(1, DB::table('cb_modules')->where('module_name', 'Risk and Compliance')->count());
     }
 
-    public function test_it_has_five_pages_in_order_each_for_the_hr_manager_and_directors_only(): void
+    public function test_it_has_four_pages_in_order_each_for_the_hr_manager_and_directors_only(): void
     {
         $this->seed(RiskComplianceMenuSeeder::class);
 
         $pages = DB::table('cb_sub_modules')->where('module_id', $this->module()->id)->orderBy('order')->get();
-        $this->assertSame(['Risk Scorecard', 'Compliance Checklist', 'Targets and Definitions', 'Finance Inputs', 'Exit Dates'], $pages->pluck('sub_module_name')->all());
-        $this->assertSame(['/hr/risk-compliance', '/hr/risk-compliance/checklist', '/hr/risk-compliance/targets', '/hr/risk-compliance/finance', '/hr/risk-compliance/exits'], $pages->pluck('sub_module_url')->all());
+        $this->assertSame(['Risk Scorecard', 'Compliance Checklist', 'Targets and Definitions', 'Finance Inputs'], $pages->pluck('sub_module_name')->all());
+        $this->assertSame(['/hr/risk-compliance', '/hr/risk-compliance/checklist', '/hr/risk-compliance/targets', '/hr/risk-compliance/finance'], $pages->pluck('sub_module_url')->all());
         foreach ($pages as $page) {
             $this->assertEqualsCanonicalizing(
                 [$this->roleId('hr_manager'), $this->roleId('directors')],
@@ -137,7 +137,7 @@ class RiskComplianceMenuSeederTest extends TestCase
 
         $this->seed(RiskComplianceMenuSeeder::class);
 
-        $this->assertSame(5, DB::table('cb_sub_modules')->where('module_id', $this->module()->id)->count());
+        $this->assertSame(4, DB::table('cb_sub_modules')->where('module_id', $this->module()->id)->count());
         $this->assertSame([$this->roleId('directors')], DB::table('cb_sub_module_permissions')->pluck('role_id')->unique()->map(fn ($id) => (int) $id)->values()->all());
     }
 
@@ -155,7 +155,7 @@ class RiskComplianceMenuSeederTest extends TestCase
     {
         $this->assertSame(
             collect(RiskComplianceMenuSeeder::PAGES)->pluck(1)->all(),
-            [route('risk.scorecard', [], false), route('risk.checklist', [], false), route('risk.targets', [], false), route('risk.finance', [], false), route('risk.exits', [], false)]
+            [route('risk.scorecard', [], false), route('risk.checklist', [], false), route('risk.targets', [], false), route('risk.finance', [], false)]
         );
     }
 }

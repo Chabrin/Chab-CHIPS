@@ -7,10 +7,12 @@ use App\Models\ProbationReview;
 use App\Models\User;
 use App\Services\ProbationReviews;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Concerns\BuildsProbationTables;
@@ -557,16 +559,38 @@ class ProbationReviewsHttpTest extends TestCase
         $this->assertSame(1, (int) DB::table('sys_staff')->where('id', 1)->value('current_status_id'));
     }
 
-    public function test_the_termination_form_opens_with_the_staff_member_and_contract_chosen(): void
+    public function test_the_exit_form_opens_with_the_staff_member_chosen_and_the_probation_decision_carried_over(): void
     {
         $this->actingWith(self::EVERYTHING);
+        // The staff exit tables (Employee Termination)
+        Schema::create('hr_employment_termination', function (Blueprint $t) {
+            $t->id();
+            $t->dateTime('date_time')->nullable();
+            $t->integer('staff_id')->nullable();
+            $t->integer('contract_id')->nullable();
+            $t->string('termination_reason_id')->nullable();
+            $t->integer('current_status_id')->nullable();
+        });
+        (require database_path('migrations/2026_12_11_100000_add_exit_process_to_employment_termination.php'))->up();
+        $id = $this->readyToDecide();
 
-        $html = $this->get(route('employee.termination.create', ['staff' => 1, 'contract' => 7]))->assertOk()->getContent();
+        // Before a termination is recorded only the person is chosen
+        $html = $this->get(route('employee.termination.create', ['staff' => 1, 'contract' => $id]))->assertOk()->getContent();
+        $this->assertMatchesRegularExpression('/<option value="1"\s+selected>/', $html);
+        $this->assertStringNotContainsString('Filled in from the probation review', $html);
 
-        $this->assertStringContainsString('"staff_id":1,"contract_id":7', $html);
-        $this->assertStringContainsString("$('#termination_reason_id').val('3')", $html);
+        // After it, the way of leaving, the notice date, the reasons and a last working day 7 days after the notice are carried over
+        app(ProbationReviews::class)->terminate(Contract::findOrFail($id), 'Did not meet the targets set at the start.', CarbonImmutable::parse('2027-06-09'), null,
+            $this->pdf('eval.pdf'), $this->pdf('letter.pdf'), self::HR);
+        $html = $this->get(route('employee.termination.create', ['staff' => 1, 'contract' => $id]))->assertOk()->getContent();
+        $this->assertStringContainsString('Filled in from the probation review', $html);
+        $this->assertStringContainsString('<option value="' . \App\Services\Exits\ExitTypes::PROBATION . '" selected>', $html);
+        $this->assertStringContainsString('value="2027-06-09"', $html);
+        $this->assertStringContainsString('value="2027-06-16"', $html);
+        $this->assertStringContainsString('Did not meet the targets set at the start.', $html);
+
         $plain = $this->get(route('employee.termination.create'))->assertOk()->getContent();
-        $this->assertStringContainsString('"staff_id":null,"contract_id":null', $plain, 'the form is the same without a hand-over');
+        $this->assertDoesNotMatchRegularExpression('/<option value="\d+"\s+selected>/', $plain, 'nothing is chosen without a hand-over');
     }
 
     // ── the letter ──────────────────────────────────────────────────────

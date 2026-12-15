@@ -47,7 +47,6 @@ use App\Models\StaffDiscipline;
 use App\Services\ErrorDispatcher;
 use App\Models\EmployeeAttendance;
 use App\Exports\AttendanceExport;
-use App\Models\EmployeeTermination;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -56,11 +55,9 @@ use Illuminate\Support\Facades\Auth;
 use App\Jobs\ProcessAttendanceUpload;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Str;
-use App\Models\EmployeeTerminationElement;
 use App\Models\StaffDisciplineDocumentTracker;
 use Illuminate\Validation\ValidationException;
 use App\Traits\HandlesStaffSignature;
-use App\Models\EmployeeTerminationDocumentTracker;
 use App\Http\Middleware\RequiresPermission;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
@@ -73,8 +70,8 @@ class StaffController extends Controller implements HasMiddleware
     }
 
     /**
-     * Who may open or change what. The menu settings (AccessChecker) only protect the pages listed in the menu, so a profile, a contract
-     * or a termination, which hold salary, bank details and severance pay, ask for their own permission here. Each permission is one
+     * Who may open or change what. The menu settings (AccessChecker) only protect the pages listed in the menu, so a profile or a contract,
+     * which hold salary and bank details, ask for their own permission here (terminations are in StaffExitsController). Each permission is one
      * ticked for a role on the roles screen. A person can always open their own profile.
      *
      * Not guarded here because they check for themselves or show no pay: the staff list, the add staff form, saving a new staff member
@@ -95,11 +92,6 @@ class StaffController extends Controller implements HasMiddleware
             new Middleware(RequiresPermission::make('create_contracts'), only: ['contractsCreate', 'contractStore']),
             new Middleware(RequiresPermission::make('update_contracts'), only: ['contractsEdit', 'contractUpdate']),
 
-            new Middleware(RequiresPermission::make('read_employee_terminations'), only: ['employeeTerminationIndex', 'employeeTerminationList', 'employeeTerminationShow']),
-            new Middleware(RequiresPermission::make('create_employee_terminations'), only: ['employeeTerminationCreate', 'employeeTerminationStore']),
-            new Middleware(RequiresPermission::make('update_employee_terminations'), only: ['employeeTerminationEdit', 'employeeTerminationUpdate', 'employeeTerminationDocumentDelete']),
-            // The salary and items of a contract, offered on the new termination form (and when one is edited)
-            new Middleware(RequiresPermission::make(['create_employee_terminations', 'update_employee_terminations']), only: ['terminationContractList']),
         ];
     }
 
@@ -2065,354 +2057,7 @@ private function syncStaffFiles(Request $request, Staff $staff): array
     }
 
 
-    // Employee Termination
-    public function employeeTerminationIndex()
-    {
-        return view('staff.employee_termination.index');
-    }
-
-    public function employeeTerminationCreate(Request $request)
-    {
-        // Passed on from a probation review (UAT A4): the staff member and contract are chosen, and the reason is Termination
-        $prefill = [
-            'staff_id' => $request->filled('staff') ? (int) $request->query('staff') : null,
-            'contract_id' => $request->filled('contract') ? (int) $request->query('contract') : null,
-        ];
-
-        return view('staff.employee_termination.create', ['prefill' => $prefill]);
-    }
-
-    public function employeeTerminationShow($encryptedTerminationID)
-    {
-        try {
-            $id = Crypt::decrypt($encryptedTerminationID);
-            $record = EmployeeTermination::with([
-                'staff',
-                'contract',
-                'createdBy',
-                'documentTrackers',
-                'elements.element',
-                'disciplineCase',
-                'exitInterview',
-                'finalDues',
-            ])->findOrFail($id);
-            return view('staff.employee_termination.show', compact('record'));
-        } catch (\Exception $e) {
-            Log::error('Error fetching employee termination details: ' . $e->getMessage());
-            return redirect()->back()->with('error', 'Employee termination record not found');
-        }
-    }
-
-    public function employeeTerminationEdit($id)
-    {
-        $record = EmployeeTermination::with([
-            'staff',
-            'contract',
-            'createdBy',
-            'documentTrackers',
-            'elements.element'
-        ])->findOrFail($id);
-        return view('staff.employee_termination.edit', compact('record'));
-    }
-
-    public function employeeTerminationList()
-    {
-        try {
-            $records = EmployeeTermination::with([
-                'staff',
-                'contract',
-                'createdBy',
-                'documentTrackers',
-                'elements.element'
-            ])
-                ->orderBy('date_time', 'desc')
-                ->get()
-                ->map(function ($rec) {
-                    $encrypted_id = $rec->staff ? Crypt::encrypt($rec->staff->id) : null;
-                    $encrypted_termination_id = Crypt::encrypt($rec->id);
-
-                    return [
-                        'id' => $rec->id,
-                        'date_time' => $rec->date_time ? date('Y-m-d H:i:s', strtotime($rec->date_time)) : null,
-                        'staff_id' => $rec->staff_id,
-                        'encrypted_termination_id' => $encrypted_termination_id,
-                        'contract_id' => $rec->contract_id,
-                        'years_served' => $rec->years_served,
-                        'pay_per_year' => $rec->pay_per_year,
-                        'severance_payment' => $rec->severerance_payment,
-                        'termination_reason_id' => $rec->termination_reason_id,
-                        'current_status_id' => $rec->current_status_id,
-                        'staff' => $rec->staff ? [
-                            'id' => $rec->staff->id,
-                            'name' => $rec->staff->full_names,
-                            'staff_number' => $rec->staff->staff_number,
-                            'encrypted_id' => $encrypted_id,
-                        ] : null,
-                        'contract' => $rec->contract ? [
-                            'id' => $rec->contract->id,
-                            'staff_number' => $rec->contract->staff_number,
-                            'basic_salary' => $rec->contract->basic_salary,
-                            'position_id' => $rec->contract->position_id,
-                        ] : null,
-                        'created_by' => $rec->createdBy ? [
-                            'id' => $rec->createdBy->id,
-                            'name' => $rec->createdBy->name,
-                        ] : null,
-                        'documents' => $rec->documentTrackers->map(function ($doc) {
-                            return [
-                                'id' => $doc->id,
-                                'documents' => $doc->documents,
-                                'params' => $doc->params,
-                            ];
-                        }),
-                        'elements' => $rec->elements->map(function ($el) {
-                            return [
-                                'id' => $el->id,
-                                'element_id' => $el->element_id,
-                                'element_name' => $el->element ? $el->element->element_name : null,
-                                'amount' => $el->amount,
-                            ];
-                        }),
-                        'can_read' => Auth::user()->isAbleTo('read_employee_terminations'),
-                        'can_update' => Auth::user()->isAbleTo('update_employee_terminations'),
-                        'can_delete' => Auth::user()->isAbleTo('delete_employee_terminations'),
-                    ];
-                });
-
-            return response()->json(['records' => $records]);
-        } catch (\Exception $e) {
-            try {
-                ErrorDispatcher::dispatch($e);
-            } catch (\Exception $ex) {
-                Log::error('Failed dispatching error via ErrorDispatcher: ' . $ex->getMessage());
-            }
-            Log::error('Error loading employee terminations: ' . $e->getMessage());
-            return response()->json(['error' => 'Failed to load employee terminations'], 500);
-        }
-    }
-
-    public function employeeTerminationStore(Request $request)
-    {
-        try {
-            $validated = $request->validate([
-                'staff_id' => 'required|integer',
-                'contract_id' => 'required|integer',
-                'years_served' => 'required|integer|min:0',
-                'pay_per_year' => 'required|numeric|min:0',
-                'severance_payment' => 'required|numeric|min:0',
-                'termination_reason_id' => 'required|integer',
-                'documents.*' => 'file|mimes:pdf,jpg,jpeg,png,doc,docx|max:2048',
-                'severance_elements' => 'nullable|array',
-                'severance_elements.*.element_id' => 'required|integer',
-                'severance_elements.*.amount' => 'required|numeric|min:0',
-            ]);
-
-            // Save main termination record
-            $termination = new EmployeeTermination();
-            $termination->staff_id = $validated['staff_id'];
-            $termination->contract_id = $validated['contract_id'];
-            $termination->years_served = $validated['years_served'];
-            $termination->pay_per_year = $validated['pay_per_year'];
-            $termination->severerance_payment = $validated['severance_payment'];
-            $termination->termination_reason_id = $validated['termination_reason_id'];
-            $termination->date_time = now();
-            $termination->created_by_id = Auth::id();
-            $termination->documents = $request->hasFile('documents') ? 'YES' : 'NO';
-            $termination->current_status_id = 1;
-            $termination->save();
-
-            // Save documents
-            if ($request->hasFile('documents')) {
-                foreach ($request->file('documents') as $file) {
-                    $path = $file->store('termination_documents', 'public');
-                    EmployeeTerminationDocumentTracker::create([
-                        'parent_id' => $termination->id,
-                        'documents' => $file->getClientOriginalName(),
-                        'params' => $path,
-                    ]);
-                }
-            }
-
-            // Save severance elements
-            if (!empty($validated['severance_elements'])) {
-                foreach ($validated['severance_elements'] as $element) {
-                    EmployeeTerminationElement::create([
-                        'parent_id' => $termination->id,
-                        'element_id' => $element['element_id'],
-                        'amount' => $element['amount'],
-                    ]);
-                }
-            }
-
-            return redirect()->route('employee.termination.index')->with('success', 'Employee termination recorded successfully');
-        } catch (\Exception $e) {
-            try {
-                ErrorDispatcher::dispatch($e);
-            } catch (\Exception $ex) {
-                Log::error('Failed dispatching error via ErrorDispatcher: ' . $ex->getMessage());
-            }
-            Log::error('Error loading discipline records: ' . $e->getMessage());
-            return response()->json(['error' => 'Failed to load discipline records'], 500);
-        }
-    }
-
-    public function terminationContractList($staffId)
-    {
-        try {
-
-            $contracts = Contract::with('employee', 'position', 'createdBy', 'elements.payrollElement')
-                ->where('staff_id', $staffId)
-                ->orderBy('date_time', 'desc')
-                ->get()
-                ->map(function ($contract) {
-                    // Encrypt employee ID if employee exists
-
-                    return [
-                        'id' => $contract->id,
-                        'staff_id' => $contract->staff_id,
-                        'staff_number' => $contract->staff_number,
-                        'position_id' => $contract->position_id,
-                        'date_start' => $contract->date_start ? date('Y-m-d', strtotime($contract->date_start)) : null,
-                        'date_end' => $contract->date_end ? date('Y-m-d', strtotime($contract->date_end)) : null,
-                        'basic_salary' => $contract->basic_salary,
-                        'current_status_id' => $contract->current_status_id,
-                        'created_by' => $contract->createdBy ? [
-                            'id' => $contract->createdBy->id,
-                            'name' => $contract->createdBy->name,
-                        ] : null,
-                        'employee' => $contract->employee ? [
-                            'id' => $contract->employee->id,
-                            'name' => $contract->employee->full_names,
-                            'encrypted_id' => $contract->employee->id,
-                        ] : null,
-                        'position' => $contract->position ? [
-                            'id' => $contract->position->id,
-                            'position_name' => $contract->position->position_name,
-                        ] : null,
-                        'elements' => $contract->elements->map(function ($element) {
-                            return [
-                                'id' => $element->payrollElement->id,
-                                'element_name' => $element->payrollElement ? $element->payrollElement->element_name : null,
-                                'entry_type' => $element->entry_type_id,
-                                'amount' => $element->amount,
-                            ];
-                        }),
-                        'date_time' => $contract->date_time,
-
-                    ];
-                });
-
-
-            return response()->json(['contracts' => $contracts]);
-        } catch (\Exception $e) {
-            try {
-                ErrorDispatcher::dispatch($e);
-            } catch (\Exception $ex) {
-                Log::error('Failed dispatching error via ErrorDispatcher: ' . $ex->getMessage());
-            }
-            Log::error('Error loading discipline records: ' . $e->getMessage());
-            return response()->json(['error' => 'Failed to load discipline records'], 500);
-        }
-    }
-
-    public function employeeTerminationUpdate(Request $request, $id)
-    {
-        try {
-            $validated = $request->validate([
-                'staff_id' => 'required|integer',
-                'contract_id' => 'required|integer',
-                'years_served' => 'required|integer|min:0',
-                'pay_per_year' => 'required|numeric|min:0',
-                'severance_payment' => 'required|numeric|min:0',
-                'termination_reason_id' => 'required|integer',
-                'documents.*' => 'file|mimes:pdf,jpg,jpeg,png,doc,docx|max:2048',
-                'severance_elements' => 'nullable|array',
-                'severance_elements.*.element_id' => 'required|integer',
-                'severance_elements.*.amount' => 'required|numeric|min:0',
-            ]);
-
-            $termination = EmployeeTermination::findOrFail($id);
-            $termination->staff_id = $validated['staff_id'];
-            $termination->contract_id = $validated['contract_id'];
-            $termination->years_served = $validated['years_served'];
-            $termination->pay_per_year = $validated['pay_per_year'];
-            $termination->severerance_payment = $validated['severance_payment'];
-            $termination->termination_reason_id = $validated['termination_reason_id'];
-            $termination->date_time = now();
-            $termination->created_by_id = Auth::id();
-            // If new documents are uploaded, set flag to YES
-            if ($request->hasFile('documents')) {
-                $termination->documents = 'YES';
-            }
-            $termination->save();
-
-            // Handle new document uploads
-            if ($request->hasFile('documents')) {
-                foreach ($request->file('documents') as $file) {
-                    $path = $file->store('termination_documents', 'public');
-                    EmployeeTerminationDocumentTracker::create([
-                        'parent_id' => $termination->id,
-                        'documents' => $file->getClientOriginalName(),
-                        'params' => $path,
-                    ]);
-                }
-            }
-
-            // Update severance elements: delete old, insert new
-            EmployeeTerminationElement::where('parent_id', $termination->id)->delete();
-            if (!empty($validated['severance_elements'])) {
-                foreach ($validated['severance_elements'] as $element) {
-                    EmployeeTerminationElement::create([
-                        'parent_id' => $termination->id,
-                        'element_id' => $element['element_id'],
-                        'amount' => $element['amount'],
-                    ]);
-                }
-            }
-
-            return redirect()->route('employee.termination.index')->with('success', 'Employee termination updated successfully');
-        } catch (\Illuminate\Validation\ValidationException $e) {
-            return back()->withErrors($e->errors())->withInput();
-        } catch (\Exception $e) {
-            try {
-                ErrorDispatcher::dispatch($e);
-            } catch (\Exception $ex) {
-                Log::error('Failed dispatching error via ErrorDispatcher: ' . $ex->getMessage());
-            }
-            return back()->with('error', 'Failed to update employee termination')->withInput();
-        }
-    }
-
-    public function employeeTerminationDocumentDelete($id)
-    {
-        try {
-            $doc = EmployeeTerminationDocumentTracker::findOrFail($id);
-            $parentId = $doc->parent_id;
-            // Delete the file from storage
-            \Illuminate\Support\Facades\Storage::disk('public')->delete($doc->params);
-            $doc->delete();
-
-            // If no more documents remain, update parent record
-            $remaining = EmployeeTerminationDocumentTracker::where('parent_id', $parentId)->count();
-            if ($remaining === 0) {
-                $parent = EmployeeTermination::find($parentId);
-                if ($parent) {
-                    $parent->documents = 'NO';
-                    $parent->save();
-                }
-            }
-
-            return response()->json(['success' => true]);
-        } catch (\Exception $e) {
-            try {
-                ErrorDispatcher::dispatch($e);
-            } catch (\Exception $ex) {
-                Log::error('Failed dispatching error via ErrorDispatcher: ' . $ex->getMessage());
-            }
-            Log::error('Error deleting employee termination document: ' . $e->getMessage());
-            return response()->json(['error' => 'Failed to delete employee termination document'], 500);
-        }
-    }
+    // Employee Termination: moved to StaffExitsController (the staff exit process)
 
     // Employee Attendance
     public function attendanceIndex()

@@ -273,7 +273,7 @@ class ComplianceChecklist
         $estimated = $this->workforce->all()->filter(fn ($p) => $p['left'] && $p['end'] !== null && $p['end_source'] !== Workforce::SOURCE_RECORDED)->count();
         $rows = $unknown->map(fn ($p) => $this->row($p, 'Marked Terminated: no exit date, payslip or contract end to estimate from'));
 
-        return $this->check('left_no_exit_date', 'Left with no exit date', self::LOW, 'Turnover, retention and probation figures cannot place them in any period.', 'Enter their exit date under Exit Dates.', $rows,
-            $estimated > 0 ? "{$estimated} more have only an estimated exit date (from the last payslip or contract end): confirm them under Exit Dates." : null);
+        return $this->check('left_no_exit_date', 'Left with no exit date', self::LOW, 'Turnover, retention and probation figures cannot place them in any period.', 'Record a past exit for them in Employee Termination.', $rows,
+            $estimated > 0 ? "{$estimated} more have only an estimated exit date (from the last payslip or contract end): recording a past exit in Employee Termination replaces it." : null);
     }
 }
