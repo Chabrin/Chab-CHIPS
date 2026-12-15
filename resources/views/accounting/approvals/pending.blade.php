@@ -426,9 +426,10 @@ $(document).ready(function() {
 
     // ── Open Details Modal ─────────────────────────────────────────────────
     $(document).on('click', '.open-details', function() {
-        var encryptedId = $(this).data('id');
-        var requestType = $(this).data('type');
-        var encryptedRid = $(this).data('rid');
+        openApprovalDetails($(this).data('id'), $(this).data('type'), $(this).data('rid'));
+    });
+
+    function openApprovalDetails(encryptedId, requestType, encryptedRid) {
 
         $('#detailsLoading').show();
         $('#detailsContent').hide().empty();
@@ -454,9 +455,13 @@ $(document).ready(function() {
                 approvalDetailsModal.hide();
             }
         });
-    });
+    }
 
-    // ── Build Details HTML ─────────────────────────────────────────────────
+    @if (!empty($review))
+        openApprovalDetails(...@json($review));
+    @elseif (request()->integer('review') > 0)
+        toastr.info('This request is no longer assigned to you or is unavailable.');
+    @endif
     function buildDetailsHtml(d, encryptedId, requestType, encryptedRid) {
         // Status badge
         var badgeClass = 'bg-secondary';

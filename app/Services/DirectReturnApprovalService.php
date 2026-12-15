@@ -47,7 +47,7 @@ class DirectReturnApprovalService
                 $itemId = (int) $item->id;
             }
             $actorId = $this->workflow->recordActor($itemId, $total, $userId, 'Approved');
-            DB::table('cb_approval_actions')->insert([
+            $actionId = DB::table('cb_approval_actions')->insertGetId([
                 'approval_item_id' => $itemId, 'item_approver_id' => $actorId, 'actor_id' => $userId,
                 'action' => 'Approved', 'from_level' => $fromLevel, 'to_level' => $total,
                 'comments' => 'Direct final approval (director / chief accountant).' . ($comments ? ' ' . $comments : ''),
@@ -61,6 +61,9 @@ class DirectReturnApprovalService
             $return->update(['approved_status' => 1, 'approved_by' => DB::table('josya_users')->where('id', $userId)->value('name'), 'approved_date' => now()]);
             $this->posting->postApproval($return->fresh(), $userId);
             $this->posting->finaliseMasterIfReady($return->fresh(), $userId);
+            if ($item) {
+                app(ReturnApprovalInbox::class)->transition($item, $actionId, null, $userId);
+            }
         });
     }
 }

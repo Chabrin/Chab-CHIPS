@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\StaffConversation;
 use App\Models\StaffMessage;
+use App\Models\StaffMessageAttachment;
 use App\Models\User;
 use App\Events\StaffMessagingUpdated;
 use Illuminate\Http\JsonResponse;
@@ -21,8 +22,13 @@ class StaffMessagingController extends Controller
     {
         $this->requireStaff($request);
 
-        return response()->view('staff-messaging.index', ['uploadLimits' => $this->uploadLimits()])
-            ->header('Cache-Control', 'no-store');
+        $conversation = filter_var($request->query('conversation'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $parameters = ['filter' => 'staff'];
+        if ($conversation !== false) {
+            $parameters['conversation'] = $conversation;
+        }
+
+        return redirect()->route('notifications.center', $parameters);
     }
 
     public function directory(Request $request): JsonResponse
@@ -47,7 +53,23 @@ class StaffMessagingController extends Controller
     {
         $this->requireStaff($request);
         $userId = (int) $request->user()->id;
+        $validated = $request->validate(['search' => 'nullable|string|max:100', 'unread' => 'sometimes|boolean']);
+        $term = trim($validated['search'] ?? '');
         $conversations = StaffConversation::forUser($userId)
+            ->when($request->boolean('unread'), fn ($query) => $query
+                ->whereHas('messages', fn ($messages) => $messages->unreadBy($userId)))
+            ->when($term !== '', function ($query) use ($term, $userId) {
+                $colleague = fn ($people) => $people->where('id', '!=', $userId)->whereLike('name', '%'.$term.'%');
+                $query->where(fn ($threads) => $threads->whereHas('firstUser', $colleague)
+                    ->orWhereHas('secondUser', $colleague));
+            })
+            ->when(\Illuminate\Support\Facades\Schema::hasTable('inbox_archives'), function ($query) use ($userId, $request) {
+                $threads = DB::table('inbox_archives')->where('user_id', $userId)->where('kind', 'staff')
+                    ->whereNotExists(fn ($q) => $q->from('cb_staff_messages')
+                        ->whereColumn('conversation_id', 'inbox_archives.item_id')
+                        ->whereColumn('cb_staff_messages.id', '>', 'inbox_archives.last_message_id'));
+                $query->whereIn('id', $threads->select('item_id'), 'and', !$request->boolean('archived'));
+            })
             ->with(['firstUser:id,name', 'secondUser:id,name', 'latestMessage' => fn ($query) => $query->withCount('attachments')])
             ->withCount(['messages as unread_count' => fn ($query) => $query
                 ->where('sender_id', '!=', $userId)->whereNull('read_at')])
@@ -151,7 +173,7 @@ class StaffMessagingController extends Controller
     public function sendMessage(Request $request, int $conversation): JsonResponse
     {
         $conversation = $this->participantConversation($request, $conversation);
-        $limits = $this->uploadLimits();
+        $limits = StaffMessageAttachment::uploadLimits();
         $validated = $request->validate([
             'body' => 'nullable|string|max:5000',
             'client_token' => 'required|uuid',
@@ -276,20 +298,7 @@ class StaffMessagingController extends Controller
 
     private function unreadForUser(int $userId): int
     {
-        return StaffMessage::whereNull('read_at')->where('sender_id', '!=', $userId)
-            ->whereHas('conversation', fn ($query) => $query->forUser($userId))->count();
-    }
-
-    private function uploadLimits(): array
-    {
-        $post = ini_parse_quantity((string) ini_get('post_max_size'));
-        $upload = ini_parse_quantity((string) ini_get('upload_max_filesize'));
-
-        return [
-            'file' => min(10 * 1024 * 1024, $upload > 0 ? $upload : PHP_INT_MAX),
-            'total' => min(25 * 1024 * 1024, $post > 0 ? max(0, $post - 64 * 1024) : PHP_INT_MAX),
-            'count' => min(20, max(0, (int) ini_get('max_file_uploads'))),
-        ];
+        return StaffMessage::unreadCountForUser($userId);
     }
 
     private function requireStaff(Request $request): void

@@ -593,7 +593,7 @@ class ReturnApprovalWorkflowService
             }
             $actor = $this->recordActor((int) $item->id, $forwardLevel, $userId, 'Approved');
             $this->assertSomeoneCanAct($item, $reviewLevel);
-            DB::table('cb_approval_actions')->insert([
+            $actionId = DB::table('cb_approval_actions')->insertGetId([
                 'approval_item_id' => $item->id, 'item_approver_id' => $actor, 'actor_id' => $userId,
                 'from_level' => $forwardLevel, 'to_level' => $reviewLevel, 'action' => 'Forwarded',
                 'comments' => 'Field officer forwarded for approval to ' . $this->levelLabel($item, $reviewLevel) . '.',
@@ -602,6 +602,7 @@ class ReturnApprovalWorkflowService
                 'is_current' => 1, 'created_at' => now(), 'updated_at' => now(),
             ]);
             DB::table('cb_approval_items')->where('id', $item->id)->update(['current_level' => $reviewLevel, 'total_levels' => $total, 'status' => 'InProgress', 'updated_at' => now()]);
+            app(ReturnApprovalInbox::class)->transition($item, $actionId, $reviewLevel, $userId);
         });
     }
 

@@ -110,7 +110,11 @@ Route::middleware(['auth', 'onelogin', 'acess_checker'])->group(function () {
     )->middleware('throttle:30,1')
         ->name('staff-messaging.conversations.store');
     // Notifications
+    Route::post('/notifications/{id}/unread', [App\Http\Controllers\NotificationController::class, 'markUnread'])->name('notifications.mark-unread');
+    Route::post('/notifications/archive', [App\Http\Controllers\NotificationController::class, 'archive'])->name('notifications.archive');
+    Route::get('/notifications/center', [App\Http\Controllers\NotificationController::class, 'center'])->name('notifications.center');
     Route::get('/notifications/feed', [App\Http\Controllers\NotificationController::class, 'feed'])->name('notifications.feed');
+    Route::get('/notifications/inbox', [App\Http\Controllers\NotificationController::class, 'inbox'])->name('notifications.inbox');
     Route::get('/notifications', [App\Http\Controllers\NotificationController::class, 'index'])->name('notifications.index');
     Route::get('/notifications/unread-count', [App\Http\Controllers\NotificationController::class, 'getUnreadCount'])->name('notifications.unread-count');
     Route::get('/notifications/{id}', [App\Http\Controllers\NotificationController::class, 'show'])->name('notifications.show');

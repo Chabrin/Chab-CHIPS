@@ -22,6 +22,17 @@ class StaffMessage extends Model
         'read_at' => 'datetime',
     ];
 
+    public function scopeUnreadBy($query, int $userId)
+    {
+        return $query->whereNull('read_at')->where('sender_id', '!=', $userId);
+    }
+
+    public static function unreadCountForUser(int $userId): int
+    {
+        return static::unreadBy($userId)
+            ->whereHas('conversation', fn ($query) => $query->forUser($userId))->count();
+    }
+
     public function conversation(): BelongsTo
     {
         return $this->belongsTo(StaffConversation::class, 'conversation_id');

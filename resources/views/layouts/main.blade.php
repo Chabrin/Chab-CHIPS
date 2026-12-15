@@ -121,9 +121,6 @@
                         </li>
 
 
-                        @if ($staffMessagingAssetsReady)
-                            @include('layouts.staff-messaging-link')
-                        @endif
                         @include('layouts.contract-notifications')
                         <li class="profile-nav dropdown pe-0 py-0">
                         <button type="button" class="d-flex align-items-center profile-trigger-btn" id="account-menu-trigger" data-bs-toggle="dropdown" aria-expanded="false" aria-controls="account-menu" aria-label="Open account menu">

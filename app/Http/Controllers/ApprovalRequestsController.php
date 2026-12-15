@@ -26,7 +26,17 @@ class ApprovalRequestsController extends Controller
     public function index()
     {
         try {
-            return view('accounting.approvals.pending');
+            $review = null;
+            if (request()->integer('review') > 0) {
+                $item = ApprovalRequest::whereKey(request()->integer('review'))
+                    ->where(fn ($query) => $query->where('current_approver_id', Auth::id())
+                        ->orWhere('initiated_by', Auth::id()))->first();
+                if ($item) {
+                    $review = [encrypt($item->id), $item->request_type, encrypt($item->request_id)];
+                }
+            }
+
+            return view('accounting.approvals.pending', compact('review'));
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error loading pending approvals page: ' . $e->getMessage());

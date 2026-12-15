@@ -305,7 +305,7 @@ class PaidOwnerReturnCorrectionService
         $actions = DB::table('cb_approval_actions')->where('approval_item_id', $item->id);
         $sequence = (int) $actions->max('sequence_number') + 1;
         $actions->update(['is_current' => 0]);
-        DB::table('cb_approval_actions')->insert([
+        $actionId = DB::table('cb_approval_actions')->insertGetId([
             'approval_item_id' => $item->id, 'item_approver_id' => $actor, 'actor_id' => $userId,
             'from_level' => $level, 'to_level' => 1, 'returned_to_level' => 1, 'action' => 'Returned',
             'comments' => $reason, 'sequence_number' => $sequence, 'is_current' => 1, 'ip_address' => $ip,
@@ -314,5 +314,6 @@ class PaidOwnerReturnCorrectionService
         DB::table('cb_approval_items')->where('id', $item->id)->update([
             'status' => 'Pending', 'current_level' => 1, 'approved_by' => null, 'approved_at' => null, 'updated_at' => now(),
         ]);
+        app(ReturnApprovalInbox::class)->transition($item, $actionId, 1, $userId, returned: true);
     }
 }

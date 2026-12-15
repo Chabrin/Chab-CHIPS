@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use App\Observers\AuditLogsObserver;
 use Illuminate\Database\Eloquent\Attributes\ObservedBy;
 
-#[ObservedBy([AuditLogsObserver::class])]
+#[ObservedBy([AuditLogsObserver::class, \App\Observers\ApprovalInboxObserver::class])]
 class ApprovalRequest extends Model
 {
     protected $table = 'approval_requests';
