@@ -6,7 +6,6 @@ use App\Models\ApprovalRequest;
 use App\Models\ApprovalRequestLog;
 use App\Models\ChequeLeaf;
 use App\Models\PaymentVoucherHeader;
-use App\Models\PaymentVoucherLine;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
@@ -49,8 +48,12 @@ class VoucherCancellationService
             return 'This voucher is already cancelled.';
         }
 
+        if ($issue = $voucher->lineOwnershipIssue()) {
+            return $issue;
+        }
+
         if ($voucher->voucher_status === 'Approved') {
-            $postsPayout = PaymentVoucherLine::where('entry_id', $voucher->id)
+            $postsPayout = $voucher->lines()->where('entry_id', $voucher->id)
                 ->whereIn('voucher_type', ['client_returns', ClientAdvanceService::VOUCHER_TYPE])
                 ->exists();
 
@@ -88,7 +91,7 @@ class VoucherCancellationService
                 throw new RuntimeException($message);
             }
 
-            $leafIds = PaymentVoucherLine::where('entry_id', $locked->id)->whereNotNull('cheque_leaf_id')->pluck('cheque_leaf_id')->unique()->all();
+            $leafIds = $locked->lines()->where('entry_id', $locked->id)->whereNotNull('cheque_leaf_id')->pluck('cheque_leaf_id')->unique()->all();
             $cancelled = $this->cancelLeaves($leafIds, $userId, 'Voucher ' . $locked->voucher_number . ' cancelled: ' . $reason);
 
             $this->advances->releaseVoucher($locked);

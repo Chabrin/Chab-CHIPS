@@ -2,17 +2,18 @@
 
 namespace App\Services;
 
+use App\Exceptions\ClientAccountException;
 use Exception;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Auth;
 use App\Models\ApprovalRequest;
+use App\Models\User;
 use App\Models\ApprovalRequestLog;
 use App\Models\ApprovalWorkflow;
 use App\Models\ClientAdvance;
 use App\Models\WorkflowApprover;
 use App\Models\PaymentVoucherHeader;
-use App\Models\PaymentVoucherLine;
 use App\Models\ReturnSummary;
 use App\Models\LandlordAccount;
 use App\Models\Client;
@@ -42,11 +43,13 @@ class ApprovalService
      * Select the approver with the least pending workload at a given level.
      * If multiple approvers have the same count, select randomly.
      */
-    protected function selectApproverWithLeastLoad(int $workflowId, int $level): ?int
+    protected function selectApproverWithLeastLoad(int $workflowId, int $level, bool $voucher = false): ?int
     {
         $approvers = WorkflowApprover::where('workflow_id', $workflowId)
             ->where('approval_level', $level)
             ->where('is_active', 1)
+            ->when($voucher, fn ($query) => $query->whereIn('approver_id',
+                DB::table('josya_users')->select('id')->where('block', 0)))
             ->pluck('approver_id')
             ->toArray();
 
@@ -76,6 +79,11 @@ class ApprovalService
         return $approversWithMinLoad[array_rand($approversWithMinLoad)];
     }
 
+    private function missingVoucherApprover(int $level): string
+    {
+        return "Voucher Approval has no available approver at level {$level}. Ask an administrator to assign an active staff account at that level in Accounting Approvals. Then reopen this voucher and retry.";
+    }
+
     /**
      * Initiate an approval request for a given item.
      */
@@ -87,6 +95,9 @@ class ApprovalService
                 ->first();
 
             if (!$workflow) {
+                if ($requestType === 'voucher') {
+                    throw new ClientAccountException('Voucher Approval is missing or disabled. Ask an administrator to enable it in Accounting Approvals, then resubmit this voucher.');
+                }
                 Log::warning("Approval workflow '{$workflowName}' not found or inactive");
                 return null;
             }
@@ -97,12 +108,32 @@ class ApprovalService
                 ->get();
 
             if ($approvers->isEmpty()) {
+                if ($requestType === 'voucher') {
+                    throw new ClientAccountException($this->missingVoucherApprover(1));
+                }
                 Log::warning("No active approvers found for workflow '{$workflowName}'");
                 return null;
             }
 
             return DB::transaction(function () use ($requestType, $requestId, $workflow, $initiatedBy) {
-                $assignedApproverId = $this->selectApproverWithLeastLoad($workflow->id, 1);
+                if ($requestType === 'voucher') {
+                    $voucher = PaymentVoucherHeader::whereKey($requestId)->lockForUpdate()->firstOrFail();
+                    if (!$voucher->isPendingVoucher()) {
+                        throw new ClientAccountException('This voucher is closed or unavailable. Refresh Payment Vouchers and check its status before taking further action.');
+                    }
+                    if ($existing = $voucher->approvalRequest()) {
+                        $message = $existing->status === ApprovalRequest::STATUS_CHANGES_REQUESTED
+                            ? 'Open Voucher Details and use Resubmit for approval after the preparer makes the corrections.'
+                            : 'Check Pending Approvals for the current stage. Do not create another voucher.';
+                        throw new ClientAccountException("Voucher {$voucher->voucher_number} was already submitted. {$message}");
+                    }
+                    $voucher->assertLineTotals();
+                }
+
+                $assignedApproverId = $this->selectApproverWithLeastLoad($workflow->id, 1, $requestType === 'voucher');
+                if ($requestType === 'voucher' && !$assignedApproverId) {
+                    throw new ClientAccountException($this->missingVoucherApprover(1));
+                }
 
                 $approvalRequest = ApprovalRequest::create([
                     'request_type' => $requestType,
@@ -131,42 +162,59 @@ class ApprovalService
         }
     }
 
-    /**
-     * Approve the current level.
-     */
-    public function approve(ApprovalRequest $request, int $approverId, ?string $comment = null): array
+    public function canApproveVouchersDirectly(int $userId): bool
     {
-        if (!$request->canUserApprove($approverId)) {
-            return ['success' => false, 'message' => 'You are not authorized to approve at this level'];
+        return Auth::id() === $userId && DB::table('cb_role_user as membership')
+            ->join('cb_roles as role', 'role.id', '=', 'membership.role_id')
+            ->join('josya_users as staff', 'staff.id', '=', 'membership.user_id')
+            ->where('membership.user_id', $userId)
+            ->where('membership.user_type', User::class)
+            ->where('staff.block', 0)
+            ->whereIn('role.name', ['directors', 'accountant'])
+            ->exists();
+    }
+
+    public function approve(ApprovalRequest $request, int $approverId, ?string $comment = null, ?int $revision = null, bool $direct = false): array
+    {
+        if ($direct && ($request->request_type !== 'voucher' || !$this->canApproveVouchersDirectly($approverId))) {
+            return ['success' => false, 'message' => 'Only a Director or Accountant can give direct final approval to a payment voucher.'];
+        }
+        if ($direct && ($revision === null || trim((string) $comment) === '')) {
+            throw new ClientAccountException('Reopen this voucher and enter a reason for direct final approval.');
+        }
+        if (!$direct && !$request->canUserApprove($approverId)) {
+            return ['success' => false, 'message' => $request->request_type === 'voucher'
+                ? 'This step is not assigned to you or is no longer open. Refresh Pending Approvals and check the current approver.'
+                : 'You are not authorized to approve at this level'];
         }
 
         if ($request->isComplete()) {
             return ['success' => false, 'message' => 'This request has already been completed'];
         }
 
-        return DB::transaction(function () use ($request, $approverId, $comment) {
+        return DB::transaction(function () use ($request, $approverId, $comment, $revision, $direct) {
             if ($request->request_type === 'voucher') {
-                $request = ApprovalRequest::whereKey($request->id)->lockForUpdate()->firstOrFail();
-                if ($request->isComplete() || !$request->canUserApprove($approverId)) {
-                    return ['success' => false, 'message' => 'This voucher is no longer waiting for your approval.'];
+                [$request, $voucher] = $this->lockVoucherDecision($request, $approverId, $direct);
+                if ($revision !== null && $revision !== $request->reviewRevision()) {
+                    throw new ClientAccountException('The voucher review has changed. Reopen the approval and review the current voucher before approving.');
                 }
-                $voucher = PaymentVoucherHeader::whereKey($request->request_id)->lockForUpdate()->first();
-                if (!$voucher || in_array($voucher->voucher_status, ['Cancelled', 'Rejected'], true)) {
-                    return ['success' => false, 'message' => 'This voucher is no longer available for approval.'];
-                }
+                $voucher->assertLineTotals();
             }
             $currentLevel = $request->current_level;
-            $maxLevel = $request->getMaxLevel();
+            // Disabling the last approver must not turn an earlier review into a final payment.
+            $maxLevel = $request->request_type === 'voucher'
+                ? (int) WorkflowApprover::where('workflow_id', $request->workflow_id)->max('approval_level')
+                : $request->getMaxLevel();
 
             ApprovalRequestLog::logAction(
                 $request->id,
                 $approverId,
                 $currentLevel,
-                ApprovalRequestLog::ACTION_APPROVED,
-                $comment
+                $direct ? ApprovalRequestLog::ACTION_DIRECT_APPROVAL : ApprovalRequestLog::ACTION_APPROVED,
+                $direct ? trim($comment) : $comment
             );
 
-            if ($currentLevel >= $maxLevel) {
+            if ($direct || $currentLevel >= $maxLevel) {
                 $request->update([
                     'status' => ApprovalRequest::STATUS_APPROVED,
                     'current_approver_id' => null,
@@ -177,13 +225,16 @@ class ApprovalService
 
                 return [
                     'success' => true,
-                    'message' => 'Final approval granted. Request is now approved.',
+                    'message' => $direct ? 'Voucher approved directly. The reason is in the approval trail.' : 'Final approval granted. Request is now approved.',
                     'is_final' => true,
                 ];
             }
 
             $nextLevel = $currentLevel + 1;
-            $nextApproverId = $this->selectApproverWithLeastLoad($request->workflow_id, $nextLevel);
+            $nextApproverId = $this->selectApproverWithLeastLoad($request->workflow_id, $nextLevel, $request->request_type === 'voucher');
+            if ($request->request_type === 'voucher' && !$nextApproverId) {
+                throw new ClientAccountException($this->missingVoucherApprover($nextLevel));
+            }
 
             $request->update([
                 'current_level' => $nextLevel,
@@ -197,6 +248,34 @@ class ApprovalService
                 'is_final' => false,
             ];
         });
+    }
+
+    private function lockVoucherDecision(ApprovalRequest $request, int $approverId, bool $direct = false): array
+    {
+        $locked = ApprovalRequest::whereKey($request->id)->lockForUpdate()->firstOrFail();
+        $voucher = PaymentVoucherHeader::whereKey($locked->request_id)->lockForUpdate()->first();
+        if (!$voucher?->isPendingVoucher() || $voucher->approvalRequest()?->id !== $locked->id
+            || $locked->request_type !== 'voucher' || $locked->request_id !== $request->request_id
+            || (!$direct && !$locked->canUserApprove($approverId)) || $locked->current_level !== $request->current_level
+            || $locked->status !== $request->status
+            || !in_array($locked->status, [ApprovalRequest::STATUS_PENDING, ApprovalRequest::STATUS_IN_PROGRESS], true)) {
+            throw new ClientAccountException('This voucher is no longer waiting for your review. Refresh the approval to see its current state.');
+        }
+
+        if (!ApprovalWorkflow::whereKey($locked->workflow_id)->where('status', 1)->exists()) {
+            throw new ClientAccountException('Voucher Approval is disabled. Ask an administrator to enable it in Accounting Approvals, then reopen this review.');
+        }
+        if ($direct && !$this->canApproveVouchersDirectly($approverId)) {
+            throw new ClientAccountException('Your direct approval access has changed. Refresh Pending Approvals.');
+        }
+        if (!$direct && !WorkflowApprover::where('workflow_id', $locked->workflow_id)
+            ->where('approval_level', $locked->current_level)->where('approver_id', $approverId)
+            ->where('is_active', 1)->whereIn('approver_id', DB::table('josya_users')->select('id')->where('block', 0))->exists()) {
+            throw new ClientAccountException("Your assignment at level {$locked->current_level} is no longer active. Ask the administrator to check this pending voucher and its assigned approver in Accounting Approvals.");
+        }
+        $voucher->assertLineOwnership();
+
+        return [$locked, $voucher];
     }
 
     /**
@@ -213,6 +292,9 @@ class ApprovalService
         }
 
         return DB::transaction(function () use ($request, $approverId, $comment) {
+            if ($request->request_type === 'voucher') {
+                [$request] = $this->lockVoucherDecision($request, $approverId);
+            }
             ApprovalRequestLog::logAction(
                 $request->id,
                 $approverId,
@@ -250,6 +332,9 @@ class ApprovalService
         }
 
         return DB::transaction(function () use ($request, $approverId, $comment) {
+            if ($request->request_type === 'voucher') {
+                [$request] = $this->lockVoucherDecision($request, $approverId);
+            }
             ApprovalRequestLog::logAction(
                 $request->id,
                 $approverId,
@@ -294,13 +379,16 @@ class ApprovalService
             return ['success' => false, 'message' => 'Can only return to the immediate previous level'];
         }
 
-        $targetApproverId = $this->selectApproverWithLeastLoad($request->workflow_id, $targetLevel);
+        $targetApproverId = $this->selectApproverWithLeastLoad($request->workflow_id, $targetLevel, $request->request_type === 'voucher');
 
         if (!$targetApproverId) {
-            return ['success' => false, 'message' => 'No active approver found at target level'];
+            return ['success' => false, 'message' => $request->request_type === 'voucher' ? $this->missingVoucherApprover($targetLevel) : 'No active approver found at target level'];
         }
 
         return DB::transaction(function () use ($request, $approverId, $targetLevel, $targetApproverId, $comment) {
+            if ($request->request_type === 'voucher') {
+                [$request] = $this->lockVoucherDecision($request, $approverId);
+            }
             ApprovalRequestLog::logAction(
                 $request->id,
                 $approverId,
@@ -332,11 +420,41 @@ class ApprovalService
             return ['success' => false, 'message' => 'This request is not awaiting changes'];
         }
 
-        if ($request->initiated_by !== $userId) {
+        if ($request->request_type !== 'voucher' && $request->initiated_by !== $userId) {
             return ['success' => false, 'message' => 'Only the initiator can resubmit'];
         }
 
         return DB::transaction(function () use ($request, $userId, $comment) {
+            $level = $request->current_level;
+            if ($request->request_type === 'voucher') {
+                $request = ApprovalRequest::whereKey($request->id)->lockForUpdate()->firstOrFail();
+                $voucher = PaymentVoucherHeader::whereKey($request->request_id)->lockForUpdate()->firstOrFail();
+                if (!$voucher->isPendingVoucher() || $voucher->approvalRequest()?->id !== $request->id
+                    || $request->status !== ApprovalRequest::STATUS_CHANGES_REQUESTED) {
+                    throw new ClientAccountException('This voucher is no longer awaiting changes.');
+                }
+                if (!ApprovalWorkflow::whereKey($request->workflow_id)->where('status', 1)->exists()) {
+                    throw new ClientAccountException('Voucher Approval is disabled. Ask an administrator to enable it in Accounting Approvals before resubmitting.');
+                }
+                $user = Auth::user();
+                $canEdit = $user && $voucher->canEdit($user, $request);
+                if (!$user || (int) $user->id !== $userId || !(
+                    ($request->initiated_by === $userId && $user->isAbleTo(PaymentVoucherHeader::PRINT_PERMISSION))
+                    || ($canEdit && $user->isAbleTo(PaymentVoucherHeader::CREATE_PERMISSION))
+                )) {
+                    throw new ClientAccountException('Ask the original submitter with Print Cheques access or the authorised preparer of the unprinted manual voucher to resubmit it.');
+                }
+                $voucher->assertLineTotals();
+
+                // An edited manual voucher must go back through every review level.
+                $level = $voucher->hasManualLines() ? 1 : $request->current_level;
+            }
+
+            $newApproverId = $this->selectApproverWithLeastLoad($request->workflow_id, $level, $request->request_type === 'voucher');
+            if ($request->request_type === 'voucher' && !$newApproverId) {
+                throw new ClientAccountException($this->missingVoucherApprover($level));
+            }
+
             ApprovalRequestLog::logAction(
                 $request->id,
                 $userId,
@@ -345,9 +463,8 @@ class ApprovalService
                 $comment
             );
 
-            $newApproverId = $this->selectApproverWithLeastLoad($request->workflow_id, $request->current_level);
-
             $request->update([
+                'current_level' => $level,
                 'current_approver_id' => $newApproverId,
                 'status' => ApprovalRequest::STATUS_IN_PROGRESS,
             ]);
@@ -442,8 +559,14 @@ class ApprovalService
      */
     public function getPendingForUser(int $userId): array
     {
+        $direct = $this->canApproveVouchersDirectly($userId);
         $requests = ApprovalRequest::pending()
-            ->where('current_approver_id', $userId)
+            ->where(function ($query) use ($userId, $direct) {
+                $query->where('current_approver_id', $userId);
+                if ($direct) {
+                    $query->orWhere(fn ($q) => $q->openVouchers());
+                }
+            })
             ->with(['workflow', 'initiator'])
             ->orderBy('initiated_on', 'desc')
             ->get();
@@ -490,15 +613,11 @@ class ApprovalService
             ->unique()
             ->toArray();
 
-        $requests = ApprovalRequest::where(function ($query) use ($workflowIds, $requestIdsUserActedOn, $userId) {
-                $query->whereIn('workflow_id', $workflowIds)
-                    ->where(function ($q) use ($userId) {
-                        $q->where('current_approver_id', '!=', $userId)
-                            ->orWhereNull('current_approver_id');
-                    });
+        $requests = ApprovalRequest::where(function ($query) use ($workflowIds, $requestIdsUserActedOn) {
+                $query->whereIn('workflow_id', $workflowIds)->orWhereIn('id', $requestIdsUserActedOn);
             })
-            ->orWhereIn('id', $requestIdsUserActedOn)
-            ->where('current_approver_id', '!=', $userId)
+            ->where(fn ($q) => $q->where('current_approver_id', '!=', $userId)->orWhereNull('current_approver_id'))
+            ->when($this->canApproveVouchersDirectly($userId), fn ($q) => $q->whereNot(fn ($open) => $open->openVouchers()))
             ->with(['workflow', 'initiator'])
             ->orderBy('initiated_on', 'desc')
             ->get();
@@ -565,13 +684,13 @@ class ApprovalService
                     $voucher->update(['voucher_status' => $voucherStatus]);
 
                     if ($status === 'approved') {
-                        PaymentVoucherLine::where('entry_id', $voucher->id)
+                        $voucher->lines()
                             ->update(['is_approved' => 'Yes']);
 
                         // A return's payment voucher posts the payout: the FINAL PAYMENTS debit on the client's ledger
                         // and the GL (Clients Account to Accounts Payable to the bank). The RETURNS credit was posted when
                         // the return got its final approval.
-                        $firstLine = PaymentVoucherLine::where('entry_id', $voucher->id)->first();
+                        $firstLine = $voucher->lines()->first();
                         if ($firstLine && $firstLine->voucher_type === 'client_returns') {
                             $returnSummaryId = $firstLine->entry_number;
                             if (!$returnSummaryId) {

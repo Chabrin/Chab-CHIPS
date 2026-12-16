@@ -19,6 +19,11 @@
 <div class="page-body" style="padding-top:10px;">
     <div class="container-fluid">
 
+        <div id="voucherProcessingError" role="alert" class="alert alert-warning @unless($printBlocker) d-none @endunless">{{ $printBlocker }}</div>
+        @if(!auth()->user()->isAbleTo(\App\Models\PaymentVoucherHeader::PRINT_PERMISSION))
+            <div class="alert alert-info" role="status">You can view this voucher. To print or submit it, ask your administrator to check the Update permission under Print Cheques.</div>
+        @endif
+
         {{-- Page Header --}}
         <div class="d-flex align-items-center justify-content-between mb-3">
             <div>
@@ -98,7 +103,7 @@
                         <button type="button" id="printVoucherBtn" class="btn btn-sm btn-primary">
                             <span class="material-symbols-outlined" style="font-size:16px;vertical-align:middle;">receipt_long</span> Print Voucher
                         </button>
-                        <button type="button" id="printChequeBtn" class="btn btn-sm btn-primary">
+                        <button type="button" id="printChequeBtn" @disabled($printBlocker) class="btn btn-sm btn-primary">
                             <span class="material-symbols-outlined" style="font-size:16px;vertical-align:middle;">payments</span> Print Cheque
                         </button>
                         @if($approvalRequest)
@@ -107,7 +112,7 @@
                             Submitted for Approval
                         </small>
                         @else
-                        <button type="button" id="submitApprovalBtn" class="btn btn-sm btn-primary">
+                        <button type="button" id="submitApprovalBtn" @disabled($printBlocker) class="btn btn-sm btn-primary">
                             <span class="material-symbols-outlined" style="font-size:16px;vertical-align:middle;">send</span> Submit for Approval
                         </button>
                         @endif
@@ -216,12 +221,12 @@ $(document).ready(function () {
                     toastr.success(r.message);
                     setTimeout(function () { location.reload(); }, 1000);
                 } else {
-                    toastr.error(r.message || 'Failed to submit');
+                    $('#voucherProcessingError').text(r.message || 'Check Pending Approvals before retrying.').removeClass('d-none');
                     btn.prop('disabled', false).html('<span class="material-symbols-outlined" style="font-size:16px;vertical-align:middle;">send</span> Submit for Approval');
                 }
             },
             error: function (xhr) {
-                toastr.error(xhr.responseJSON?.message || 'An error occurred');
+                $('#voucherProcessingError').text(xhr.responseJSON?.message || 'Could not confirm submission. Check Pending Approvals before retrying.').removeClass('d-none');
                 btn.prop('disabled', false).html('<span class="material-symbols-outlined" style="font-size:16px;vertical-align:middle;">send</span> Submit for Approval');
             }
         });

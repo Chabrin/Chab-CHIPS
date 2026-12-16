@@ -213,6 +213,7 @@ a.view-link:hover {
                 <input type="hidden" id="approvalAction">
                 <input type="hidden" id="approvalEncryptedId">
                 <input type="hidden" id="approvalReturnLevel">
+                <div id="directApprovalSummary" class="alert alert-warning d-none" role="alert"></div>
                 <div class="mb-3" id="sendBackChoices" style="display:none;">
                     <label class="form-label">What should happen to it?</label>
                     <div id="sendBackOptions"></div>
@@ -221,6 +222,7 @@ a.view-link:hover {
                     <label class="form-label" id="commentLabel">Comment</label>
                     <textarea class="form-control" id="approvalComment" rows="3" placeholder="Enter your comment..."></textarea>
                     <small class="text-muted" id="commentHint"></small>
+                    <div id="approvalActionError" role="alert" class="alert alert-warning mt-2 mb-0 d-none"></div>
                 </div>
             </div>
             <div class="modal-footer">
@@ -243,6 +245,7 @@ a.view-link:hover {
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
             <div class="modal-body">
+                <div id="voucherReadError" class="alert alert-warning d-none" role="alert"></div>
                 <div id="voucherLoading" class="text-center py-4">
                     <div class="spinner-border spinner-border-sm text-primary" role="status"></div>
                     <span class="ms-2">Loading...</span>
@@ -478,7 +481,7 @@ $(document).ready(function() {
             timelineHtml = '<div class="approval-timeline">';
             d.timeline.forEach(function(item) {
                 var icon = 'circle';
-                if (item.action === 'approved') icon = 'check_circle';
+                if (item.action === 'approved' || item.action === 'approved_directly') icon = 'check_circle';
                 else if (item.action === 'rejected') icon = 'cancel';
                 else if (item.action === 'changes_requested') icon = 'edit_note';
                 else if (item.action === 'returned') icon = 'undo';
@@ -523,11 +526,21 @@ $(document).ready(function() {
             actionsHtml =
                 '<div class="card"><div class="card-header"><h6>Actions</h6></div><div class="card-body">' +
                 '<div class="d-flex flex-wrap gap-2">' +
-                '<button type="button" class="btn btn-primary btn-sm approval-action-btn" data-action="approve" data-eid="' + encryptedId + '" data-noun="' + noun + '">' +
+                '<button type="button" class="btn btn-primary btn-sm approval-action-btn" data-action="approve" data-eid="' + encryptedId + '" data-noun="' + noun + '" data-revision="' + (d.review_revision ?? '') + '">' +
                 '<span class="material-symbols-outlined" style="font-size:16px;">check</span> Approve ' + noun + '</button>' +
                 '<button type="button" class="btn btn-danger btn-sm approval-action-btn" data-action="send_back" data-eid="' + encryptedId + '" data-noun="' + noun + '" data-level="' + d.current_level + '">' +
                 '<span class="material-symbols-outlined" style="font-size:16px;">close</span> Reject ' + noun + ' with reason</button>' +
                 '</div></div></div>';
+        }
+
+        if (d.direct_voucher && !d.is_complete) {
+            var v = d.direct_voucher;
+            var summary = $('<div>').text(v.number + ' · ' + v.payee + ' · KES ' + v.amount).html();
+            actionsHtml += '<div class="card"><div class="card-body">' +
+                '<h6>Direct final approval</h6><p class="mb-1 direct-summary">' + summary + '</p>' +
+                '<p class="text-muted mb-2">This skips all remaining approval steps. Your reason will appear in the approval trail.</p>' +
+                '<button type="button" class="btn btn-outline-primary btn-sm approval-action-btn" data-action="direct" data-eid="' +
+                encryptedId + '" data-revision="' + d.review_revision + '">Approve directly</button></div></div>';
         }
 
         var resubmitHtml = '';
@@ -583,6 +596,7 @@ $(document).ready(function() {
 
         var noun = $(this).data('noun') || 'request';
         var titles = {
+            direct: 'Give final voucher approval?',
             approve: 'Approve ' + noun,
             send_back: 'Reject ' + noun + ' with reason',
             reject: 'Reject ' + noun,
@@ -591,6 +605,7 @@ $(document).ready(function() {
             resubmit: 'Send ' + noun + ' for approval again'
         };
         var hints = {
+            direct: 'Explain why you are skipping the remaining steps.',
             approve: 'Add a comment (optional)',
             send_back: 'The reason is kept on the ' + noun + ' and shown to the person who prepared it',
             reject: 'Please provide a reason for rejection',
@@ -598,7 +613,7 @@ $(document).ready(function() {
             return: 'Add a comment (optional)',
             resubmit: 'Add a comment (optional)'
         };
-        var required = (action === 'reject' || action === 'request_changes' || action === 'send_back');
+        var required = (action === 'direct' || action === 'reject' || action === 'request_changes' || action === 'send_back');
 
         // One Reject button: the reason is always asked, and the person chooses where the item goes
         $('#sendBackChoices').toggle(action === 'send_back');
@@ -617,13 +632,18 @@ $(document).ready(function() {
             level = current - 1;
         }
 
+        $('#directApprovalSummary').toggleClass('d-none', action !== 'direct')
+            .text(action === 'direct' ? $(this).siblings('.direct-summary').text() + '. This is final and skips the remaining approval steps.' : '');
+        $('#confirmApprovalAction').text(action === 'direct' ? 'Confirm final approval' : 'Confirm');
         $('#approvalAction').val(action);
+        $('#approvalAction').data('revision', $(this).data('revision') ?? '');
         $('#approvalEncryptedId').val(eid);
         $('#approvalReturnLevel').val(level);
         $('#approvalActionModalTitle').text(titles[action] || 'Action');
+        $('#approvalActionError').addClass('d-none').empty();
         $('#approvalComment').val('');
         $('#commentHint').text(hints[action] || '');
-        $('#commentLabel').text(required ? 'Comment (Required)' : 'Comment (Optional)');
+        $('#commentLabel').text(action === 'direct' ? 'Reason (Required)' : (required ? 'Comment (Required)' : 'Comment (Optional)'));
         approvalActionModal.show();
     });
 
@@ -643,7 +663,14 @@ $(document).ready(function() {
             return;
         }
 
+        if (action === 'direct' && !comment) {
+            $('#approvalActionError').text('Enter a reason for direct final approval.').removeClass('d-none');
+            $('#approvalComment').trigger('focus');
+            return;
+        }
+
         var urlMap = {
+            direct: '/ajax/approval-requests/' + eid + '/approve',
             approve: '/ajax/approval-requests/' + eid + '/approve',
             reject: '/ajax/approval-requests/' + eid + '/reject',
             request_changes: '/ajax/approval-requests/' + eid + '/request-changes',
@@ -654,6 +681,8 @@ $(document).ready(function() {
         if (!url) return;
 
         var data = { comment: comment, _token: '{{ csrf_token() }}' };
+        if (action === 'direct') data.direct = 1;
+        if (action === 'approve' || action === 'direct') data.review_revision = $('#approvalAction').data('revision');
         if (action === 'return') data.target_level = returnLevel;
 
         $('#confirmApprovalAction').prop('disabled', true).text('Processing...');
@@ -672,14 +701,14 @@ $(document).ready(function() {
                         loadHistoricalApprovals();
                     }, 800);
                 } else {
-                    toastr.error(response.message || 'Action failed.');
+                    $('#approvalActionError').text(response.message || 'Refresh Pending Approvals and check the current stage.').removeClass('d-none');
                 }
             },
             error: function(xhr) {
-                toastr.error(xhr.responseJSON?.message || 'An error occurred.');
+                $('#approvalActionError').text(xhr.responseJSON?.message || 'Could not confirm this action. Check the approval timeline before retrying.').removeClass('d-none');
             },
             complete: function() {
-                $('#confirmApprovalAction').prop('disabled', false).text('Confirm');
+                $('#confirmApprovalAction').prop('disabled', false).text(action === 'direct' ? 'Confirm final approval' : 'Confirm');
             }
         });
     });
@@ -687,6 +716,7 @@ $(document).ready(function() {
     // ── Voucher Summary ────────────────────────────────────────────────────
     $(document).on('click', '#btnViewVoucherModal', function() {
         var rid = $(this).data('rid');
+        $('#voucherReadError').empty().addClass('d-none');
         $('#voucherLoading').show();
         $('#voucherContent').hide();
         voucherSummaryModal.show();
@@ -731,9 +761,10 @@ $(document).ready(function() {
                     voucherSummaryModal.hide();
                 }
             },
-            error: function() {
-                toastr.error('Failed to load voucher details');
-                voucherSummaryModal.hide();
+            error: function(xhr) {
+                $('#voucherContent').hide();
+                $('#voucherLoading').hide();
+                $('#voucherReadError').removeClass('d-none').text(xhr.responseJSON?.message || 'Unable to load voucher lines. Refresh Pending Approvals and reopen this voucher before approving.');
             }
         });
     });

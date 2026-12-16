@@ -214,7 +214,7 @@ class ReturnPostingService
 
         app(PaidOwnerReturnCorrectionService::class)->assertPayoutReady($return);
 
-        $lines = PaymentVoucherLine::where('entry_id', $voucher->id)->get();
+        $lines = $voucher->lines()->where('entry_id', $voucher->id)->get();
         $amount = round((float) $lines->sum('amount'), 2);
 
         if (abs($amount - round((float) $return->net_balance, 2)) > 0.005) {
@@ -254,7 +254,7 @@ class ReturnPostingService
      * @param PaymentVoucherHeader $voucher the rejected voucher
      */
     public function releaseVoucher(PaymentVoucherHeader $voucher): void {
-        $line = PaymentVoucherLine::where('entry_id', $voucher->id)->where('voucher_type', 'client_returns')->first();
+        $line = $voucher->lines()->where('entry_id', $voucher->id)->where('voucher_type', 'client_returns')->first();
 
         if ($line) {
             // The banking services charge taken when the voucher was created from Returns to Reconcile goes back with it

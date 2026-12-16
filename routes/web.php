@@ -1344,6 +1344,8 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::get('/payment/vouchers/{id}/details', [App\Http\Controllers\PaymentVouchersController::class, 'show'])->name('payment.vouchers.details');
     Route::get('/ajax/payment/vouchers/{id}/lines', [App\Http\Controllers\PaymentVouchersController::class, 'getVoucherLines'])->name('ajax.payment.vouchers.lines');
     Route::post('/ajax/payment/vouchers/{id}/lines/add', [App\Http\Controllers\PaymentVouchersController::class, 'addLine'])->name('ajax.payment.vouchers.lines.add');
+    Route::patch('/ajax/payment/vouchers/{id}/lines/{lineId}', [App\Http\Controllers\PaymentVouchersController::class, 'updateLine'])->name('ajax.payment.vouchers.lines.update')->whereNumber('lineId');
+    Route::patch('/ajax/payment/vouchers/{id}/payee', [App\Http\Controllers\PaymentVouchersController::class, 'updatePayee'])->name('ajax.payment.vouchers.payee.update');
     Route::delete('/ajax/payment/vouchers/lines/{lineId}/remove', [App\Http\Controllers\PaymentVouchersController::class, 'removeLine'])->name('ajax.payment.vouchers.lines.remove');
     Route::get('/ajax/payment/vouchers/approved-returns', [App\Http\Controllers\PaymentVouchersController::class, 'getApprovedReturns'])->name('ajax.payment.vouchers.approved-returns');
     Route::post('/payment/vouchers/create-return', [App\Http\Controllers\PaymentVouchersController::class, 'createReturnVoucher'])->name('payment.vouchers.create.return');

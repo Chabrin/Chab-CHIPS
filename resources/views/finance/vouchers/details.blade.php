@@ -73,6 +73,9 @@
                 <div class="d-flex align-items-center justify-content-between mb-2">
                     <h6 class="mb-0 text-muted">Voucher Details</h6>
                     <div class="d-flex align-items-center gap-2">
+                        @if($canEdit && $approval?->status === \App\Models\ApprovalRequest::STATUS_CHANGES_REQUESTED)
+                        <button type="button" class="btn btn-primary btn-sm" id="resubmitVoucherBtn" data-url="{{ route('ajax.approval-requests.resubmit', encrypt($approval->id)) }}" @disabled($approvalBlocker)>Resubmit for approval</button>
+                        @endif
                         @if($canCancel && !$cancelRefusal)
                         <button type="button" class="btn btn-outline-danger btn-sm d-flex align-items-center gap-1" data-bs-toggle="modal" data-bs-target="#cancelVoucherModal">
                             <span class="material-symbols-outlined" style="font-size:16px;">cancel</span> Cancel voucher and cheque
@@ -84,11 +87,19 @@
                     </div>
                 </div>
 
-                @if($lastDecision && in_array($voucher->voucher_status, ['Rejected', 'Pending'], true))
+                @if($approvalBlocker)
+                <div class="alert alert-warning py-2 mb-2" role="alert">{{ $approvalBlocker }}</div>
+                @endif
+
+                @if($lastDecision && ($voucher->voucher_status === 'Rejected' || $approval?->status === \App\Models\ApprovalRequest::STATUS_CHANGES_REQUESTED
+                    || ($lastDecision->action === 'returned' && $approval?->status === \App\Models\ApprovalRequest::STATUS_IN_PROGRESS)))
                 <div class="alert alert-warning py-2 mb-2" style="font-size:0.85rem;">
                     <strong>{{ ['rejected' => 'Rejected', 'changes_requested' => 'Sent back for changes', 'returned' => 'Sent back to the previous stage'][$lastDecision->action] ?? 'Not approved' }}</strong>
                     on {{ $lastDecision->action_on?->format('d/m/Y H:i') ?? '-' }}.
                     Reason: {{ $lastDecision->comment ?: 'No reason was written.' }}
+                    @if($voucher->is_printed && $approval?->status === \App\Models\ApprovalRequest::STATUS_CHANGES_REQUESTED)
+                    <div>To change a printed voucher, cancel it and its cheque, then create a replacement.</div>
+                    @endif
                 </div>
                 @endif
 
@@ -241,6 +252,52 @@
                 </div>
                 @endif
 
+                @if($canEdit)
+                <details class="card mb-3" id="voucherEditor">
+                    <summary class="card-header py-2">Edit voucher</summary>
+                    <div class="card-body">
+                        <div class="alert alert-danger py-2 d-none" id="voucherEditError" role="alert"></div>
+                        @if($voucher->hasEditablePayee())
+                        <form class="voucher-edit d-flex flex-wrap align-items-end gap-2 mb-3" method="post" action="{{ route('ajax.payment.vouchers.payee.update', encrypt($voucher->id)) }}">
+                            @csrf
+                            @method('PATCH')
+                            <label class="form-label mb-0">Payee name
+                                <input class="form-control form-control-sm" name="vendor_name" required maxlength="50" value="{{ $voucher->vendor_name }}">
+                            </label>
+                            <button type="submit" class="btn btn-outline-primary btn-sm">Save payee</button>
+                        </form>
+                        @endif
+                        @foreach($editableLines->concat([null]) as $line)
+                        <form class="voucher-edit row g-2 align-items-end border-top py-2" method="post"
+                            action="{{ $line ? route('ajax.payment.vouchers.lines.update', [encrypt($voucher->id), $line->id]) : route('ajax.payment.vouchers.lines.add', encrypt($voucher->id)) }}">
+                            @csrf
+                            @if($line)
+                                @method('PATCH')
+                            @endif
+                            <label class="col-md-4 mb-0">Description
+                                <input class="form-control form-control-sm" name="entry_description" required maxlength="250" value="{{ $line?->entry_description }}">
+                            </label>
+                            <label class="col-md-2 mb-0">Payee bank
+                                <input class="form-control form-control-sm" name="account_bank" maxlength="45" value="{{ $line?->account_bank }}">
+                            </label>
+                            <label class="col-md-2 mb-0">Payee account
+                                <input class="form-control form-control-sm" name="account_number" maxlength="30" value="{{ $line?->account_number }}">
+                            </label>
+                            <label class="col-md-2 mb-0">Amount (KES)
+                                <input class="form-control form-control-sm" name="amount" type="number" required min="0.01" step="0.01" value="{{ $line?->amount }}">
+                            </label>
+                            <div class="col-md-2 d-flex flex-wrap gap-1">
+                                <button type="submit" class="btn btn-outline-primary btn-sm">{{ $line ? 'Save line' : 'Add line' }}</button>
+                                @if($line)
+                                <button type="button" class="btn btn-outline-danger btn-sm remove-voucher-line" data-url="{{ route('ajax.payment.vouchers.lines.remove', $line->id) }}">Remove</button>
+                                @endif
+                            </div>
+                        </form>
+                        @endforeach
+                    </div>
+                </details>
+                @endif
+
                 <!-- Lines Table -->
                 <div class="card">
                     <div class="card-header card-no-border d-flex align-items-center justify-content-between py-2">
@@ -300,6 +357,40 @@
 @section('scripts')
 <script>
     $(document).ready(function() {
+        @if($canEdit)
+        const $voucherEditor = $('#voucherEditor');
+        $voucherEditor.prop('open', window.location.hash === '#voucherEditor');
+
+        function saveVoucherEdit($button, options, keepEditorOpen = true) {
+            $button.prop('disabled', true);
+            $('#voucherEditError').addClass('d-none');
+            $.ajax(options).done(function () {
+                window.location.hash = keepEditorOpen ? 'voucherEditor' : '';
+                window.location.reload();
+            }).fail(function (xhr) {
+                const body = xhr.responseJSON;
+                const message = body?.message || Object.values(body?.errors || {}).flat()[0] || 'The voucher could not be saved.';
+                $voucherEditor.prop('open', true);
+                $('#voucherEditError').text(message).removeClass('d-none');
+                $button.prop('disabled', false);
+            });
+        }
+
+        $('.voucher-edit').on('submit', function (event) {
+            event.preventDefault();
+            saveVoucherEdit($(this).find('button[type="submit"]'), {url: this.action, type: 'POST', data: $(this).serialize()});
+        });
+        $('.remove-voucher-line').on('click', function () {
+            if (window.confirm('Remove this voucher line?')) {
+                saveVoucherEdit($(this), {url: this.dataset.url, type: 'DELETE', data: {_token: @json(csrf_token())}});
+            }
+        });
+        $('#resubmitVoucherBtn').on('click', function () {
+            if (window.confirm('Send this voucher back through approval?')) {
+                saveVoucherEdit($(this), {url: this.dataset.url, type: 'POST', data: {_token: @json(csrf_token())}}, false);
+            }
+        });
+        @endif
 
         // Info icon toggle
         $('#toggleInfoBtn').on('click', function() {
@@ -394,7 +485,9 @@
             });
         }
 
+        @unless($ownershipIssue)
         loadLines();
+        @endunless
 
         @if($canCancel && !$cancelRefusal)
         $('#confirmCancelBtn').on('click', function () {
