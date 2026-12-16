@@ -116,10 +116,14 @@ class TenantExitReviewTest extends TestCase
         $this->assertStringNotContainsString('Publish New Version', $html);
         $this->assertStringNotContainsString('Client Returns Approval', $html);
 
+        (require base_path('database/migrations/2026_01_23_115917_create_notifications_table.php'))->up();
+        (require base_path('database/migrations/2026_12_01_100000_add_workflow_assignments_to_notifications.php'))->up();
         $review = $this->submit($service);
+        $this->assertEquals(2, DB::table('notifications')->whereNull('resolved_at')->sole()->notifiable_id);
         $service->decide($review, User::find(2), ['revision' => 1, 'stage' => TenantExitReview::ZONE_MANAGER, 'action' => 'approve']);
         $review->refresh();
         $this->assertSame(TenantExitReview::AUDITOR, $review->stage);
+        $this->assertEquals(3, DB::table('notifications')->whereNull('resolved_at')->sole()->notifiable_id);
         $this->assertFalse($service->canDecide($review, User::find(7)));
         $this->assertFalse($service->canReconcile(User::find(7)));
     }

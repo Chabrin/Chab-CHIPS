@@ -65,6 +65,9 @@
 <div class="page-body" style="padding-top:10px;">
 <div class="container-fluid">
 
+    @if(!auth()->user()->isAbleTo(\App\Models\PaymentVoucherHeader::CREATE_PERMISSION))
+        <div class="alert alert-info" role="status">Your role cannot add entries or create manual payment vouchers. Ask your administrator to check Create Payment Vouchers access.</div>
+    @endif
     {{-- Page title --}}
     <div class="d-flex align-items-center justify-content-between mb-3">
         <h6 class="mb-0">Create Payment Voucher</h6>

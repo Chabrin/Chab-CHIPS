@@ -3,517 +3,294 @@
 namespace App\Http\Controllers;
 
 use App\Models\Ticket;
-use App\Models\TicketReply;
 use App\Models\TicketAttachment;
-use App\Models\TicketActivity;
-use App\Models\User;
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
+use App\Models\TicketReply;
+use App\Services\SupportClock;
+use App\Services\TicketSupport as Support;
+use Illuminate\Contracts\Encryption\DecryptException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 class TicketController extends Controller
 {
-    // ═══════════════════════════════════════════════════════════════
-    //  SHARED CONSTANTS
-    // ═══════════════════════════════════════════════════════════════
+    const TYPES = ['System bug', 'Data discrepancy', 'Access and permissions', 'Performance', 'Feature request', 'Enhancement', 'Configuration', 'Report request', 'User assistance', 'Outage'];
 
-    private const CATEGORIES = [
-        'Technical Issue',
-        'Billing & Payments',
-        'Account Access',
-        'Feature Request',
-        'Data / Reports',
-        'General Enquiry',
-        'Other',
-    ];
+    const STAGES = ['Under review', 'In progress', 'Awaiting information', 'Testing', 'Awaiting deployment', 'Resolved', 'Deferred', 'Declined'];
 
-    // ═══════════════════════════════════════════════════════════════
-    //  USER-FACING — My Tickets list
-    // ═══════════════════════════════════════════════════════════════
+    const FILES = ['attachments' => 'nullable|array|max:5', 'attachments.*' => 'file|max:5120|mimes:jpg,jpeg,png,webp,pdf,docx,xlsx,txt,csv'];
 
-    /**
-     * GET /tickets
-     * Show the authenticated user's own tickets.
-     */
-    public function myTickets(Request $request)
+    private function access(bool $admin)
     {
-        $query = Ticket::where('user_id', Auth::id())
-            ->withCount('replies')
-            ->withCount(['replies as unread_user_count' => function ($q) {
-                $q->where('sender_role', 'admin')
-                  ->where('is_internal_note', false)
-                  ->where('read_by_user', false);
-            }])
-            ->latest('updated_at');
-
-        if ($request->filled('search')) {
-            $query->where(function ($q) use ($request) {
-                $q->where('subject', 'like', '%' . $request->search . '%')
-                  ->orWhere('ticket_number', 'like', '%' . $request->search . '%');
-            });
-        }
-
-        if ($request->filled('status')) {
-            $query->where('status', $request->status);
-        }
-
-        $tickets = $query->paginate(15);
-
-        return view('tickets.my', compact('tickets'));
+        abort_unless(! auth()->user()?->block && auth()->user()?->hasRole($admin ? Support::TEAM : Support::CLIENT), 403);
     }
 
-    // ═══════════════════════════════════════════════════════════════
-    //  USER-FACING — Create ticket
-    // ═══════════════════════════════════════════════════════════════
+    private function ticket($id, $admin = false, $lock = false)
+    {
+        $this->access($admin);
+        try {
+            $key = decrypt($id);
+        } catch (DecryptException) {
+            abort(404);
+        }
+        $t = Ticket::when($lock, fn ($q) => $q->lockForUpdate())->findOrFail($key);
+        abort_unless($admin || $t->user_id == auth()->id() || auth()->user()->hasRole('directors'), 403);
 
-    /**
-     * GET /tickets/create
-     */
+        return $t;
+    }
+
+    private function listing($admin, $export = false)
+    {
+        $this->access($admin);
+        $all = $admin || (auth()->user()->hasRole('directors') && request('queue') === 'all');
+        $base = Ticket::with('user', 'assignedTo')->when(! $all, fn ($q) => $q->where('user_id', auth()->id()));
+        $stats = (clone $base)->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status');
+        if ($admin) {
+            match (request('queue')) {
+                'mine' => $base->where('assigned_to', auth()->id()),
+                'unassigned' => $base->whereNull('assigned_to')->whereIn('status', ['open', 'in_progress']),
+                'overdue' => Support::overdue($base),
+                default => null
+            };
+        }
+        foreach (['priority', 'status', 'module', 'category', 'stage', 'assigned_to'] as $key) {
+            if (request()->filled($key)) {
+                $value = request()->string($key)->toString();
+                if ($key === 'stage') {
+                    $legacy = array_search($value, Ticket::LEGACY_STAGES, true);
+                    $base->where(function ($query) use ($value, $legacy) {
+                        $query->where('stage', $value);
+                        if ($legacy !== false) {
+                            $query->orWhere(fn ($old) => $old->whereNull('stage')->where('status', $legacy));
+                        }
+                    });
+                } else {
+                    $base->where($key, $value);
+                }
+            }
+        }
+        if ($term = request()->string('search')->trim()->toString()) {
+            $base->where(fn ($q) => $q->where('subject', 'ilike', "%$term%")->orWhere('ticket_number', 'ilike', "%$term%"));
+        }
+        $base->latest('updated_at');
+        if ($export) {
+            return response()->streamDownload(function () use ($base) {
+                $f = fopen('php://output', 'w');
+                fputcsv($f, ['Ticket', 'Subject', 'Module', 'Category', 'Priority', 'Stage', 'Developer', 'Created', 'First response', 'Resolved', 'Due']);
+                foreach ($base->lazy() as $t) {
+                    fputcsv($f, array_map(fn ($v) => preg_match('/^\s*[=+@-]/', (string) $v) ? "'".$v : $v, [$t->ticket_number, $t->subject, $t->module, $t->category, $t->priority, $t->stage ?? $t->status, $t->assignedTo?->name, $t->created_at, $t->answered_at, $t->resolved_at, $t->resolution_due]));
+                }
+                fclose($f);
+            }, 'support.csv');
+        }
+        $tickets = $base->paginate(20)->withQueryString();
+        $team = $admin ? Support::team()->orderBy('name')->get() : [];
+
+        return view('tickets.queue', compact('tickets', 'stats', 'admin', 'team'));
+    }
+
+    public function myTickets()
+    {
+        return $this->listing(false);
+    }
+
+    public function adminIndex()
+    {
+        return $this->listing(true);
+    }
+
+    public function adminExport()
+    {
+        return $this->listing(true, true);
+    }
+
     public function create()
     {
-        $categories = self::CATEGORIES;
-        return view('tickets.create', compact('categories'));
+        $this->access(false);
+
+        return view('tickets.create', ['categories' => self::TYPES]);
     }
 
-    /**
-     * POST /tickets
-     */
-    public function store(Request $request)
+    private function files($t, $reply = null)
     {
-        $request->validate([
-            'subject'        => 'required|string|max:150',
-            'category'       => 'required|string|in:' . implode(',', self::CATEGORIES),
-            'description'    => 'required|string|max:3000',
-            'priority'       => 'required|in:low,medium,high,urgent',
-            'attachments'    => 'nullable|array|max:5',
-            'attachments.*'  => 'file|max:5120|mimes:jpg,jpeg,png,gif,pdf,doc,docx,xls,xlsx,txt,zip,csv',
-        ]);
-
-        $ticket = Ticket::create([
-            'ticket_number' => $this->generateTicketNumber(),
-            'user_id'       => Auth::id(),
-            'subject'       => $request->subject,
-            'category'      => $request->category,
-            'description'   => $request->description,
-            'priority'      => $request->priority,
-            'status'        => 'open',
-        ]);
-
-        // Handle attachments
-        if ($request->hasFile('attachments')) {
-            foreach ($request->file('attachments') as $file) {
-                $this->storeAttachment($file, $ticket->id, null);
-            }
+        foreach (request()->file('attachments', []) as $file) {
+            $path = $file->store('tickets/'.$t->id, 'local');
+            throw_unless($path, \RuntimeException::class, 'File storage failed');
+            $t->attachments()->create(['reply_id' => $reply?->id, 'path' => $path, 'original_name' => Str::limit($file->getClientOriginalName(), 240), 'mime_type' => $file->getMimeType(), 'size' => $file->getSize()]);
         }
-
-        // Activity log
-        $this->logActivity($ticket, 'Ticket created by ' . Auth::user()->name);
-
-        // return response()->json([
-        //     'success'  => true,
-        //     'message'  => 'Ticket #' . $ticket->ticket_number . ' submitted. Our team will get back to you shortly.',
-        //     'redirect' => route('tickets.show', $ticket->encrypted_id),
-        // ]);
-
-        // return redirect()->route('tickets.show', $ticket->encrypted_id)->with('success', 'Ticket submitted successfully.');
-        return redirect()->route('tickets.my')->with('success', 'Ticket submitted successfully. You can view it in your ticket list.');
     }
 
-    // ═══════════════════════════════════════════════════════════════
-    //  USER-FACING — View single ticket (user's view)
-    // ═══════════════════════════════════════════════════════════════
-
-    /**
-     * GET /tickets/{encryptedId}
-     */
-    public function show(string $encryptedId)
+    private function log($t, $event)
     {
-        $ticket = $this->resolveTicket($encryptedId);
-
-        // Ensure the authenticated user owns this ticket
-        abort_if($ticket->user_id !== Auth::id(), 403);
-
-        $ticket->load([
-            'user',
-            'assignedTo',
-            'replies' => fn ($q) => $q->where('is_internal_note', false)->with('sender', 'attachments')->orderBy('created_at'),
-            'attachments',
-        ]);
-
-        $adminUsers = User::orderBy('name')->get();
-
-        return view('tickets.show', compact('ticket', 'adminUsers'));
+        $t->activities()->create(['user_id' => auth()->id(), 'description' => $event]);
     }
 
-    /**
-     * POST /tickets/{encryptedId}/reply  (user reply)
-     */
-    public function reply(Request $request, string $encryptedId)
+    public function store()
     {
-        $ticket = $this->resolveTicket($encryptedId);
-        abort_if($ticket->user_id !== Auth::id(), 403);
-        abort_if($ticket->status === 'closed', 403, 'This ticket is closed.');
+        $this->access(false);
+        $data = request()->validate(self::FILES + ['subject' => 'required|string|max:150', 'module' => 'required|string|max:150', 'category' => 'required|in:'.implode(',', self::TYPES), 'priority' => 'required|in:low,medium,high,urgent', 'description' => 'required|string|max:3000']);
 
-        $request->validate([
-            'body'           => 'required|string|max:5000',
-            'attachments'    => 'nullable|array|max:5',
-            'attachments.*'  => 'file|max:5120|mimes:jpg,jpeg,png,gif,pdf,doc,docx,xls,xlsx,txt,zip,csv',
-        ]);
+        return DB::transaction(function () use ($data) {
+            unset($data['attachments']);
+            $t = new Ticket;
+            $t->forceFill($data + ['ticket_number' => 'TKT-'.date('Y').'-'.strtoupper(bin2hex(random_bytes(5))), 'user_id' => auth()->id(), 'status' => 'open', 'stage' => 'New', 'created_at' => now()]);
+            SupportClock::deadlines($t);
+            $t->save();
+            $this->files($t);
+            $this->log($t, 'Submitted');
+            Support::alert($t, 'New request', false, true);
 
-        $reply = TicketReply::create([
-            'ticket_id'       => $ticket->id,
-            'sender_id'       => Auth::id(),
-            'sender_role'     => 'user',
-            'body'            => $request->body,
-            'is_internal_note'=> false,
-            'read_by_admin'   => false,
-            'read_by_user'    => true,
-        ]);
-
-        if ($request->hasFile('attachments')) {
-            foreach ($request->file('attachments') as $file) {
-                $this->storeAttachment($file, $ticket->id, $reply->id);
-            }
-        }
-
-        // If ticket was resolved, reopen it when the user replies
-        if ($ticket->status === 'resolved') {
-            $ticket->update(['status' => 'in_progress']);
-            $this->logActivity($ticket, 'Status changed to In Progress (user replied after resolved)');
-        }
-
-        $ticket->touch();
-        $this->logActivity($ticket, Auth::user()->name . ' sent a reply');
-
-        return response()->json(['success' => true, 'message' => 'Reply sent.']);
+            return redirect()->route('tickets.show', $t->encrypted_id);
+        });
     }
 
-    /**
-     * POST /tickets/{encryptedId}/mark-read
-     */
-    public function markRead(string $encryptedId)
+    private function detail($id, $admin)
     {
-        $ticket = $this->resolveTicket($encryptedId);
-        abort_if($ticket->user_id !== Auth::id(), 403);
+        $t = $this->ticket($id, $admin);
+        $t->load(['user', 'assignedTo', 'attachments' => fn ($q) => $q->whereNull('reply_id'), 'replies' => fn ($q) => $q->when(! $admin, fn ($r) => $r->where('is_internal_note', false))->with('sender', 'attachments')]);
+        $team = $admin ? Support::team()->orderBy('name')->get() : [];
 
-        TicketReply::where('ticket_id', $ticket->id)
-            ->where('sender_role', 'admin')
-            ->where('read_by_user', false)
-            ->update(['read_by_user' => true]);
+        return view('tickets.detail', compact('admin', 't', 'team'));
+    }
+
+    public function show($encryptedId)
+    {
+        return $this->detail($encryptedId, false);
+    }
+
+    public function adminShow($encryptedId)
+    {
+        return $this->detail($encryptedId, true);
+    }
+
+    public function markRead($encryptedId)
+    {
+        $t = $this->ticket($encryptedId);
+        abort_unless($t->user_id == auth()->id(), 403);
+        $t->replies()->where('is_internal_note', false)->update(['read_by_user' => true]);
 
         return response()->json(['ok' => true]);
     }
 
-    // ═══════════════════════════════════════════════════════════════
-    //  ADMIN — Ticket index
-    // ═══════════════════════════════════════════════════════════════
-
-    /**
-     * GET /admin/tickets
-     */
-    public function adminIndex(Request $request)
+    public function adminAssign($encryptedId)
     {
-        $query = Ticket::with('user', 'assignedTo')
-            ->withCount('replies')
-            ->withCount(['replies as unread_admin_count' => function ($q) {
-                $q->where('sender_role', 'user')->where('read_by_admin', false);
-            }])
-            ->latest('updated_at');
-
-        if ($request->filled('search')) {
-            $query->where(function ($q) use ($request) {
-                $q->where('subject', 'like', '%' . $request->search . '%')
-                  ->orWhere('ticket_number', 'like', '%' . $request->search . '%')
-                  ->orWhereHas('user', fn ($u) => $u->where('name', 'like', '%' . $request->search . '%'));
-            });
-        }
-
-        if ($request->filled('status'))      $query->where('status', $request->status);
-        if ($request->filled('priority'))    $query->where('priority', $request->priority);
-        if ($request->filled('category'))    $query->where('category', $request->category);
-
-        if ($request->filled('assigned_to')) {
-            if ($request->assigned_to === 'unassigned') {
-                $query->whereNull('assigned_to');
-            } else {
-                $query->where('assigned_to', $request->assigned_to);
+        return DB::transaction(function () use ($encryptedId) {
+            $t = $this->ticket($encryptedId, true, true);
+            abort_if(in_array($t->status, ['closed', 'resolved']), 409);
+            $data = request()->validate(['assigned_to' => 'required|integer', 'priority' => 'required|in:low,medium,high,urgent']);
+            abort_unless(auth()->user()->hasRole('support_lead') || (! $t->assigned_to && $data['assigned_to'] == auth()->id() && $data['priority'] === $t->priority), 403);
+            $user = Support::team()->lockForUpdate()->findOrFail($data['assigned_to']);
+            if ($t->priority !== $data['priority']) {
+                $t->priority = $data['priority'];
+                SupportClock::deadlines($t);
+                $t->escalated_at = null;
             }
-        }
-
-        $tickets    = $query->paginate(20);
-        $adminUsers = User::orderBy('name')->get();
-        $categories = self::CATEGORIES;
-        $stats      = [
-            'open'        => Ticket::where('status', 'open')->count(),
-            'in_progress' => Ticket::where('status', 'in_progress')->count(),
-            'resolved'    => Ticket::where('status', 'resolved')->count(),
-            'closed'      => Ticket::where('status', 'closed')->count(),
-        ];
-
-        return view('tickets.index', compact('tickets', 'adminUsers', 'categories', 'stats'));
-    }
-
-    /**
-     * GET /admin/tickets/export  (simple CSV)
-     */
-    public function adminExport(Request $request)
-    {
-        $query = Ticket::with('user', 'assignedTo')->latest();
-
-        if ($request->filled('status'))   $query->where('status', $request->status);
-        if ($request->filled('priority')) $query->where('priority', $request->priority);
-
-        $tickets = $query->get();
-
-        $headers = [
-            'Content-Type'        => 'text/csv',
-            'Content-Disposition' => 'attachment; filename="tickets_' . now()->format('Ymd_His') . '.csv"',
-        ];
-
-        $callback = function () use ($tickets) {
-            $handle = fopen('php://output', 'w');
-            fputcsv($handle, ['Ticket #', 'Subject', 'Category', 'Priority', 'Status', 'Submitted By', 'Assigned To', 'Replies', 'Created', 'Updated']);
-            foreach ($tickets as $t) {
-                fputcsv($handle, [
-                    $t->ticket_number,
-                    $t->subject,
-                    $t->category,
-                    $t->priority,
-                    $t->status,
-                    $t->user->name ?? '',
-                    $t->assignedTo->name ?? '',
-                    $t->replies_count ?? 0,
-                    $t->created_at->format('d M Y H:i'),
-                    $t->updated_at->format('d M Y H:i'),
-                ]);
+            $t->assigned_to = $user->id;
+            if ($t->status === 'open') {
+                $t->status = 'in_progress';
+                $t->stage = 'Under review';
             }
-            fclose($handle);
-        };
+            $t->save();
+            $this->log($t, "Assigned to #$user->id · $t->priority");
+            Support::alert($t, 'Assigned');
+            Support::alert($t, 'Developer assigned', true);
 
-        return response()->streamDownload($callback, 'tickets.csv', $headers);
+            return back();
+        });
     }
 
-    // ═══════════════════════════════════════════════════════════════
-    //  ADMIN — View & handle a single ticket
-    // ═══════════════════════════════════════════════════════════════
-
-    /**
-     * GET /admin/tickets/{encryptedId}
-     */
-    public function adminShow(string $encryptedId)
+    public function reply($encryptedId)
     {
-        $ticket = $this->resolveTicket($encryptedId);
-
-        $ticket->load([
-            'user',
-            'assignedTo',
-            'replies'     => fn ($q) => $q->with('sender', 'attachments')->orderBy('created_at'),
-            'attachments',
-            'activities'  => fn ($q) => $q->latest()->limit(20),
-        ]);
-
-        // Mark user messages as read by admin
-        TicketReply::where('ticket_id', $ticket->id)
-            ->where('sender_role', 'user')
-            ->where('read_by_admin', false)
-            ->update(['read_by_admin' => true]);
-
-        $adminUsers = User::orderBy('name')->get();
-
-        return view('tickets.admin.show', compact('ticket', 'adminUsers'));
+        return $this->updateThread($encryptedId, false);
     }
 
-    /**
-     * POST /admin/tickets/{encryptedId}/reply  (admin reply)
-     */
-    public function adminReply(Request $request, string $encryptedId)
+    public function adminReply($encryptedId)
     {
-        $ticket = $this->resolveTicket($encryptedId);
-        abort_if($ticket->status === 'closed', 403, 'This ticket is closed.');
+        return $this->updateThread($encryptedId, true);
+    }
 
-        $request->validate([
-            'body'             => 'required|string|max:10000',
-            'is_internal_note' => 'nullable|boolean',
-            'change_status'    => 'nullable|in:in_progress,resolved',
-            'attachments'      => 'nullable|array|max:5',
-            'attachments.*'    => 'file|max:5120|mimes:jpg,jpeg,png,gif,pdf,doc,docx,xls,xlsx,txt,zip,csv',
-        ]);
+    public function adminUpdateStatus($encryptedId)
+    {
+        return $this->updateThread($encryptedId, true);
+    }
 
-        $isNote = (bool) $request->is_internal_note;
-
-        $reply = TicketReply::create([
-            'ticket_id'        => $ticket->id,
-            'sender_id'        => Auth::id(),
-            'sender_role'      => 'admin',
-            'body'             => $request->body,
-            'is_internal_note' => $isNote,
-            'read_by_admin'    => true,
-            'read_by_user'     => false,
-        ]);
-
-        if ($request->hasFile('attachments')) {
-            foreach ($request->file('attachments') as $file) {
-                $this->storeAttachment($file, $ticket->id, $reply->id);
+    private function updateThread($id, $admin)
+    {
+        return DB::transaction(function () use ($id, $admin) {
+            $t = $this->ticket($id, $admin, true);
+            abort_if($t->isClosed(), 409);
+            abort_unless($admin ? ($t->assigned_to == auth()->id() || auth()->user()->hasRole('support_lead')) : $t->user_id == auth()->id(), 403);
+            $note = $admin && request()->boolean('internal');
+            $confirm = ! $admin && request()->boolean('confirm');
+            request()->validate(self::FILES + ['body' => $confirm ? 'nullable|string|max:5000' : 'required|string|max:5000', 'technical' => 'nullable|string|max:10000', 'stage' => 'nullable|in:'.implode(',', self::STAGES)]);
+            $stage = null;
+            if ($admin) {
+                if (request()->filled('technical')) {
+                    $t->technical = request('technical');
+                }
+                if (! $note) {
+                    $t->answered_at ??= now();
+                    $stage = request('stage');
+                    abort_if($stage && $t->isResolved(), 409);
+                    if ($stage === 'Resolved') {
+                        abort_unless($t->stage === 'Awaiting deployment', 422);
+                        request()->validate(['deployed' => 'accepted'], ['deployed.accepted' => 'Confirm deployment before resolving this ticket.']);
+                        $t->resolved_at = now();
+                    }
+                }
+            } elseif ($confirm) {
+                abort_unless($t->isResolved(), 409);
+                request()->validate(['attachments' => 'prohibited', 'body' => 'prohibited']);
+                $stage = 'Closed';
+            } elseif ($t->isResolved() || in_array($t->stage, ['Awaiting information', 'Declined'])) {
+                $stage = $t->isResolved() ? 'Reopened' : 'In progress';
+                $t->resolved_at = null;
+                $t->escalated_at = null;
             }
+            if ($stage) {
+                if (in_array($stage, ['Awaiting information', 'Deferred', 'Declined'])) {
+                    $t->paused_at ??= now();
+                } elseif ($t->paused_at) {
+                    SupportClock::resume($t);
+                }
+                if ($stage === 'Reopened') {
+                    SupportClock::deadlines($t, true);
+                }
+                $t->stage = $stage;
+                $t->status = match ($stage) {
+                    'Resolved' => 'resolved','Closed' => 'closed',default => 'in_progress'
+                };
+            }
+            $t->updated_at = now();
+            $t->save();
+            $reply = $t->replies()->create(['sender_id' => auth()->id(), 'sender_role' => $admin ? 'admin' : 'user', 'is_internal_note' => $note, 'body' => $confirm ? 'Resolution confirmed' : request('body'), 'read_by_user' => ! $admin, 'read_by_admin' => $admin]);
+            $this->files($t, $reply);
+            $event = $note ? 'Internal note' : ($stage ?? 'New reply');
+            $this->log($t, $event);
+            if (! $note) {
+                Support::alert($t, $event, $admin);
+            }
+
+            return back();
+        });
+    }
+
+    public function downloadAttachment($encryptedId)
+    {
+        try {
+            $key = decrypt($encryptedId);
+        } catch (DecryptException) {
+            abort(404);
+        }
+        $a = TicketAttachment::findOrFail($key);
+        $admin = auth()->user()->hasRole(Support::TEAM);
+        $this->ticket(encrypt($a->ticket_id), $admin);
+        if (! $admin && $a->reply_id) {
+            abort_unless(TicketReply::whereKey($a->reply_id)->where('is_internal_note', false)->exists(), 403);
         }
 
-        // Optionally change status on reply
-        $newStatus = null;
-        if ($request->filled('change_status') && !$isNote) {
-            $newStatus = $request->change_status;
-            $ticket->update(['status' => $newStatus]);
-            $this->logActivity($ticket, 'Status changed to ' . ucwords(str_replace('_', ' ', $newStatus)) . ' by ' . Auth::user()->name);
-        }
+        abort_unless(Storage::disk('local')->exists($a->path), 404);
 
-        $ticket->touch();
-
-        $action = $isNote ? 'added an internal note' : 'sent a reply';
-        $this->logActivity($ticket, Auth::user()->name . ' ' . $action);
-
-        return response()->json(['success' => true, 'message' => $isNote ? 'Internal note added.' : 'Reply sent.']);
-    }
-
-    /**
-     * PATCH /admin/tickets/{encryptedId}/status
-     * Quick status change (Mark Resolved / Close Ticket buttons).
-     */
-    public function adminUpdateStatus(Request $request, string $encryptedId)
-    {
-        $request->validate(['status' => 'required|in:open,in_progress,resolved,closed']);
-
-        $ticket = $this->resolveTicket($encryptedId);
-        $old    = $ticket->status;
-        $ticket->update(['status' => $request->status]);
-
-        // Auto-system reply on close/resolve
-        if (in_array($request->status, ['closed', 'resolved'])) {
-            $messages = [
-                'closed'   => 'This ticket has been closed. If you need further assistance, please open a new ticket.',
-                'resolved' => 'This ticket has been marked as resolved. If the issue persists, you can reply to reopen it.',
-            ];
-            TicketReply::create([
-                'ticket_id'        => $ticket->id,
-                'sender_id'        => null,
-                'sender_role'      => 'system',
-                'body'             => $messages[$request->status],
-                'is_internal_note' => false,
-                'read_by_admin'    => true,
-                'read_by_user'     => false,
-            ]);
-        }
-
-        $this->logActivity($ticket, 'Status changed from ' . $old . ' to ' . $request->status . ' by ' . Auth::user()->name);
-
-        return response()->json(['success' => true, 'message' => 'Ticket status updated to ' . ucwords(str_replace('_', ' ', $request->status)) . '.']);
-    }
-
-    /**
-     * PATCH /admin/tickets/{encryptedId}/assign
-     * Update assignment and/or priority.
-     */
-    public function adminAssign(Request $request, string $encryptedId)
-    {
-        $request->validate([
-            'assigned_to' => 'nullable|exists:users,id',
-            'priority'    => 'required|in:low,medium,high,urgent',
-        ]);
-
-        $ticket = $this->resolveTicket($encryptedId);
-
-        $oldAssignee = $ticket->assigned_to;
-        $oldPriority = $ticket->priority;
-
-        $ticket->update([
-            'assigned_to' => $request->assigned_to ?: null,
-            'priority'    => $request->priority,
-        ]);
-
-        if ($oldAssignee != $request->assigned_to) {
-            $assigneeName = $request->assigned_to
-                ? (User::find($request->assigned_to)->name ?? 'Unknown')
-                : 'Unassigned';
-            $this->logActivity($ticket, 'Ticket assigned to ' . $assigneeName . ' by ' . Auth::user()->name);
-        }
-
-        if ($oldPriority !== $request->priority) {
-            $this->logActivity($ticket, 'Priority changed to ' . $request->priority . ' by ' . Auth::user()->name);
-        }
-
-        // Auto set to in_progress when first assigned
-        if (!$oldAssignee && $request->assigned_to && $ticket->status === 'open') {
-            $ticket->update(['status' => 'in_progress']);
-            $this->logActivity($ticket, 'Status auto-changed to In Progress on assignment');
-        }
-
-        return response()->json(['success' => true, 'message' => 'Assignment updated.']);
-    }
-
-    // ═══════════════════════════════════════════════════════════════
-    //  SHARED — Download attachment
-    // ═══════════════════════════════════════════════════════════════
-
-    /**
-     * GET /tickets/attachments/{encryptedId}/download
-     */
-    public function downloadAttachment(string $encryptedId)
-    {
-        $attachment = TicketAttachment::where(
-            'id', decrypt($encryptedId)
-        )->firstOrFail();
-
-        // Check access: user must own the ticket, or be admin
-        $ticket = $attachment->ticket;
-        $isOwner = $ticket->user_id === Auth::id();
-        $isAdmin = Auth::user()->is_admin;
-
-        abort_if(!$isOwner && !$isAdmin, 403);
-
-        abort_if(!Storage::disk('private')->exists($attachment->path), 404);
-
-        return Storage::disk('private')->download($attachment->path, $attachment->original_name);
-    }
-
-    // ═══════════════════════════════════════════════════════════════
-    //  PRIVATE HELPERS
-    // ═══════════════════════════════════════════════════════════════
-
-    private function resolveTicket(string $encryptedId): Ticket
-    {
-        return Ticket::findOrFail(decrypt($encryptedId));
-    }
-
-    private function generateTicketNumber(): string
-    {
-        $prefix = 'TKT-' . date('Y');
-        $last   = Ticket::where('ticket_number', 'like', $prefix . '-%')
-                        ->orderByDesc('id')
-                        ->value('ticket_number');
-
-        $seq = $last ? ((int) substr($last, -5)) + 1 : 1;
-        return $prefix . '-' . str_pad($seq, 5, '0', STR_PAD_LEFT);
-    }
-
-    private function storeAttachment($file, int $ticketId, ?int $replyId): void
-    {
-        $path = $file->store('tickets/' . $ticketId, 'private');
-
-        TicketAttachment::create([
-            'ticket_id'     => $ticketId,
-            'reply_id'      => $replyId,
-            'original_name' => $file->getClientOriginalName(),
-            'path'          => $path,
-            'mime_type'     => $file->getMimeType(),
-            'size'          => $file->getSize(),
-        ]);
-    }
-
-    private function logActivity(Ticket $ticket, string $description): void
-    {
-        TicketActivity::create([
-            'ticket_id'   => $ticket->id,
-            'user_id'     => Auth::id(),
-            'description' => $description,
-        ]);
+        return Storage::disk('local')->download($a->path, $a->original_name, ['Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff']);
     }
 }

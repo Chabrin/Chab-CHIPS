@@ -31,6 +31,7 @@ class ApprovalRequestLog extends Model
 
     const ACTION_SUBMITTED = 'submitted';
     const ACTION_APPROVED = 'approved';
+    const ACTION_DIRECT_APPROVAL = 'approved_directly';
     const ACTION_REJECTED = 'rejected';
     const ACTION_CHANGES_REQUESTED = 'changes_requested';
     const ACTION_RETURNED = 'returned';
@@ -75,6 +76,7 @@ class ApprovalRequestLog extends Model
         return match($this->action) {
             self::ACTION_SUBMITTED => 'Submitted for Approval',
             self::ACTION_APPROVED => 'Approved',
+            self::ACTION_DIRECT_APPROVAL => 'Direct final approval',
             self::ACTION_REJECTED => 'Rejected',
             self::ACTION_CHANGES_REQUESTED => 'Changes Requested',
             self::ACTION_RETURNED => 'Returned to Level ' . $this->returned_to_level,
@@ -87,7 +89,7 @@ class ApprovalRequestLog extends Model
     {
         return match($this->action) {
             self::ACTION_SUBMITTED, self::ACTION_RESUBMITTED => 'bg-info',
-            self::ACTION_APPROVED => 'bg-success',
+            self::ACTION_APPROVED, self::ACTION_DIRECT_APPROVAL => 'bg-success',
             self::ACTION_REJECTED => 'bg-danger',
             self::ACTION_CHANGES_REQUESTED => 'bg-warning',
             self::ACTION_RETURNED => 'bg-secondary',

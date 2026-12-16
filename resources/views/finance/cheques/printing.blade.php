@@ -12,6 +12,9 @@
 @section('content')
 <div class="page-body" style="padding-top:10px;">
     <div class="container-fluid">
+        @if(session('error'))
+            <div role="alert" class="alert alert-warning">{{ session('error') }}</div>
+        @endif
         <div class="row">
             <div class="col-sm-12">
 

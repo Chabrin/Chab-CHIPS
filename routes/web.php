@@ -110,7 +110,11 @@ Route::middleware(['auth', 'onelogin', 'acess_checker'])->group(function () {
     )->middleware('throttle:30,1')
         ->name('staff-messaging.conversations.store');
     // Notifications
+    Route::post('/notifications/{id}/unread', [App\Http\Controllers\NotificationController::class, 'markUnread'])->name('notifications.mark-unread');
+    Route::post('/notifications/archive', [App\Http\Controllers\NotificationController::class, 'archive'])->name('notifications.archive');
+    Route::get('/notifications/center', [App\Http\Controllers\NotificationController::class, 'center'])->name('notifications.center');
     Route::get('/notifications/feed', [App\Http\Controllers\NotificationController::class, 'feed'])->name('notifications.feed');
+    Route::get('/notifications/inbox', [App\Http\Controllers\NotificationController::class, 'inbox'])->name('notifications.inbox');
     Route::get('/notifications', [App\Http\Controllers\NotificationController::class, 'index'])->name('notifications.index');
     Route::get('/notifications/unread-count', [App\Http\Controllers\NotificationController::class, 'getUnreadCount'])->name('notifications.unread-count');
     Route::get('/notifications/{id}', [App\Http\Controllers\NotificationController::class, 'show'])->name('notifications.show');
@@ -1381,6 +1385,8 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::get('/payment/vouchers/{id}/details', [App\Http\Controllers\PaymentVouchersController::class, 'show'])->name('payment.vouchers.details');
     Route::get('/ajax/payment/vouchers/{id}/lines', [App\Http\Controllers\PaymentVouchersController::class, 'getVoucherLines'])->name('ajax.payment.vouchers.lines');
     Route::post('/ajax/payment/vouchers/{id}/lines/add', [App\Http\Controllers\PaymentVouchersController::class, 'addLine'])->name('ajax.payment.vouchers.lines.add');
+    Route::patch('/ajax/payment/vouchers/{id}/lines/{lineId}', [App\Http\Controllers\PaymentVouchersController::class, 'updateLine'])->name('ajax.payment.vouchers.lines.update')->whereNumber('lineId');
+    Route::patch('/ajax/payment/vouchers/{id}/payee', [App\Http\Controllers\PaymentVouchersController::class, 'updatePayee'])->name('ajax.payment.vouchers.payee.update');
     Route::delete('/ajax/payment/vouchers/lines/{lineId}/remove', [App\Http\Controllers\PaymentVouchersController::class, 'removeLine'])->name('ajax.payment.vouchers.lines.remove');
     Route::get('/ajax/payment/vouchers/approved-returns', [App\Http\Controllers\PaymentVouchersController::class, 'getApprovedReturns'])->name('ajax.payment.vouchers.approved-returns');
     Route::post('/payment/vouchers/create-return', [App\Http\Controllers\PaymentVouchersController::class, 'createReturnVoucher'])->name('payment.vouchers.create.return');
@@ -1734,6 +1740,14 @@ Route::middleware('throttle:5,1')->group(function () {
         // ──────────────────────────────────────────────────────────────────
         Route::prefix('admin/tickets')->name('tickets.admin.')->middleware(['auth'])->group(function () {
         
+            Route::controller(\App\Http\Controllers\SupportManagementController::class)->group(function () {
+                Route::get('reports', 'reports')->name('reports');
+                Route::get('settings', 'settings')->name('settings');
+                Route::post('settings', 'save')->name('settings.save');
+                Route::post('team', 'create')->name('team.create');
+                Route::patch('team/{id}', 'toggle')->name('team.toggle');
+            });
+
             // Ticket list + stats
             Route::get('/',                                  [TicketController::class, 'adminIndex'])->name('index');
         

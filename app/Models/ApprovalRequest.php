@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use App\Observers\AuditLogsObserver;
 use Illuminate\Database\Eloquent\Attributes\ObservedBy;
 
-#[ObservedBy([AuditLogsObserver::class])]
+#[ObservedBy([AuditLogsObserver::class, \App\Observers\ApprovalInboxObserver::class])]
 class ApprovalRequest extends Model
 {
     protected $table = 'approval_requests';
@@ -78,6 +78,12 @@ class ApprovalRequest extends Model
         return $query->whereIn('status', [self::STATUS_PENDING, self::STATUS_IN_PROGRESS, self::STATUS_CHANGES_REQUESTED]);
     }
 
+    public function scopeOpenVouchers($query)
+    {
+        return $query->where('request_type', 'voucher')
+            ->whereIn('status', [self::STATUS_PENDING, self::STATUS_IN_PROGRESS]);
+    }
+
     public function scopeCompleted($query)
     {
         return $query->whereIn('status', [self::STATUS_APPROVED, self::STATUS_REJECTED]);
@@ -99,7 +105,13 @@ class ApprovalRequest extends Model
 
     public function canUserApprove(int $userId): bool
     {
-        return $this->current_approver_id === $userId;
+        return $this->current_approver_id === $userId
+            && ($this->request_type !== 'voucher' || in_array($this->status, [self::STATUS_PENDING, self::STATUS_IN_PROGRESS], true));
+    }
+
+    public function reviewRevision(): int
+    {
+        return (int) ApprovalRequestLog::forRequest($this->id)->max('id');
     }
 
     public function isComplete(): bool

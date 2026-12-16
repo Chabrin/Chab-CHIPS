@@ -18,11 +18,15 @@ class Notification extends Model
         'message',
         'action_url',
         'read_at',
+        'action_subject',
+        'assignment_key',
+        'resolved_at',
     ];
 
     protected $casts = [
         'data' => 'array',
         'read_at' => 'datetime',
+        'resolved_at' => 'datetime',
     ];
 
     /**

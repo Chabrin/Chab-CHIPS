@@ -10,6 +10,7 @@ use App\Services\ErrorDispatcher;
 use App\Services\ApprovalService;
 use App\Exceptions\ClientAccountException;
 use App\Models\ApprovalRequest;
+use App\Models\PaymentVoucherHeader;
 
 class ApprovalRequestsController extends Controller
 {
@@ -26,7 +27,19 @@ class ApprovalRequestsController extends Controller
     public function index()
     {
         try {
-            return view('accounting.approvals.pending');
+            $review = null;
+            if (request()->integer('review') > 0) {
+                $item = ApprovalRequest::whereKey(request()->integer('review'))
+                    ->where(fn ($query) => $query->where('current_approver_id', Auth::id())
+                        ->orWhere('initiated_by', Auth::id())
+                        ->when($this->approvalService->canApproveVouchersDirectly(Auth::id()),
+                            fn ($q) => $q->orWhere(fn ($open) => $open->openVouchers())))->first();
+                if ($item) {
+                    $review = [encrypt($item->id), $item->request_type, encrypt($item->request_id)];
+                }
+            }
+
+            return view('accounting.approvals.pending', compact('review'));
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error loading pending approvals page: ' . $e->getMessage());
@@ -112,7 +125,21 @@ class ApprovalRequestsController extends Controller
         try {
             $id = decrypt($encryptedId);
             $request = ApprovalRequest::findOrFail($id);
+            $revision = $request->request_type === 'voucher' ? $request->reviewRevision() : null;
             $details = $this->approvalService->getRequestDetails($request);
+            $directVoucher = null;
+            if ($request->request_type === 'voucher'
+                && in_array($request->status, [ApprovalRequest::STATUS_PENDING, ApprovalRequest::STATUS_IN_PROGRESS], true)
+                && $this->approvalService->canApproveVouchersDirectly(Auth::id())) {
+                $voucher = PaymentVoucherHeader::find($request->request_id);
+                if ($voucher?->isPendingVoucher()) {
+                    $directVoucher = [
+                        'number' => $voucher->voucher_number,
+                        'payee' => $voucher->vendor_name,
+                        'amount' => number_format((float) $voucher->debit_amount, 2),
+                    ];
+                }
+            }
 
             $canApprove = $request->canUserApprove(Auth::id());
             $canResubmit = $request->status === ApprovalRequest::STATUS_CHANGES_REQUESTED
@@ -122,6 +149,8 @@ class ApprovalRequestsController extends Controller
                 'success' => true,
                 'data' => array_merge($details, [
                     'can_approve' => $canApprove,
+                    'review_revision' => $revision,
+                    'direct_voucher' => $directVoucher,
                     'can_resubmit' => $canResubmit,
                     'is_initiator' => $request->initiated_by === Auth::id(),
                 ]),
@@ -165,20 +194,26 @@ class ApprovalRequestsController extends Controller
             $approvalRequest = ApprovalRequest::findOrFail($id);
 
             $validated = $request->validate([
-                'comment' => ['nullable', 'string', 'max:1000'],
+                'direct' => ['sometimes', 'boolean'],
+                'comment' => [$request->boolean('direct') ? 'required' : 'nullable', 'string', 'max:1000'],
+                'review_revision' => [$approvalRequest->request_type === 'voucher' ? 'required' : 'nullable', 'integer', 'min:0'],
             ]);
 
             $result = $this->approvalService->approve(
                 $approvalRequest,
                 Auth::id(),
-                $validated['comment'] ?? null
+                $validated['comment'] ?? null,
+                isset($validated['review_revision']) ? (int) $validated['review_revision'] : null,
+                $request->boolean('direct')
             );
 
             if (!$result['success']) {
-                return response()->json($result, 400);
+                return response()->json($result, $request->boolean('direct') ? 403 : 400);
             }
 
             return response()->json($result);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
         } catch (ClientAccountException $e) {
             // The approval was rolled back; the message says what has to be fixed (for example a missing GL account).
             return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
@@ -213,6 +248,8 @@ class ApprovalRequestsController extends Controller
             }
 
             return response()->json($result);
+        } catch (ClientAccountException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error rejecting request: ' . $e->getMessage());
@@ -244,6 +281,8 @@ class ApprovalRequestsController extends Controller
             }
 
             return response()->json($result);
+        } catch (ClientAccountException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error requesting changes: ' . $e->getMessage());
@@ -277,6 +316,8 @@ class ApprovalRequestsController extends Controller
             }
 
             return response()->json($result);
+        } catch (ClientAccountException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error returning request: ' . $e->getMessage());
@@ -308,6 +349,8 @@ class ApprovalRequestsController extends Controller
             }
 
             return response()->json($result);
+        } catch (ClientAccountException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error resubmitting request: ' . $e->getMessage());

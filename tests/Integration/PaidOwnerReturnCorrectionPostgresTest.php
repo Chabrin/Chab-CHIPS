@@ -25,7 +25,7 @@ class PaidOwnerReturnCorrectionPostgresTest extends TestCase
         DB::statement('CREATE TEMP TABLE approval_requests (id bigint, request_type text, request_id bigint) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE cb_payment_vouchers_headers_new (id bigint PRIMARY KEY, voucher_status text, is_deleted int,
             voucher_number text, cancelled_by text, cancelled_at timestamp, cancel_reason text, updated_at timestamp) ON COMMIT DROP');
-        DB::statement('CREATE TEMP TABLE cb_payment_vouchers_lines_new (id bigint PRIMARY KEY, entry_id text, voucher_type text, entry_number int,
+        DB::statement('CREATE TEMP TABLE cb_payment_vouchers_lines_new (id bigint PRIMARY KEY, voucher_number text, entry_id text, voucher_type text, entry_number int,
             cheque_leaf_id bigint) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE sys_pm_clients_advances_requisitions (id bigint, voucher_id bigint) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE sys_gl_transactions (trans_details text) ON COMMIT DROP');
@@ -248,7 +248,7 @@ class PaidOwnerReturnCorrectionPostgresTest extends TestCase
         }
 
         DB::table('cb_payment_vouchers_headers_new')->insert(['id' => 99, 'voucher_status' => 'Pending', 'is_deleted' => 0, 'voucher_number' => 'PV99']);
-        DB::table('cb_payment_vouchers_lines_new')->insert(['id' => 1, 'entry_id' => '99', 'voucher_type' => 'client_returns', 'entry_number' => 1]);
+        DB::table('cb_payment_vouchers_lines_new')->insert(['id' => 1, 'voucher_number' => 'PV99', 'entry_id' => '99', 'voucher_type' => 'client_returns', 'entry_number' => 1]);
         DB::table('cb_returns_summary')->where('id', 1)->update(['voucher_generated' => '1', 'voucher_number' => 'PV99']);
 
         $service->sendBack(1, 5, 'Tenant had already paid the owner.', null);

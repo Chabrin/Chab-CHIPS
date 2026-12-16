@@ -6,7 +6,7 @@ window.axios = axios;
 
 window.axios.defaults.headers.common['X-Requested-With'] = 'XMLHttpRequest';
 
-if (document.getElementById('staff-messaging-link') && import.meta.env.VITE_REVERB_APP_KEY) {
+if (document.getElementById('hr-notification-bell')?.dataset.staffMessagingUrl && import.meta.env.VITE_REVERB_APP_KEY) {
     window.Pusher = Pusher;
     window.Echo = new Echo({
         broadcaster: 'reverb',

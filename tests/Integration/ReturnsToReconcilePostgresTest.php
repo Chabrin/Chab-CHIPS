@@ -4,6 +4,7 @@ namespace Tests\Integration;
 
 use App\Exceptions\ClientAccountException;
 use App\Http\Controllers\PaymentVouchersController;
+use App\Models\ApprovalRequest;
 use App\Models\PaymentVoucherHeader;
 use App\Models\ReturnSummary;
 use App\Models\User;
@@ -429,7 +430,7 @@ class ReturnsToReconcilePostgresTest extends TestCase
         $this->assertSame([], $this->service()->lateTotals(collect([$utility])));
     }
 
-    public function test_the_charge_and_reconcile_options_of_the_shared_save_need_the_voucher_menu(): void
+    public function test_return_voucher_creation_through_either_screen_needs_the_voucher_menu(): void
     {
         $return = $this->individual();
         DB::table('cb_sub_module_permissions')->delete();
@@ -439,8 +440,8 @@ class ReturnsToReconcilePostgresTest extends TestCase
         $this->assertSame(0, PaymentVoucherHeader::count());
         $this->assertSame(0, DB::table('cb_landlord_account')->where('entry_type_code', '0019')->count());
 
-        // The old tab sends neither option and is not affected
-        $this->assertSame(200, $this->createVoucher($return)->getStatusCode());
+        $this->assertSame(403, $this->createVoucher($return)->getStatusCode());
+        $this->assertSame(0, PaymentVoucherHeader::count());
     }
 
     public function test_an_expense_posted_before_the_return_was_generated_but_left_off_it_can_be_added_from_the_older_list(): void
@@ -517,6 +518,398 @@ class ReturnsToReconcilePostgresTest extends TestCase
             'return_summary_id' => $return->id, 'landlord_id' => 1, 'vendor_name' => 'Test Landlord', 'vendor_type' => 'Landlord',
             'voucher_date' => '2026-11-26', 'post_year' => 2026, 'post_month' => 11, 'net_balance' => $net,
         ]));
+    }
+
+    private function setUpVoucherReview(): void
+    {
+        $this->withoutMiddleware();
+        DB::statement('ALTER TABLE cb_payment_vouchers_headers_new ADD COLUMN prepared_by_user_id bigint');
+        DB::statement('ALTER TABLE josya_users ADD COLUMN block smallint DEFAULT 0');
+        DB::table('josya_users')->insert([['id' => 100, 'name' => 'First'], ['id' => 101, 'name' => 'Final']]);
+        DB::statement('CREATE TEMP TABLE approval_workflows (id bigint PRIMARY KEY, workflow_name text, status int) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE workflow_approvers (id bigserial PRIMARY KEY, workflow_id bigint, approver_id bigint, approval_level int, is_active int) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE approval_requests (id bigserial PRIMARY KEY, request_type text, request_id bigint, workflow_id bigint, current_level int,
+            current_approver_id bigint, status text, initiated_by bigint, initiated_on timestamp, completed_on timestamp) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE approval_requests_logs (id bigserial PRIMARY KEY, approval_request_id bigint, approver_id bigint, approval_level int,
+            action text, comment text, returned_to_level int, action_on timestamp) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE cb_audit_logs (id bigserial PRIMARY KEY, table_name text, record_id text, operation text, old_data text,
+            new_data text, user_id bigint, created_at timestamp, updated_at timestamp) ON COMMIT DROP');
+        DB::table('approval_workflows')->insert(['id' => 1, 'workflow_name' => 'voucher_approval', 'status' => 1]);
+        DB::table('workflow_approvers')->insert([
+            ['workflow_id' => 1, 'approver_id' => 100, 'approval_level' => 1, 'is_active' => 1],
+            ['workflow_id' => 1, 'approver_id' => 101, 'approval_level' => 2, 'is_active' => 1],
+        ]);
+    }
+
+    private function voucherStaff(int $id, string ...$permissions): User
+    {
+        $user = \Mockery::mock(User::class)->makePartial();
+        $user->forceFill(['id' => $id, 'name' => 'Staff ' . $id]);
+        $user->shouldReceive('isAbleTo')->andReturnUsing(fn ($permission) => in_array($permission, $permissions, true));
+
+        return $user;
+    }
+
+    private function reviewVoucher(string $number, string $amount = '100.00'): PaymentVoucherHeader
+    {
+        return PaymentVoucherHeader::create([
+            'voucher_number' => $number, 'voucher_status' => 'Pending', 'prepared_by_user_id' => 99,
+            'vendor_type' => 'Other', 'vendor_name' => 'Original', 'entry_count' => 1, 'debit_amount' => $amount,
+            'is_deleted' => 0, 'is_printed' => 0,
+        ]);
+    }
+
+    private function setUpDirectReview(): void
+    {
+        $this->setUpVoucherReview();
+        DB::statement('ALTER TABLE cb_role_user ADD COLUMN user_type text');
+        DB::statement('CREATE TEMP TABLE cb_roles (id bigint PRIMARY KEY, name text) ON COMMIT DROP');
+        DB::statement('ALTER TABLE workflow_approvers ADD COLUMN is_final int DEFAULT 0');
+        DB::statement('ALTER TABLE josya_users ADD COLUMN email text');
+        foreach ([110 => 'directors', 111 => 'accountant', 112 => 'assistant_accountant', 100 => 'field_officer'] as $id => $role) {
+            if ($id !== 100) {
+                DB::table('josya_users')->insert(['id' => $id, 'name' => 'Reviewer '.$id]);
+            }
+            DB::table('cb_roles')->insert(['id' => $id, 'name' => $role]);
+            DB::table('cb_role_user')->insert(['user_id' => $id, 'role_id' => $id, 'user_type' => User::class]);
+        }
+    }
+
+    private function submittedVoucher(string $number): PaymentVoucherHeader
+    {
+        $voucher = $this->reviewVoucher($number);
+        $voucher->lines()->create(['entry_id' => $voucher->id, 'amount' => '100.00', 'is_approved' => 'No']);
+        $this->actingAs($this->voucherStaff(99, PaymentVoucherHeader::PRINT_PERMISSION))
+            ->postJson(route('cheque.printing.submit.approval', encrypt($voucher->id)))->assertOk();
+
+        return $voucher;
+    }
+
+    public function test_direct_voucher_approval_is_final_and_audited_for_director_and_accountant(): void
+    {
+        $this->setUpDirectReview();
+        foreach ([110, 111] as $actor) {
+            $voucher = $this->submittedVoucher('PV-DIRECT-'.$actor);
+            $request = $voucher->approvalRequest();
+            $key = encrypt($request->id);
+            $url = route('ajax.approval-requests.approve', $key);
+            $this->assertSame(100, $request->current_approver_id);
+            $this->actingAs($this->voucherStaff($actor))
+                ->getJson(route('ajax.approval-requests.pending'))->assertOk()->assertJsonPath('data.0.id', $request->id);
+            $detail = $this->getJson(route('ajax.approval-requests.details', $key))->assertOk()
+                ->assertJsonPath('data.can_approve', false)
+                ->assertJsonPath('data.direct_voucher.number', $voucher->voucher_number)
+                ->assertJsonPath('data.direct_voucher.amount', '100.00');
+            $revision = ['review_revision' => $detail->json('data.review_revision')];
+            $this->postJson($url, $revision)->assertStatus(400);
+            $this->postJson($url, $revision + ['direct' => 1, 'comment' => '  '])->assertUnprocessable();
+            $input = $revision + ['direct' => 1, 'comment' => 'Reviewed supporting documents and authorised settlement'];
+            $this->postJson($url, $input)->assertOk()->assertJsonPath('is_final', true);
+            $this->assertSame('Approved', $voucher->fresh()->voucher_status);
+            $this->assertSame('Yes', $voucher->lines()->value('is_approved'));
+            $this->assertNull($request->fresh()->current_approver_id);
+            $this->assertSame(ApprovalRequest::STATUS_APPROVED, $request->fresh()->status);
+            $this->postJson($url, $input)->assertForbidden();
+            $log = $request->logs()->where('action', 'approved_directly')->sole();
+            $this->assertSame($actor, (int) $log->approver_id);
+            $this->assertSame(1, (int) $log->approval_level);
+            $this->assertSame($input['comment'], $log->comment);
+            $this->getJson(route('ajax.approval-requests.pending'))->assertOk()->assertJsonPath('count', 0);
+            $this->getJson(route('ajax.approval-requests.historical'))->assertOk()->assertJsonFragment(['id' => $request->id]);
+            $this->getJson(route('ajax.approval-requests.details', $key))->assertOk()
+                ->assertJsonPath('data.direct_voucher', null)->assertJsonFragment(['action_label' => 'Direct final approval']);
+        }
+    }
+
+    public function test_direct_voucher_approval_checks_roles_and_preserves_the_normal_steps(): void
+    {
+        $this->setUpDirectReview();
+        $voucher = $this->submittedVoucher('PV-ASSIGNED');
+        $request = $voucher->approvalRequest();
+        $key = encrypt($request->id);
+        $url = route('ajax.approval-requests.approve', $key);
+        $input = ['direct' => 1, 'comment' => 'Checked payment', 'review_revision' => $request->reviewRevision()];
+        $this->actingAs($this->voucherStaff(112))->getJson(route('ajax.approval-requests.pending'))->assertJsonPath('count', 0);
+        $this->postJson($url, $input)->assertForbidden();
+        $this->actingAs($this->voucherStaff(100))->postJson($url, $input)->assertForbidden();
+        $this->getJson(route('ajax.approval-requests.details', $key))->assertJsonPath('data.direct_voucher', null)
+            ->assertJsonPath('data.can_approve', true);
+        DB::table('cb_role_user')->where('user_id', 100)->update(['role_id' => 110]);
+        $this->getJson(route('ajax.approval-requests.pending'))->assertJsonPath('count', 1);
+        $this->getJson(route('ajax.approval-requests.details', $key))->assertJsonPath('data.can_approve', true)
+            ->assertJsonPath('data.direct_voucher.number', 'PV-ASSIGNED');
+        $this->postJson($url, ['review_revision' => $request->reviewRevision()])->assertOk()->assertJsonPath('is_final', false);
+        $this->assertSame(101, $request->fresh()->current_approver_id);
+        $this->actingAs($this->voucherStaff(111))->postJson($url, $input)->assertUnprocessable();
+        $input['review_revision'] = $request->reviewRevision();
+        $voucher->update(['debit_amount' => 10]);
+        $this->postJson($url, $input)->assertUnprocessable()->assertSeeText('KES 100.00');
+        $voucher->update(['debit_amount' => 100]);
+        DB::table('josya_users')->where('id', 111)->update(['block' => 1]);
+        $this->postJson($url, $input)->assertForbidden();
+        $this->assertSame('Pending', $voucher->fresh()->voucher_status);
+        $this->actingAs($this->voucherStaff(110))->postJson($url, $input)->assertOk()->assertJsonPath('is_final', true);
+        $this->assertSame(2, (int) $request->logs()->where('action', 'approved_directly')->sole()->approval_level);
+    }
+
+    public function test_direct_voucher_approval_cannot_override_corrections_or_another_request_type(): void
+    {
+        $this->setUpDirectReview();
+        $voucher = $this->submittedVoucher('PV-RETURNED');
+        $request = $voucher->approvalRequest();
+        $key = encrypt($request->id);
+        $this->actingAs($this->voucherStaff(100))->postJson(route('ajax.approval-requests.request-changes', $key),
+            ['comment' => 'Check the payee'])->assertOk();
+        $this->actingAs($this->voucherStaff(110));
+        $url = route('ajax.approval-requests.approve', $key);
+        $input = ['direct' => 1, 'comment' => 'Reviewed', 'review_revision' => $request->reviewRevision()];
+        $this->postJson($url, $input)->assertUnprocessable();
+        DB::table('approval_requests')->where('id', $request->id)->update(['request_type' => 'return', 'status' => 'pending']);
+        $this->postJson($url, $input)->assertForbidden();
+        $this->assertSame('Pending', $voucher->fresh()->voucher_status);
+        $this->assertSame(0, $request->logs()->where('action', 'approved_directly')->count());
+    }
+
+    public function test_shared_numbers_cannot_mix_payment_lines_or_be_processed(): void
+    {
+        $this->setUpVoucherReview();
+        $first = $this->reviewVoucher('SHARED');
+        $second = $this->reviewVoucher('SHARED');
+        $line = $first->lines()->create(['amount' => '100.00', 'entry_id' => 'old-reference', 'payee_name' => 'Original']);
+        $this->actingAs($this->voucherStaff(99, PaymentVoucherHeader::CREATE_PERMISSION, PaymentVoucherHeader::PRINT_PERMISSION));
+        foreach ([$first, $second] as $voucher) {
+            $key = encrypt($voucher->id);
+            $this->getJson(route('ajax.payment.vouchers.lines', $key))->assertUnprocessable();
+            $this->patchJson(route('ajax.payment.vouchers.payee.update', $key), ['vendor_name' => 'Different'])->assertUnprocessable();
+            $this->patchJson(route('ajax.payment.vouchers.lines.update', [$key, $line->id]), [
+                'entry_description' => 'Changed', 'amount' => '500.00', 'account_number' => null, 'account_bank' => null,
+            ])->assertUnprocessable();
+            $this->postJson(route('ajax.payment.vouchers.lines.add', $key), ['entry_description' => 'Extra', 'amount' => '10'])->assertUnprocessable();
+            $this->postJson(route('cheque.printing.submit.approval', $key))->assertUnprocessable();
+            $this->postJson(route('cheque.printing.mark.printed', $key))->assertUnprocessable();
+            $this->get(route('cheque.printing.print-cheque', $key))->assertRedirect()->assertSessionHas('error');
+            $this->get(route('cheque.printing.print-voucher', $key))->assertRedirect()->assertSessionHas('error');
+            $this->assertNotNull(app(\App\Services\VoucherCancellationService::class)->refusal($voucher));
+            $this->assertSame('Original', $voucher->fresh()->vendor_name);
+            $this->assertFalse((bool) $voucher->fresh()->is_printed);
+        }
+        $this->deleteJson(route('ajax.payment.vouchers.lines.remove', $line->id))->assertUnprocessable();
+        $this->assertSame(0, ApprovalRequest::count());
+        $this->assertSame(1, $first->lines()->count());
+        $this->assertSame('100.00', $line->fresh()->amount);
+        $this->assertSame('Original', $line->fresh()->payee_name);
+    }
+
+    public function test_current_voucher_with_a_foreign_line_id_is_blocked_even_when_the_amount_matches(): void
+    {
+        $this->setUpVoucherReview();
+        $voucher = $this->reviewVoucher('PV-WRONG');
+        $voucher->lines()->create(['amount' => '100.00', 'entry_id' => '98765', 'voucher_type' => 'general_voucher']);
+        $this->assertFalse($voucher->canEdit($this->voucherStaff(99), null));
+        $this->expectException(ClientAccountException::class);
+        $voucher->assertLineTotals();
+    }
+
+    public function test_legacy_lines_use_a_unique_number_and_unrelated_entry_ids_are_ignored(): void
+    {
+        $this->setUpVoucherReview();
+        $voucher = $this->reviewVoucher('LEGACY');
+        $voucher->update(['prepared_by_user_id' => null]);
+        $voucher->lines()->create(['amount' => '100.00', 'entry_id' => 'legacy-key']);
+        $voucher->assertLineTotals();
+        $this->actingAs($this->voucherStaff(105, PaymentVoucherHeader::PRINT_PERMISSION))
+            ->postJson(route('cheque.printing.submit.approval', encrypt($voucher->id)))->assertOk();
+        $this->assertSame(1, ApprovalRequest::count());
+    }
+
+    public function test_empty_and_zero_value_historical_records_are_readable_but_cannot_be_paid(): void
+    {
+        $this->setUpVoucherReview();
+        $this->actingAs($this->voucherStaff(105, PaymentVoucherHeader::PRINT_PERMISSION));
+        foreach (['empty', 'zero', 'missing'] as $kind) {
+            $voucher = $this->reviewVoucher($kind, $kind === 'missing' ? '100.00' : '0.00');
+            $voucher->update(['prepared_by_user_id' => null, 'entry_count' => $kind === 'empty' ? 0 : 1]);
+            if ($kind === 'zero') {
+                $voucher->lines()->create(['amount' => '0.00', 'entry_id' => 'old-key']);
+            }
+            $key = encrypt($voucher->id);
+            $this->getJson(route('ajax.payment.vouchers.lines', $key))->assertOk();
+            $this->postJson(route('cheque.printing.submit.approval', $key))->assertUnprocessable();
+            $this->postJson(route('cheque.printing.mark.printed', $key))->assertUnprocessable();
+            $this->assertFalse((bool) $voucher->fresh()->is_printed);
+        }
+        $this->assertSame(0, ApprovalRequest::count());
+    }
+
+    public function test_preflight_identifies_active_issues_without_changing_history(): void
+    {
+        $this->setUpVoucherReview();
+        $old = $this->reviewVoucher('OLD-ZERO', '0.00');
+        $old->update(['entry_count' => 0]);
+        DB::table('cb_payment_vouchers_headers_new')->where('id', $old->id)->update(['created_at' => now()->subYear()]);
+        $this->artisan('vouchers:check')->expectsOutputToContain('Empty voucher')->assertSuccessful();
+
+        $current = $this->reviewVoucher('NOW');
+        $current->lines()->create(['entry_id' => 'other', 'amount' => '100.00']);
+        $this->artisan('vouchers:check')->expectsOutputToContain('[ACTIVE] ID '.$current->id)->assertFailed();
+        $this->assertSame('0.00', $old->fresh()->debit_amount);
+        $this->assertSame(0, ApprovalRequest::count());
+        $this->assertSame('other', $current->lines()->value('entry_id'));
+    }
+
+    public function test_approval_rechecks_for_duplicate_numbers_after_submission(): void
+    {
+        $this->setUpVoucherReview();
+        $voucher = $this->reviewVoucher('SHARED-LATER');
+        $line = $voucher->lines()->create(['entry_id' => $voucher->id, 'amount' => '100.00', 'is_approved' => 'No']);
+        $this->actingAs($this->voucherStaff(105, PaymentVoucherHeader::PRINT_PERMISSION))
+            ->postJson(route('cheque.printing.submit.approval', encrypt($voucher->id)))->assertOk();
+        $request = $voucher->approvalRequest();
+        $this->reviewVoucher('SHARED-LATER');
+        $this->actingAs($this->voucherStaff(100))->postJson(route('ajax.approval-requests.approve', encrypt($request->id)),
+            ['review_revision' => $request->reviewRevision()])->assertUnprocessable();
+        $this->assertSame(1, $request->fresh()->current_level);
+        $this->assertSame('No', $line->fresh()->is_approved);
+    }
+
+    public function test_voucher_messages_identify_the_blocked_step_and_how_to_fix_it(): void
+    {
+        $this->setUpVoucherReview();
+        $voucher = $this->reviewVoucher('PV-MESSAGES');
+        $voucher->lines()->create(['amount' => '100.00', 'entry_id' => $voucher->id]);
+        $url = route('cheque.printing.submit.approval', encrypt($voucher->id));
+        $this->actingAs($this->voucherStaff(99));
+        $this->postJson($url)->assertForbidden()->assertSeeText('Print Cheques');
+        $this->postJson(route('payment.vouchers.create.full'), [])->assertForbidden()->assertSeeText('Create Payment Vouchers');
+        $this->actingAs($this->voucherStaff(105, PaymentVoucherHeader::PRINT_PERMISSION));
+        DB::table('approval_workflows')->update(['status' => 0]);
+        $this->postJson($url)->assertUnprocessable()->assertSeeText('Accounting Approvals');
+        DB::table('approval_workflows')->update(['status' => 1]);
+        DB::table('josya_users')->where('id', 100)->update(['block' => 1]);
+        $this->postJson($url)->assertUnprocessable()->assertSeeText('level 1');
+        $this->assertSame(0, ApprovalRequest::count());
+        DB::table('josya_users')->where('id', 100)->update(['block' => 0]);
+        $this->postJson($url)->assertOk();
+        $this->postJson($url)->assertUnprocessable()->assertSeeText('already submitted');
+        $approval = $voucher->approvalRequest();
+        $approve = route('ajax.approval-requests.approve', encrypt($approval->id));
+        $revision = ['review_revision' => $approval->reviewRevision()];
+        DB::table('josya_users')->where('id', 101)->update(['block' => 1]);
+        $this->actingAs($this->voucherStaff(100))->postJson($approve, $revision)
+            ->assertUnprocessable()->assertSeeText('level 2')->assertSeeText('Accounting Approvals');
+        $this->assertSame(1, $approval->fresh()->current_level);
+        $this->assertSame($revision['review_revision'], $approval->reviewRevision());
+        DB::table('josya_users')->where('id', 101)->update(['block' => 0]);
+        DB::table('workflow_approvers')->where('approval_level', 2)->update(['is_active' => 0]);
+        $this->postJson($approve, $revision)->assertUnprocessable()->assertSeeText('level 2');
+        $this->assertSame('Pending', $voucher->fresh()->voucher_status);
+        DB::table('workflow_approvers')->where('approval_level', 2)->update(['is_active' => 1]);
+        $this->postJson($approve, $revision)->assertOk();
+        $this->assertSame(2, $approval->fresh()->current_level);
+    }
+
+    public function test_number_allocator_skips_legacy_headers_and_unassigned_lines(): void
+    {
+        $this->setUpVoucherReview();
+        $this->reviewVoucher('PV2026121');
+        DB::table('cb_payment_vouchers_lines_new')->insert(['voucher_number' => 'PV2026122', 'amount' => 100]);
+        $this->assertSame([3, 'PV2026123'], PaymentVoucherHeader::nextReference(2026, 12));
+    }
+
+    public function test_voucher_corrections_require_permission_and_a_fresh_review(): void
+    {
+        $this->setUpVoucherReview();
+        $creator = $this->voucherStaff(99, PaymentVoucherHeader::CREATE_PERMISSION);
+        $printer = $this->voucherStaff(105, PaymentVoucherHeader::PRINT_PERMISSION);
+        $firstApprover = $this->voucherStaff(100);
+        $finalApprover = $this->voucherStaff(101);
+        $createUrl = route('payment.vouchers.create.full');
+        $input = ['vendor_type' => 'Other', 'vendor_name' => 'Supplier', 'voucher_date' => '2026-12-04', 'year' => 2026, 'month' => 12,
+            'lines' => [['entry_description' => 'Main item', 'amount' => '10000.25'], ['entry_description' => 'Extra item', 'amount' => '4999.75']]];
+        $this->actingAs($printer)->postJson($createUrl, $input)->assertForbidden();
+        $encrypted = $this->actingAs($creator)->postJson($createUrl, $input)->assertOk()->json('encrypted_id');
+        $voucher = PaymentVoucherHeader::findOrFail(decrypt($encrypted));
+        $this->assertSame('15000.00', $voucher->debit_amount);
+        $line = $voucher->lines()->oldest('id')->firstOrFail();
+        $extra = $voucher->lines()->latest('id')->firstOrFail();
+        $removeUrl = route('ajax.payment.vouchers.lines.remove', $extra->id);
+        $this->actingAs($printer)->deleteJson($removeUrl)->assertForbidden();
+        $this->actingAs($creator)->deleteJson($removeUrl)->assertOk();
+        $this->assertSame('10000.25', $voucher->fresh()->debit_amount);
+        $this->assertSame(1, $voucher->fresh()->entry_count);
+        $added = $this->postJson(route('ajax.payment.vouchers.lines.add', $encrypted), [
+            'entry_description' => 'Adjustment', 'amount' => '0.75',
+        ])->assertOk()->json('line.id');
+        $this->assertSame('10001.00', $voucher->fresh()->debit_amount);
+        $this->deleteJson(route('ajax.payment.vouchers.lines.remove', $added))->assertOk();
+
+        $submitUrl = route('cheque.printing.submit.approval', $encrypted);
+        $this->actingAs($creator)->postJson($submitUrl)->assertForbidden();
+        $this->actingAs($printer)->postJson($submitUrl)->assertOk();
+        $this->postJson($submitUrl)->assertUnprocessable();
+        $this->assertSame(1, ApprovalRequest::count());
+        $approval = $voucher->approvalRequest();
+        $approvalId = encrypt($approval->id);
+        $approveUrl = route('ajax.approval-requests.approve', $approvalId);
+        $editUrl = route('ajax.payment.vouchers.lines.update', [$encrypted, $line->id]);
+        $correction = ['entry_description' => 'Corrected item', 'amount' => '9000.50', 'account_bank' => 'Bank', 'account_number' => '123'];
+        $this->actingAs($creator)->patchJson($editUrl, $correction)->assertUnprocessable();
+
+        $this->actingAs($firstApprover)->postJson($approveUrl, ['review_revision' => $approval->reviewRevision()])->assertOk();
+        $oldRevision = $approval->reviewRevision();
+        $this->actingAs($finalApprover)->postJson(route('ajax.approval-requests.request-changes', $approvalId), ['comment' => 'Correct the amount'])->assertOk();
+        $this->postJson($approveUrl, ['review_revision' => $approval->reviewRevision()])->assertStatus(400);
+        $this->actingAs($this->voucherStaff(110, PaymentVoucherHeader::CREATE_PERMISSION))->patchJson($editUrl, $correction)->assertUnprocessable();
+        $this->actingAs($creator)->patchJson($editUrl, $correction)->assertOk();
+        $this->patchJson(route('ajax.payment.vouchers.payee.update', $encrypted), ['vendor_name' => 'Corrected supplier'])->assertOk();
+        $this->assertSame('9000.50', $voucher->fresh()->debit_amount);
+        $this->assertSame('Corrected supplier', $line->fresh()->payee_name);
+        $this->postJson(route('ajax.approval-requests.resubmit', $approvalId))->assertOk();
+        $this->assertSame(1, $approval->fresh()->current_level);
+        $this->actingAs($firstApprover)->postJson($approveUrl, ['review_revision' => $oldRevision])->assertUnprocessable();
+        $this->postJson($approveUrl, ['review_revision' => $approval->reviewRevision()])->assertOk();
+
+        $voucher->update(['debit_amount' => 10]);
+        $this->actingAs($finalApprover)->postJson($approveUrl, ['review_revision' => $approval->reviewRevision()])
+            ->assertUnprocessable()->assertSeeText('KES 10.00')->assertSeeText('KES 9000.50')->assertSeeText('preparer');
+        $this->assertSame('Pending', $voucher->fresh()->voucher_status);
+        $this->assertSame('No', $line->fresh()->is_approved);
+        $voucher->update(['debit_amount' => '9000.50']);
+        $this->postJson($approveUrl, ['review_revision' => $approval->reviewRevision()])->assertOk();
+        $this->assertSame('Approved', $voucher->fresh()->voucher_status);
+        $this->assertSame('Yes', $line->fresh()->is_approved);
+    }
+
+    public function test_empty_voucher_and_unauthorized_print_are_blocked(): void
+    {
+        $this->setUpVoucherReview();
+        $creator = $this->voucherStaff(99, PaymentVoucherHeader::CREATE_PERMISSION);
+        $printer = $this->voucherStaff(105, PaymentVoucherHeader::PRINT_PERMISSION);
+        $input = ['vendor_type' => 'Other', 'vendor_name' => 'Supplier', 'description' => 'Manual voucher', 'debit_amount' => 1000,
+            'voucher_date' => '2026-12-04', 'year' => 2026, 'month' => 12];
+        $id = $this->actingAs($creator)->postJson(route('ajax.payment.vouchers.store.header'), $input)->assertOk()->json('encrypted_id');
+        $this->getJson(route('cheque.printing.print-voucher', $id))->assertForbidden();
+        $this->getJson(route('cheque.printing.print-cheque', $id))->assertForbidden();
+        $this->postJson(route('cheque.printing.mark.printed', $id))->assertForbidden();
+        $this->actingAs($printer)->postJson(route('cheque.printing.submit.approval', $id))->assertUnprocessable();
+        $this->assertSame('0.00', PaymentVoucherHeader::findOrFail(decrypt($id))->debit_amount);
+        $this->assertSame(0, ApprovalRequest::count());
+    }
+
+    public function test_return_voucher_lines_cannot_be_changed_by_the_preparer(): void
+    {
+        $this->setUpVoucherReview();
+        $creator = $this->voucherStaff(99, PaymentVoucherHeader::CREATE_PERMISSION);
+        $this->actingAs($creator);
+        $created = $this->createVoucher($this->individual());
+        $this->assertSame(200, $created->getStatusCode());
+        $encrypted = $created->getData(true)['encrypted_id'];
+        $voucher = PaymentVoucherHeader::findOrFail(decrypt($encrypted));
+        $line = $voucher->lines()->firstOrFail();
+
+        $this->postJson(route('ajax.payment.vouchers.lines.add', $encrypted), ['entry_description' => 'Extra', 'amount' => '2.00'])->assertUnprocessable();
+        $this->deleteJson(route('ajax.payment.vouchers.lines.remove', $line->id))->assertUnprocessable();
+        $this->assertSame('1000.00', $voucher->fresh()->debit_amount);
     }
 
     public function test_a_voucher_from_returns_to_reconcile_pays_the_net_of_the_charge_and_cancelling_it_puts_the_charge_back(): void

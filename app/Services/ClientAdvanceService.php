@@ -173,9 +173,8 @@ class ClientAdvanceService
             ->first(['d.account_number', 'b.bank_name']);
 
         $principal = round((float) $advance->amount, 2);
-        $sequence = PaymentVoucherHeader::nextSequence();
         $now = now();
-        $number = 'PV' . $now->year . str_pad($now->month, 2, '0', STR_PAD_LEFT) . $sequence;
+        [$sequence, $number] = PaymentVoucherHeader::nextReference($now->year, $now->month);
         $preparedBy = mb_substr((string) (User::find($userId)->name ?? $userId), 0, 50);
 
         $header = PaymentVoucherHeader::create([
@@ -248,7 +247,7 @@ class ClientAdvanceService
             return;
         }
 
-        $lines = PaymentVoucherLine::where('entry_id', $voucher->id)->get();
+        $lines = $voucher->lines()->where('entry_id', $voucher->id)->get();
         $amount = round((float) $lines->sum('amount'), 2);
 
         if (abs($amount - round((float) $advance->amount, 2)) > 0.005) {
@@ -350,7 +349,7 @@ class ClientAdvanceService
      * @param PaymentVoucherHeader $voucher
      */
     public function releaseVoucher(PaymentVoucherHeader $voucher): void {
-        $line = PaymentVoucherLine::where('entry_id', $voucher->id)->first();
+        $line = $voucher->lines()->where('entry_id', $voucher->id)->first();
 
         if ($line) {
             ClientAdvance::where('id', $line->entry_number)->where('voucher_id', $voucher->id)->update(['voucher_id' => null]);

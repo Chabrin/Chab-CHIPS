@@ -271,6 +271,14 @@ class MergedReturnGenerationPostgresTest extends TestCase
 
     public function test_direct_voucher_creation_cannot_bypass_batch_membership(): void
     {
+        DB::statement('CREATE TEMP TABLE cb_role_user (user_id bigint, role_id bigint) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE cb_sub_modules (id bigint, sub_module_url text) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE cb_sub_module_permissions (role_id bigint, sub_module_id bigint) ON COMMIT DROP');
+        DB::table('cb_role_user')->insert(['user_id' => 99, 'role_id' => 5]);
+        DB::table('cb_sub_modules')->insert(['id' => 1, 'sub_module_url' => '/create/payment/voucher']);
+        DB::table('cb_sub_module_permissions')->insert(['role_id' => 5, 'sub_module_id' => 1]);
+        Auth::shouldReceive('id')->andReturn(99);
+
         $return = ReturnSummary::where('property_code', 'P1')->firstOrFail();
         $response = app(PaymentVouchersController::class)->createReturnVoucher(Request::create('/test', 'POST', [
             'return_summary_id' => $return->id, 'landlord_id' => 1, 'vendor_name' => 'Test Landlord', 'vendor_type' => 'Landlord',

@@ -19,8 +19,7 @@ use App\Models\ReturnSummary;
 use App\Models\Client;
 use App\Models\ChequeLeaf;
 use App\Services\ChequeBookService;
-use App\Services\ClientAdvanceService;
-use App\Models\ClientAdvance;
+use App\Models\ApprovalRequest;
 use App\Models\ApprovalRequestLog;
 use App\Services\ClientLedgerService;
 use App\Services\ReturnVoucherBreakdownService;
@@ -201,12 +200,24 @@ class PaymentVouchersController extends Controller
 
             $canCancel = Auth::user()->isAbleTo('cancel_payment_vouchers');
             $cancelRefusal = $canCancel ? $this->cancellation->refusal($voucher) : null;
-            $returnLine = PaymentVoucherLine::where('entry_id', $voucher->id)->where('voucher_type', 'client_returns')->first();
+            $ownershipIssue = $voucher->lineOwnershipIssue();
+            $returnLine = $ownershipIssue ? null : $voucher->lines()->where('voucher_type', 'client_returns')->first();
             $returnId = $returnLine ? (int) $returnLine->entry_number : null;
 
             // The reason an approver gave when they rejected it, or sent it back, so the person who prepared it can see why
             $lastDecision = null;
             $approval = $voucher->approvalRequest();
+            $canEdit = Auth::user()->isAbleTo(PaymentVoucherHeader::CREATE_PERMISSION)
+                && !$ownershipIssue && $voucher->canEdit(Auth::user(), $approval);
+            $editableLines = $canEdit ? $voucher->lines()->orderBy('id')->get() : collect();
+            $approvalBlocker = $ownershipIssue;
+            if (!$ownershipIssue && $voucher->isPendingVoucher()) {
+                try {
+                    $voucher->assertLineTotals();
+                } catch (ClientAccountException $e) {
+                    $approvalBlocker = $e->getMessage();
+                }
+            }
             if ($approval) {
                 $lastDecision = ApprovalRequestLog::where('approval_request_id', $approval->id)
                     ->whereIn('action', [ApprovalRequestLog::ACTION_REJECTED, ApprovalRequestLog::ACTION_CHANGES_REQUESTED, ApprovalRequestLog::ACTION_RETURNED])
@@ -214,7 +225,7 @@ class PaymentVouchersController extends Controller
                     ->first();
             }
 
-            return view('finance.vouchers.details', compact('voucher', 'canCancel', 'cancelRefusal', 'returnId', 'lastDecision'));
+            return view('finance.vouchers.details', compact('voucher', 'canCancel', 'cancelRefusal', 'returnId', 'lastDecision', 'approval', 'canEdit', 'editableLines', 'approvalBlocker', 'ownershipIssue'));
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error loading voucher details: ' . $e->getMessage());
@@ -227,6 +238,10 @@ class PaymentVouchersController extends Controller
      */
     public function createFull(Request $request)
     {
+        if (!Auth::user()->isAbleTo(PaymentVoucherHeader::CREATE_PERMISSION)) {
+            return response()->json(['success' => false, 'message' => 'Your role cannot create or edit payment vouchers. Ask your administrator to check Create Payment Vouchers access.'], 403);
+        }
+
         try {
             $validated = $request->validate([
                 'vendor_type'               => ['required', 'string', Rule::in(['Landlord', 'Other'])],
@@ -240,7 +255,7 @@ class PaymentVouchersController extends Controller
                 'lines'                     => ['required', 'array', 'min:1'],
                 'lines.*.entry_description' => ['required', 'string', 'max:500'],
                 'lines.*.entry_number'      => ['nullable', 'string', 'max:100'],
-                'lines.*.amount'            => ['required', 'numeric', 'min:0.01'],
+                'lines.*.amount'            => ['required', 'numeric', 'decimal:0,2', 'min:0.01'],
                 'lines.*.account_number'    => ['nullable', 'string', 'max:100'],
                 'lines.*.account_bank'      => ['nullable', 'string', 'max:255'],
                 'lines.*.cheque_number'     => ['nullable', 'string', 'max:50'],
@@ -251,13 +266,11 @@ class PaymentVouchersController extends Controller
                 'lines.min'      => 'Add at least one entry before creating the voucher.',
             ]);
 
-            $totalAmount = collect($validated['lines'])->sum('amount');
             $voucherType = $validated['voucher_type'] ?? 'general_voucher';
 
-            $header = DB::transaction(function () use ($validated, $totalAmount, $voucherType) {
+            $header = DB::transaction(function () use ($validated, $voucherType) {
                 // The number is taken inside the transaction that saves the voucher, so two people cannot get the same one.
-                $nextSeq    = PaymentVoucherHeader::nextSequence();
-                $voucherNum = 'PV' . $validated['year'] . str_pad($validated['month'], 2, '0', STR_PAD_LEFT) . $nextSeq;
+                [$nextSeq, $voucherNum] = PaymentVoucherHeader::nextReference($validated['year'], $validated['month']);
 
                 $header = PaymentVoucherHeader::create([
                     'voucher_sequence' => $nextSeq,
@@ -269,12 +282,13 @@ class PaymentVouchersController extends Controller
                     'vendor_id'        => $validated['vendor_id'] ?? null,
                     'vendor_name'      => $validated['vendor_name'],
                     'vendor_type'      => $validated['vendor_type'],
-                    'debit_amount'     => $totalAmount,
+                    'debit_amount'     => 0,
                     'credit_amount'    => 0,
                     'entry_count'      => count($validated['lines']),
                     'voucher_status'   => 'Pending',
                     'is_deleted'       => 0,
                     'prepared_by'      => Auth::user()->name,
+                    'prepared_by_user_id' => Auth::id(),
                     'is_printed'       => 0,
                 ]);
 
@@ -307,6 +321,8 @@ class PaymentVouchersController extends Controller
                     ]);
                 }
 
+                $header->refreshLineTotals();
+
                 return $header;
             });
 
@@ -332,13 +348,16 @@ class PaymentVouchersController extends Controller
      */
     public function storeHeader(Request $request)
     {
+        if (!Auth::user()->isAbleTo(PaymentVoucherHeader::CREATE_PERMISSION)) {
+            return response()->json(['success' => false, 'message' => 'Your role cannot create or edit payment vouchers. Ask your administrator to check Create Payment Vouchers access.'], 403);
+        }
+
         try {
             $validated = $request->validate([
                 'vendor_type'  => ['required', 'string', Rule::in(['Landlord', 'Other'])],
                 'vendor_id'    => ['nullable', 'string', 'max:50'],
                 'vendor_name'  => ['required', 'string', 'max:255'],
                 'description'  => ['required', 'string', 'max:500'],
-                'debit_amount' => ['required', 'numeric', 'min:0'],
                 'voucher_date' => ['required', 'date'],
                 'year'         => ['required', 'integer', 'min:2000', 'max:2099'],
                 'month'        => ['required', 'integer', 'min:1', 'max:12'],
@@ -346,8 +365,7 @@ class PaymentVouchersController extends Controller
 
             // The number is taken inside the transaction that saves the header, so two people cannot get the same one.
             $header = DB::transaction(function () use ($validated) {
-                $nextSeq = PaymentVoucherHeader::nextSequence();
-                $voucherNumber = 'PV' . $validated['year'] . str_pad($validated['month'], 2, '0', STR_PAD_LEFT) . $nextSeq;
+                [$nextSeq, $voucherNumber] = PaymentVoucherHeader::nextReference($validated['year'], $validated['month']);
 
                 return PaymentVoucherHeader::create([
                     'voucher_sequence' => $nextSeq,
@@ -359,12 +377,13 @@ class PaymentVouchersController extends Controller
                     'vendor_id' => $validated['vendor_id'] ?? null,
                     'vendor_name' => $validated['vendor_name'],
                     'vendor_type' => $validated['vendor_type'],
-                    'debit_amount' => $validated['debit_amount'],
+                    'debit_amount' => 0,
                     'credit_amount' => 0,
                     'entry_count' => 0,
                     'voucher_status' => 'Pending',
                     'is_deleted' => 0,
                     'prepared_by' => Auth::user()->name,
+                    'prepared_by_user_id' => Auth::id(),
                     'is_printed' => 0,
                 ]);
             });
@@ -389,26 +408,26 @@ class PaymentVouchersController extends Controller
      */
     public function addLine(Request $request, $encryptedId)
     {
+        if (!Auth::user()->isAbleTo(PaymentVoucherHeader::CREATE_PERMISSION)) {
+            return response()->json(['success' => false, 'message' => 'Your role cannot create or edit payment vouchers. Ask your administrator to check Create Payment Vouchers access.'], 403);
+        }
+
         try {
-            $id      = decrypt($encryptedId);
-            $voucher = PaymentVoucherHeader::findOrFail($id);
-
-            if ($this->isAdvanceVoucher($voucher)) {
-                return response()->json(['success' => false, 'message' => 'This voucher pays out a client advance. Its lines cannot be changed.'], 422);
-            }
-
+            $id = decrypt($encryptedId);
             $validated = $request->validate([
-                'entry_description' => ['required', 'string', 'max:500'],
-                'account_number'    => ['nullable', 'string', 'max:100'],
+                'entry_description' => ['required', 'string', 'max:250'],
+                'account_number'    => ['nullable', 'string', 'max:30'],
+                'account_bank'      => ['nullable', 'string', 'max:45'],
                 'cheque_number'     => ['nullable', 'string', 'max:50'],
                 'cheque_leaf_id'    => ['nullable', 'integer'],
                 'cheque_lock_token' => ['nullable', 'string'],
-                'amount'            => ['required', 'numeric', 'min:0.01'],
+                'amount'            => ['required', 'numeric', 'decimal:0,2', 'min:0.01'],
                 'gl_account'        => ['nullable', 'string', 'max:50'],
                 'credit_account'    => ['nullable', 'string', 'max:50'],
             ]);
 
-            $line = DB::transaction(function () use ($validated, $voucher) {
+            $line = DB::transaction(function () use ($validated, $id) {
+                $voucher = $this->lockEditableVoucher($id);
                 $usedLeafIds = [];
                 $this->consumeChequeLeaf(
                     $validated['cheque_number'] ?? null,
@@ -418,7 +437,7 @@ class PaymentVouchersController extends Controller
                     'Voucher ' . $voucher->voucher_number
                 );
 
-                $maxEntry  = PaymentVoucherLine::where('voucher_number', $voucher->voucher_number)->max('entry_number') ?? 0;
+                $maxEntry  = $voucher->lines()->max('entry_number') ?? 0;
                 $nextEntry = $maxEntry + 1;
 
                 $line = PaymentVoucherLine::create([
@@ -428,9 +447,12 @@ class PaymentVouchersController extends Controller
                     'entry_year'        => $voucher->year,
                     'entry_month'       => $voucher->month,
                     'account_number'    => $validated['account_number'] ?? null,
+                    'account_bank'      => $validated['account_bank'] ?? null,
                     'cheque_number'     => $validated['cheque_number'] ?? null,
                     'cheque_leaf_id'    => $validated['cheque_leaf_id'] ?? null,
+                    'voucher_type'      => $voucher->lines()->value('voucher_type') ?? 'general_voucher',
                     'entry_description' => $validated['entry_description'],
+                    'payee_name'        => mb_substr($voucher->vendor_name ?? '', 0, 50),
                     'amount'            => $validated['amount'],
                     'gl_account'        => $validated['gl_account'] ?? null,
                     'credit_account'    => $validated['credit_account'] ?? null,
@@ -438,8 +460,7 @@ class PaymentVouchersController extends Controller
                     'is_approved'       => 'No',
                 ]);
 
-                $count = PaymentVoucherLine::where('voucher_number', $voucher->voucher_number)->count();
-                $voucher->update(['entry_count' => $count]);
+                $voucher->refreshLineTotals();
 
                 return $line;
             });
@@ -461,6 +482,8 @@ class PaymentVouchersController extends Controller
             ]);
         } catch (ValidationException $e) {
             return response()->json(['success' => false, 'errors' => $e->errors()], 422);
+        } catch (ClientAccountException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error adding voucher line: ' . $e->getMessage());
@@ -473,21 +496,32 @@ class PaymentVouchersController extends Controller
      */
     public function removeLine($lineId)
     {
+        if (!Auth::user()->isAbleTo(PaymentVoucherHeader::CREATE_PERMISSION)) {
+            return response()->json(['success' => false, 'message' => 'Your role cannot create or edit payment vouchers. Ask your administrator to check Create Payment Vouchers access.'], 403);
+        }
+
         try {
-            $line          = PaymentVoucherLine::findOrFail($lineId);
-            $voucherNumber = $line->voucher_number;
+            DB::transaction(function () use ($lineId) {
+                $headers = PaymentVoucherLine::findOrFail($lineId)->header()->limit(2)->pluck('id');
+                if ($headers->count() !== 1) {
+                    throw new ClientAccountException('This payment line cannot be traced to a single voucher. Ask Finance to verify it.');
+                }
+                $voucher = $this->lockEditableVoucher($headers->first());
+                $line = $voucher->lines()->findOrFail($lineId);
+                if ($line->cheque_number) {
+                    $otherLines = $voucher->lines()->whereKeyNot($line->id)->where('cheque_number', $line->cheque_number);
+                    if (!$line->cheque_leaf_id || !$otherLines->where('cheque_leaf_id', $line->cheque_leaf_id)->exists()) {
+                        throw new ClientAccountException('This is the last line for its cheque. Cancel the voucher and cheque to replace it.');
+                    }
+                }
 
-            $header = PaymentVoucherHeader::where('voucher_number', $voucherNumber)->first();
-            if ($line->voucher_type === ClientAdvanceService::VOUCHER_TYPE || ($header && $this->isAdvanceVoucher($header))) {
-                return response()->json(['success' => false, 'message' => 'This voucher pays out a client advance. Its lines cannot be changed.'], 422);
-            }
-
-            $line->delete();
-
-            $count = PaymentVoucherLine::where('voucher_number', $voucherNumber)->count();
-            PaymentVoucherHeader::where('voucher_number', $voucherNumber)->update(['entry_count' => $count]);
+                $line->delete();
+                $voucher->refreshLineTotals();
+            });
 
             return response()->json(['success' => true, 'message' => 'Line removed successfully']);
+        } catch (ClientAccountException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error removing voucher line: ' . $e->getMessage());
@@ -495,14 +529,84 @@ class PaymentVouchersController extends Controller
         }
     }
 
-    /**
-     * Whether the voucher pays out a client advance, either by its line type or by the advance's link to it.
-     * The amount is fixed to the advance's principal, so lines cannot be added or removed.
-     */
-    private function isAdvanceVoucher(PaymentVoucherHeader $voucher): bool
+    public function updateLine(Request $request, $encryptedId, $lineId)
     {
-        return PaymentVoucherLine::where('entry_id', $voucher->id)->where('voucher_type', ClientAdvanceService::VOUCHER_TYPE)->exists()
-            || ClientAdvance::where('voucher_id', $voucher->id)->exists();
+        if (!Auth::user()->isAbleTo(PaymentVoucherHeader::CREATE_PERMISSION)) {
+            return response()->json(['success' => false, 'message' => 'Your role cannot create or edit payment vouchers. Ask your administrator to check Create Payment Vouchers access.'], 403);
+        }
+
+        try {
+            $id = decrypt($encryptedId);
+            $validated = $request->validate([
+                'entry_description' => ['required', 'string', 'max:250'],
+                'account_number' => ['present', 'nullable', 'string', 'max:30'],
+                'account_bank' => ['present', 'nullable', 'string', 'max:45'],
+                'amount' => ['required', 'numeric', 'decimal:0,2', 'min:0.01'],
+            ]);
+
+            DB::transaction(function () use ($id, $lineId, $validated) {
+                $voucher = $this->lockEditableVoucher($id);
+                $voucher->lines()->findOrFail($lineId)->update($validated);
+                $voucher->refreshLineTotals();
+            });
+
+            return response()->json(['success' => true, 'message' => 'Line updated successfully']);
+        } catch (ValidationException $e) {
+            return response()->json(['success' => false, 'errors' => $e->errors(), 'message' => $e->getMessage()], 422);
+        } catch (ClientAccountException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
+        }
+    }
+
+    public function updatePayee(Request $request, $encryptedId)
+    {
+        if (!Auth::user()->isAbleTo(PaymentVoucherHeader::CREATE_PERMISSION)) {
+            return response()->json(['success' => false, 'message' => 'Your role cannot create or edit payment vouchers. Ask your administrator to check Create Payment Vouchers access.'], 403);
+        }
+
+        try {
+            $id = decrypt($encryptedId);
+            $validated = $request->validate(['vendor_name' => ['required', 'string', 'max:50']]);
+            DB::transaction(function () use ($id, $validated) {
+                $voucher = $this->lockEditableVoucher($id);
+                if (!$voucher->hasEditablePayee()) {
+                    throw new ClientAccountException('This payee is linked to a record. Cancel and recreate the voucher to change the payee.');
+                }
+
+                $voucher->update($validated);
+                $voucher->lines()->update(['payee_name' => $validated['vendor_name']]);
+            });
+
+            return response()->json(['success' => true, 'message' => 'Payee updated successfully']);
+        } catch (ValidationException | ClientAccountException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
+        }
+    }
+
+    private function lockEditableVoucher(int $id): PaymentVoucherHeader
+    {
+        // Approval and cancellation lock the request before the voucher. A new submission is serialized on the voucher.
+        $approval = ApprovalRequest::forRequest('voucher', $id)->oldest('id')->lockForUpdate()->first();
+        $voucher = PaymentVoucherHeader::whereKey($id)->lockForUpdate()->firstOrFail();
+        $voucher->assertLineOwnership();
+        $approval ??= $voucher->approvalRequest();
+        if (!$voucher->isPendingVoucher()) {
+            throw new ClientAccountException('This voucher is closed or unavailable. Refresh Payment Vouchers to check its status.');
+        }
+        if ($voucher->is_printed) {
+            throw new ClientAccountException('This cheque was already marked as printed. Ask Finance to check the cheque and cancel it before issuing a replacement.');
+        }
+        if ($approval && $approval->status !== ApprovalRequest::STATUS_CHANGES_REQUESTED) {
+            throw new ClientAccountException('This voucher has already been submitted. Ask the current approver to send it back for changes before editing.');
+        }
+        if (!$voucher->hasManualLines()) {
+            throw new ClientAccountException('This voucher pays a return or client advance. Ask Finance to check the source record. Its payment lines cannot be edited here.');
+        }
+        if (!$voucher->canEdit(Auth::user(), $approval)) {
+            throw new ClientAccountException('Only the original preparer can edit this voucher. Check Prepared by on Voucher Details and ask that person to make the correction.');
+        }
+
+        return $voucher;
     }
 
     /**
@@ -545,7 +649,10 @@ class PaymentVouchersController extends Controller
             $id      = decrypt($encryptedId);
             $voucher = PaymentVoucherHeader::findOrFail($id);
 
-            $lines = PaymentVoucherLine::where('voucher_number', $voucher->voucher_number)
+            if ($issue = $voucher->lineOwnershipIssue()) {
+                return response()->json(['success' => false, 'message' => $issue], 422);
+            }
+            $lines = $voucher->lines()
                 ->orderBy('id')
                 ->get();
 
@@ -593,7 +700,7 @@ class PaymentVouchersController extends Controller
     public function cancel(Request $request, $encryptedId)
     {
         if (!Auth::user()->isAbleTo('cancel_payment_vouchers')) {
-            return response()->json(['success' => false, 'message' => 'You do not have permission to cancel vouchers.'], 403);
+            return response()->json(['success' => false, 'message' => 'Your role cannot cancel this voucher. Ask a staff member with Cancel Payment Vouchers access to review it.'], 403);
         }
 
         try {
@@ -750,9 +857,8 @@ class PaymentVouchersController extends Controller
      */
     public function createReturnVoucher(Request $request)
     {
-        // The banking services charge and the reconcile check come only from Returns to Reconcile, so they need its voucher menu
-        if (($request->boolean('charge_bank') || $request->boolean('via_reconcile')) && !$this->menuAllowed(ReturnsToReconcileController::VOUCHER_MENU_URL)) {
-            return response()->json(['success' => false, 'message' => 'You do not have permission to create return vouchers from Returns to Reconcile.'], 403);
+        if (!$this->menuAllowed(ReturnsToReconcileController::VOUCHER_MENU_URL)) {
+            return response()->json(['success' => false, 'message' => 'Your role cannot create a return voucher. Ask your administrator to check access to the Create Payment Voucher menu.'], 403);
         }
 
         try {
@@ -822,8 +928,7 @@ class PaymentVouchersController extends Controller
             }
 
             // Get next voucher sequence (inside this transaction, which holds the number until it commits)
-            $nextSeq = PaymentVoucherHeader::nextSequence();
-            $voucherNumber = 'PV' . $validated['post_year'] . str_pad($validated['post_month'], 2, '0', STR_PAD_LEFT) . $nextSeq;
+            [$nextSeq, $voucherNumber] = PaymentVoucherHeader::nextReference($validated['post_year'], $validated['post_month']);
             $entryCount = 0;
             
             // Create header

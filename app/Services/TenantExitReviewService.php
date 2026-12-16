@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\LeaseAgreement;
+use App\Models\Notification;
 use App\Models\TenantExit;
 use App\Models\TenantExitReview;
 use App\Models\TenantHistory;
@@ -301,8 +302,68 @@ class TenantExitReviewService
             ->where(fn ($role) => $role->whereIn('r.name', $roles)->orWhereIn('r.display_name', $roles));
     }
 
+    private function syncInbox(int $id): void
+    {
+        try {
+            if (!Schema::hasColumn('notifications', 'assignment_key')) {
+                return;
+            }
+            DB::transaction(function () use ($id) {
+                $review = TenantExitReview::lockForUpdate()->findOrFail($id);
+                $subject = 'tenant-exit:'.$id;
+                $closed = $review->stage === TenantExitReview::APPROVED && $review->accounts_resolved_at;
+                $roles = match ($review->stage) {
+                    TenantExitReview::ZONE_MANAGER => ['zone_manager', 'Zone Manager'],
+                    TenantExitReview::AUDITOR => ['internal_auditor', 'Internal Auditor'],
+                    TenantExitReview::APPROVED => self::ACCOUNTS_ROLES,
+                    default => [],
+                };
+                $ids = $closed || !$roles ? [$review->prepared_by] : $this->eligibleUsers($roles)->pluck('u.id');
+                $recipients = User::whereIn('id', $ids)->where('block', false)->get()
+                    ->filter(fn ($user) => ($closed || match ($review->stage) {
+                        TenantExitReview::RETURNED => $this->canPrepare($review->exit, $user),
+                        TenantExitReview::APPROVED => $this->canReconcile($user),
+                        default => $this->canDecide($review, $user),
+                    }) && $this->visibleTo($user)->whereKey($id)->exists());
+                $latest = DB::table('tenant_exit_review_events')->where('review_id', $id)->latest('id')->first();
+                $event = $latest->id;
+                $names = User::whereIn('id', [$latest->actor_id, $review->prepared_by])->pluck('name', 'id');
+                $key = $subject.':'.$event;
+                Notification::where('action_subject', $subject)->whereNotNull('assignment_key')
+                    ->whereNull('resolved_at')->where(function ($query) use ($key, $recipients, $closed) {
+                        $query->where('assignment_key', '!=', $key)
+                            ->orWhereNotIn('notifiable_id', $closed ? [] : $recipients->modelKeys());
+                    })->update(['resolved_at' => now(), 'read_at' => now()]);
+                $label = $closed ? 'Account closed' : ($review->stage === TenantExitReview::APPROVED
+                    ? 'Account closure required' : $review->stageLabel());
+                foreach ($recipients as $user) {
+                    Notification::firstOrCreate([
+                        'action_subject' => $subject,
+                        'assignment_key' => $closed ? null : $key,
+                        'notifiable_id' => $user->id,
+                        'notifiable_type' => User::class,
+                    ], [
+                        'type' => $closed ? 'TenantExitClosed' : 'TenantExitAssigned',
+                        'title' => 'Tenant exit #'.$review->exit_id.' - '.$label,
+                        'message' => 'Tenant exit review #'.$id.'. '.$label.'.',
+                        'data' => [
+                            'action_label' => 'Review tenant exit',
+                            'stage' => $label,
+                            'forwarded_by' => $names[$latest->actor_id] ?? null,
+                            'initiated_by' => $names[$review->prepared_by] ?? null,
+                        ],
+                        'action_url' => route('tenant-exit-reviews.show', ['review' => $id], false),
+                    ]);
+                }
+            });
+        } catch (\Throwable $error) {
+            report($error);
+        }
+    }
+
     private function log(TenantExitReview $review, User $user, string $stage, string $action, ?string $notes, ?array $details = null): void
     {
+        DB::afterCommit(fn () => $this->syncInbox($review->id));
         DB::table('tenant_exit_review_events')->insert([
             'review_id' => $review->id, 'revision' => $review->revision, 'actor_id' => $user->id,
             'stage' => $stage, 'action' => $action, 'notes' => $notes,

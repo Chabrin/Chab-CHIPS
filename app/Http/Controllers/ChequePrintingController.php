@@ -2,18 +2,21 @@
 
 namespace App\Http\Controllers;
 
+use App\Exceptions\ClientAccountException;
 use Exception;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use App\Models\PaymentVoucherHeader;
-use App\Models\PaymentVoucherLine;
 use App\Services\ApprovalService;
 use App\Services\ErrorDispatcher;
 use App\Services\VoucherPrintService;
 
 class ChequePrintingController extends Controller
 {
+    private const PRINT_DENIED = 'Your role cannot print cheques or submit vouchers. Ask your administrator to check the Update permission under Print Cheques.';
+
     protected VoucherPrintService $voucherPrints;
 
     /**
@@ -91,13 +94,22 @@ class ChequePrintingController extends Controller
         try {
             $id      = decrypt($encryptedId);
             $voucher = PaymentVoucherHeader::findOrFail($id);
-            $lines   = PaymentVoucherLine::where('voucher_number', $voucher->voucher_number)
+            if ($issue = $voucher->lineOwnershipIssue()) {
+                return redirect()->route('cheque.printing.index')->with('error', $issue);
+            }
+            $lines = $voucher->lines()
                 ->orderBy('id')
                 ->get();
 
             $approvalRequest = $voucher->approvalRequest();
+            $printBlocker = null;
+            try {
+                $voucher->assertLineTotals();
+            } catch (ClientAccountException $e) {
+                $printBlocker = $e->getMessage();
+            }
 
-            return view('finance.cheques.printing-details', compact('voucher', 'lines', 'approvalRequest'));
+            return view('finance.cheques.printing-details', compact('voucher', 'lines', 'approvalRequest', 'printBlocker'));
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error loading cheque printing details: ' . $e->getMessage());
@@ -110,24 +122,29 @@ class ChequePrintingController extends Controller
      */
     public function markPrinted(Request $request, string $encryptedId)
     {
+        if (!Auth::user()->isAbleTo(PaymentVoucherHeader::PRINT_PERMISSION)) {
+            return response()->json(['success' => false, 'message' => self::PRINT_DENIED], 403);
+        }
+
         try {
-            $id      = decrypt($encryptedId);
-            $voucher = PaymentVoucherHeader::findOrFail($id);
-
-            $sendToApproval = (bool) $request->input('send_to_approval', false);
-
-            $voucher->update(['is_printed' => 1]);
-
-            $approvalInitiated = false;
-            if ($sendToApproval) {
-                $approvalInitiated = $this->initiateApproval($voucher);
-            }
+            $id = decrypt($encryptedId);
+            $sendToApproval = $request->boolean('send_to_approval');
+            DB::transaction(function () use ($id, $sendToApproval) {
+                $voucher = PaymentVoucherHeader::whereKey($id)->lockForUpdate()->firstOrFail();
+                $voucher->assertLineTotals();
+                if ($sendToApproval) {
+                    $this->initiateApproval($voucher);
+                }
+                $voucher->update(['is_printed' => 1]);
+            });
 
             return response()->json([
                 'success'           => true,
-                'message'           => 'Voucher marked as printed' . ($approvalInitiated ? ' and sent for approval' : ''),
-                'approval_initiated' => $approvalInitiated,
+                'message'           => 'Voucher marked as printed' . ($sendToApproval ? ' and sent for approval' : ''),
+                'approval_initiated' => $sendToApproval,
             ]);
+        } catch (ClientAccountException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error marking voucher as printed: ' . $e->getMessage());
@@ -140,31 +157,22 @@ class ChequePrintingController extends Controller
      */
     public function submitToApproval(string $encryptedId)
     {
+        if (!Auth::user()->isAbleTo(PaymentVoucherHeader::PRINT_PERMISSION)) {
+            return response()->json(['success' => false, 'message' => self::PRINT_DENIED], 403);
+        }
+
         try {
             $id      = decrypt($encryptedId);
             $voucher = PaymentVoucherHeader::findOrFail($id);
 
-            $existing = $voucher->approvalRequest();
-            if ($existing) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'This voucher is already in the approval workflow',
-                ], 422);
-            }
-
-            $initiated = $this->initiateApproval($voucher);
-
-            if (!$initiated) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Could not initiate approval workflow. Please check workflow configuration.',
-                ], 500);
-            }
+            $this->initiateApproval($voucher);
 
             return response()->json([
                 'success' => true,
                 'message' => 'Voucher submitted for approval successfully',
             ]);
+        } catch (ClientAccountException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error submitting voucher to approval: ' . $e->getMessage());
@@ -172,20 +180,10 @@ class ChequePrintingController extends Controller
         }
     }
 
-    private function initiateApproval(PaymentVoucherHeader $voucher): bool
+    private function initiateApproval(PaymentVoucherHeader $voucher): void
     {
-        try {
-            $approvalService = app(ApprovalService::class);
-            $approvalService->initiateApproval(
-                'voucher',
-                $voucher->id,
-                'voucher_approval',
-                Auth::id()
-            );
-            return true;
-        } catch (Exception $e) {
-            Log::warning('Could not initiate approval workflow for voucher ' . $voucher->voucher_number . ': ' . $e->getMessage());
-            return false;
+        if (!app(ApprovalService::class)->initiateApproval('voucher', $voucher->id, 'voucher_approval', Auth::id())) {
+            throw new ClientAccountException('Submission stopped. Ask your administrator to activate Voucher Approval in Accounting Approvals and assign an active approver at level 1. Then retry this voucher.');
         }
     }
 
@@ -194,10 +192,15 @@ class ChequePrintingController extends Controller
      */
     public function printVoucher(string $encryptedId)
     {
+        abort_unless(Auth::user()->isAbleTo(PaymentVoucherHeader::PRINT_PERMISSION), 403, self::PRINT_DENIED);
+
         try {
             $id      = decrypt($encryptedId);
             $voucher = PaymentVoucherHeader::findOrFail($id);
-            $print   = $this->voucherPrints->forVoucher($voucher);
+            if ($issue = $voucher->lineOwnershipIssue()) {
+                return redirect()->back()->with('error', $issue);
+            }
+            $print = $this->voucherPrints->forVoucher($voucher);
 
             return view('finance.cheques.print-voucher', compact('voucher', 'print'));
         } catch (Exception $e) {
@@ -212,14 +215,20 @@ class ChequePrintingController extends Controller
      */
     public function printCheque(string $encryptedId)
     {
-        try {
-            $id      = decrypt($encryptedId);
-            $voucher = PaymentVoucherHeader::findOrFail($id);
-            $entries = PaymentVoucherLine::where('entry_id', $id)->get();
+        abort_unless(Auth::user()->isAbleTo(PaymentVoucherHeader::PRINT_PERMISSION), 403, self::PRINT_DENIED);
 
-            if ($entries->isEmpty()) {
-                return redirect()->back()->with('error', 'No cheque entries found for this voucher');
-            }
+        try {
+            $id = decrypt($encryptedId);
+            [$voucher, $entries] = DB::transaction(function () use ($id) {
+                $voucher = PaymentVoucherHeader::whereKey($id)->lockForUpdate()->firstOrFail();
+                $voucher->assertLineTotals();
+                $entries = $voucher->lines()->orderBy('id')->get();
+                if (!$voucher->is_printed) {
+                    $voucher->update(['is_printed' => 1]);
+                }
+
+                return [$voucher, $entries];
+            });
 
             $cheques = $entries->map(function ($line) {
                 return [
@@ -228,12 +237,9 @@ class ChequePrintingController extends Controller
                 ];
             });
 
-            if (!$voucher->is_printed) {
-                $voucher->update(['is_printed' => 1]);
-            }
-
-
             return view('finance.cheques.print-cheque', compact('voucher', 'cheques'));
+        } catch (ClientAccountException $e) {
+            return redirect()->back()->with('error', $e->getMessage());
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error printing cheque: ' . $e->getMessage());

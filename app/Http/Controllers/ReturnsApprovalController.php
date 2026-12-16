@@ -16,6 +16,7 @@ use App\Traits\HandlesApprovalWorkflow;
 use App\Traits\HandlesReturnApprovalWorkflow;
 use App\Jobs\ProcessReturnsFinalApprovalJob;
 use App\Services\ReturnApprovalWorkflowService;
+use App\Services\ReturnApprovalInbox;
 use App\Services\ReturnPostingService;
 use App\Exceptions\ClientAccountException;
 use App\Exceptions\ReturnApprovalException;
@@ -711,7 +712,7 @@ class ReturnsApprovalController extends Controller
                 if ($refusal = $this->returnApprovals->actorRefusal($approvalItem, $level, (int) auth()->id())) throw new ReturnApprovalException($refusal);
                 $actorRowId = $this->returnApprovals->recordActor((int) $approvalItem->id, $level, (int) auth()->id(), 'Approved');
 
-                DB::table('cb_approval_actions')->insert([
+                $actionId = DB::table('cb_approval_actions')->insertGetId([
                     'item_approver_id' => $actorRowId,
                     'approval_item_id' => $approvalItem->id,
                     'actor_id' => auth()->id(),
@@ -772,6 +773,7 @@ class ReturnsApprovalController extends Controller
                     $message = 'Return verified. Moved to Level ' . ($level + 1) . ' for approval.';
                 }
 
+                app(ReturnApprovalInbox::class)->transition($approvalItem, $actionId, $isFinal ? null : $level + 1, (int) auth()->id());
                 DB::commit();
                 return response()->json(['success' => true, 'message' => $message]);
             } catch (Exception $e) {
@@ -847,7 +849,7 @@ class ReturnsApprovalController extends Controller
                 $this->returnApprovals->reopenFrom((int) $approvalItem->id, (int) $request->return_to_level);
                 $actorRowId = $this->returnApprovals->recordActor((int) $approvalItem->id, $level, (int) auth()->id(), 'Rejected');
 
-                DB::table('cb_approval_actions')->insert([
+                $actionId = DB::table('cb_approval_actions')->insertGetId([
                     'item_approver_id' => $actorRowId,
                     'approval_item_id' => $approvalItem->id,
                     'actor_id' => auth()->id(),
@@ -869,6 +871,7 @@ class ReturnsApprovalController extends Controller
                 DB::table('cb_approval_items')->where('id', $approvalItem->id)
                     ->update(['status' => 'InProgress', 'current_level' => $request->return_to_level, 'updated_at' => now()]);
 
+                app(ReturnApprovalInbox::class)->transition($approvalItem, $actionId, (int) $request->return_to_level, (int) auth()->id(), returned: true);
                 DB::commit();
                 return response()->json(['success' => true, 'message' => 'Return sent back to Level ' . $request->return_to_level . ' for revision']);
             } catch (Exception $e) {

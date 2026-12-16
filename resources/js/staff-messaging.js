@@ -1,4 +1,4 @@
-const headerLink = document.getElementById('staff-messaging-link');
+const inboxButton = document.getElementById('hr-notification-bell');
 
 // crypto.randomUUID() only exists on HTTPS or localhost pages, so build a v4 UUID
 // from getRandomValues (available everywhere) when it is missing, e.g. on http://*.test.
@@ -11,31 +11,15 @@ function newClientToken() {
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-if (headerLink) {
-    initializeStaffMessaging(headerLink);
+if (inboxButton?.dataset.staffMessagingUrl) {
+    initializeStaffMessaging(inboxButton);
 }
 
-function initializeStaffMessaging(link) {
-    const userId = Number(link.dataset.userId);
-    const baseUrl = link.dataset.baseUrl;
-    const badge = document.getElementById('staff-message-count');
-    const alert = document.getElementById('staff-message-alert');
+function initializeStaffMessaging(button) {
+    const userId = Number(button.dataset.userId);
+    const baseUrl = button.dataset.staffMessagingUrl;
     const page = document.querySelector('[data-staff-messaging]');
     const csrf = document.querySelector('meta[name="csrf-token"]').content;
-    let unreadRequest = 0;
-    let alertTimeout;
-    let unreadTimer;
-
-    function displayUnread(count) {
-        badge.textContent = count > 99 ? '99+' : count;
-        badge.hidden = count === 0;
-        link.setAttribute('aria-label', `Staff messages, ${count} unread`);
-    }
-
-    function scheduleUnreadRefresh() {
-        clearTimeout(unreadTimer);
-        unreadTimer = setTimeout(refreshUnread, 100);
-    }
 
     async function api(path, { method = 'GET', data, params } = {}) {
         const response = await window.axios({
@@ -48,68 +32,20 @@ function initializeStaffMessaging(link) {
         return response.data;
     }
 
-    async function refreshUnread() {
-        const version = ++unreadRequest;
-        try {
-            const result = await api('/unread-count');
-            if (version !== unreadRequest) return;
-            displayUnread(result.unread_count);
-        } catch (error) {
-            if (error.response?.status === 403) {
-                badge.hidden = true;
-            }
-        }
-    }
-
-    function showIncomingAlert(event) {
-        clearTimeout(alertTimeout);
-        alert.replaceChildren();
-        const destination = document.createElement('a');
-        destination.href = baseUrl + '?conversation=' + event.conversation_id;
-        destination.textContent = 'You have a new staff message. Open messages';
-        const dismiss = document.createElement('button');
-        dismiss.type = 'button';
-        dismiss.textContent = '×';
-        dismiss.setAttribute('aria-label', 'Dismiss message alert');
-        dismiss.addEventListener('click', () => { alert.hidden = true; });
-        alert.append(destination, dismiss);
-        alert.hidden = false;
-        alertTimeout = setTimeout(() => { alert.hidden = true; }, 12000);
-    }
-
-    if (!page) refreshUnread();
-    window.addEventListener('chips:staff-unread-refresh', scheduleUnreadRefresh);
-    window.addEventListener('chips:staff-count', event => {
-        ++unreadRequest;
-        displayUnread(event.detail);
-    });
-    document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && !page) scheduleUnreadRefresh();
-    });
-
     if (page) initializeInbox(page, userId, api);
 
     if (!window.Echo) {
         const status = document.getElementById('sm-live-status');
-        if (status) status.textContent = 'Live updates unavailable. Refresh to check for new messages.';
+        if (status) status.textContent = 'Checking for messages every 15 seconds.';
         return;
     }
 
     const channel = window.Echo.private('staff-messaging.user.' + userId);
     channel.subscribed(() => {
-        if (!page) scheduleUnreadRefresh();
         window.dispatchEvent(new CustomEvent('chips:staff-reconnected'));
     });
     channel.listen('.staff.messaging.updated', event => {
-        const affectsUnread = (event.kind === 'message_created' && Number(event.actor_id) !== userId)
-            || (event.kind === 'messages_read' && Number(event.actor_id) === userId);
-        if (affectsUnread && (!page || page.dataset.listMode === 'staff')) scheduleUnreadRefresh();
         window.dispatchEvent(new CustomEvent('chips:staff-update', { detail: event }));
-        const viewingConversation = !document.hidden
-            && page?.dataset.activeConversation === String(event.conversation_id);
-        if (event.kind === 'message_created' && Number(event.actor_id) !== userId && !viewingConversation) {
-            showIncomingAlert(event);
-        }
     });
 
     const connection = window.Echo.connector.pusher.connection;
@@ -134,10 +70,7 @@ function initializeInbox(page, userId, api) {
     const list = element('sm-list');
     const listStatus = element('sm-list-status');
     const moreList = element('sm-more-list');
-    const searchArea = element('sm-staff-search-area');
     const search = element('sm-staff-search');
-    const inboxTab = element('sm-inbox-tab');
-    const staffTab = element('sm-staff-tab');
     const messageList = element('sm-messages');
     const history = element('sm-history');
     const older = element('sm-older');
@@ -149,7 +82,21 @@ function initializeInbox(page, userId, api) {
     const fileInput = element('sm-files');
     const draftFiles = element('sm-draft-files');
     const errorBox = element('sm-error');
+    const archived = document.getElementById('sm-archived');
+    const views = page.querySelectorAll('[data-view]');
+    let view = 'all';
     let mode = 'inbox';
+
+    function displayName(name) {
+        return name === name.toUpperCase()
+            ? name.toLowerCase().replace(/(^|[\s-])\p{L}/gu, part => part.toUpperCase()) : name;
+    }
+
+    function setAvatar(avatar, person) {
+        const parts = person.name.trim().split(/\s+/);
+        avatar.textContent = (parts[0].slice(0, 1) + (parts.length > 1 ? parts.at(-1)[0] : '')).toUpperCase();
+        avatar.dataset.tone = Number(person.id) % 5;
+    }
     let listPage = 1;
     let listVersion = 0;
     let entries = [];
@@ -207,23 +154,6 @@ function initializeInbox(page, userId, api) {
         renderDraftFiles();
     });
 
-    function resizeWorkspace() {
-        const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
-        const debugbar = document.querySelector('.phpdebugbar');
-        const toolbarTop = debugbar?.getBoundingClientRect().top ?? viewportHeight;
-        const overlayHeight = Math.max(0, viewportHeight - toolbarTop);
-        document.body.style.setProperty('--sm-viewport-height', viewportHeight + 'px');
-        document.body.style.setProperty('--sm-debugbar-height', overlayHeight + 'px');
-    }
-    resizeWorkspace();
-    window.addEventListener('resize', resizeWorkspace);
-    window.visualViewport?.addEventListener('resize', resizeWorkspace);
-    window.addEventListener('load', () => {
-        resizeWorkspace();
-        const debugbar = document.querySelector('.phpdebugbar');
-        if (debugbar) new ResizeObserver(resizeWorkspace).observe(debugbar);
-    });
-
     function scheduleInboxRefresh() {
         if (mode !== 'inbox') return;
         if (listBusy) {
@@ -254,22 +184,33 @@ function initializeInbox(page, userId, api) {
             const button = document.createElement('button');
             button.type = 'button';
             button.className = 'sm-list-entry';
-            if (mode === 'inbox') button.setAttribute('aria-current', String(entry.id === current?.id));
+            if (mode === 'inbox') button.setAttribute('aria-current', String(String(entry.id) === page.dataset.activeConversation));
             const avatar = document.createElement('span');
             avatar.className = 'sm-avatar';
             avatar.setAttribute('aria-hidden', 'true');
-            avatar.textContent = person.name.trim().slice(0, 1).toUpperCase();
+            setAvatar(avatar, person);
             const copy = document.createElement('span');
             copy.className = 'sm-entry-copy';
             const name = document.createElement('span');
             name.className = 'sm-entry-name';
-            name.textContent = person.name;
+            name.textContent = displayName(person.name);
             const preview = document.createElement('span');
             preview.className = 'sm-entry-preview';
             preview.textContent = mode === 'staff' ? person.role
                 : entry.latest_message?.body || (entry.latest_message?.attachment_count ? 'Attachment' : 'No messages yet');
+            if (Number(entry.latest_message?.sender_id) === userId) preview.textContent = 'You: ' + preview.textContent;
             copy.append(name, preview);
             button.append(avatar, copy);
+            if (entry.latest_message?.created_at) {
+                const time = document.createElement('time');
+                time.dateTime = entry.latest_message.created_at;
+                const date = new Date(time.dateTime);
+                time.title = date.toLocaleString();
+                time.textContent = date.toDateString() === new Date().toDateString()
+                    ? date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+                    : date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+                button.appendChild(time);
+            }
             if (mode === 'inbox' && entry.unread_count > 0) {
                 const count = document.createElement('span');
                 count.className = 'sm-unread';
@@ -277,7 +218,35 @@ function initializeInbox(page, userId, api) {
                 button.append(count);
             }
             button.addEventListener('click', () => mode === 'staff' ? startConversation(person, button) : openConversation(entry.id));
-            list.append(button);
+            if (mode !== 'inbox' || !archived || !entry.latest_message) {
+                list.append(button);
+                continue;
+            }
+            const row = document.createElement('div');
+            row.className = 'sm-row';
+            const move = document.createElement('button');
+            move.className = 'sm-move';
+            const archive = view !== 'archived';
+            move.title = archive ? 'Archive' : 'Restore';
+            move.setAttribute('aria-label', move.title + ' ' + person.name);
+            const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            icon.setAttribute('viewBox', '0 0 24 24');
+            const path = document.createElementNS(icon.namespaceURI, 'path');
+            path.setAttribute('d', archive ? 'M3 4h18v4H3zM5 8v12h14V8M10 12h4' : 'M5 8h10a6 6 0 0 1 0 12H9M10 3 5 8l5 5');
+            icon.append(path);
+            move.append(icon);
+            move.onclick = async () => {
+                move.disabled = true;
+                try {
+                    await window.axios.post(archived.dataset.url, {
+                        kind: 'staff', id: entry.id, archive, last_message_id: entry.latest_message.id,
+                    });
+                    if (current?.id === entry.id) closeChat();
+                    await loadList();
+                } catch (error) { showError(error); move.disabled = false; }
+            };
+            row.append(button, move);
+            list.append(row);
         }
     }
 
@@ -285,12 +254,16 @@ function initializeInbox(page, userId, api) {
         const version = ++listVersion;
         const requestedMode = mode;
         const requestedPage = append ? listPage + 1 : 1;
-        listStatus.textContent = 'Loading…';
+        if (!entries.length) listStatus.textContent = requestedMode === 'staff' ? 'Loading colleagues...' : 'Loading chats...';
         moreList.disabled = true;
         listBusy = true;
         try {
             const result = await api(requestedMode === 'staff' ? '/directory' : '/conversations', {
-                params: { page: requestedPage, search: requestedMode === 'staff' ? search.value.trim() : undefined },
+                params: {
+                    page: requestedPage, search: search.value.trim() || undefined,
+                    archived: requestedMode === 'inbox' && view === 'archived' ? 1 : undefined,
+                    unread: requestedMode === 'inbox' && view === 'unread' ? 1 : undefined,
+                },
             });
             if (version !== listVersion || mode !== requestedMode) return;
             const incoming = requestedMode === 'staff' ? result.users : result.conversations;
@@ -302,7 +275,8 @@ function initializeInbox(page, userId, api) {
             moreList.hidden = !result.has_more;
             renderList();
             listStatus.textContent = entries.length ? '' : requestedMode === 'staff'
-                ? 'No colleagues match your search.' : 'No conversations yet. Choose Find staff to begin.';
+                ? 'No colleagues match your search.' : search.value.trim() ? 'No matching chats. Use New message to find a colleague.'
+                : view === 'unread' ? 'No unread chats.' : view === 'archived' ? 'No archived chats.' : 'No chats yet.';
         } catch (error) {
             if (version !== listVersion) return;
             listStatus.textContent = 'Unable to load this list.';
@@ -322,9 +296,13 @@ function initializeInbox(page, userId, api) {
     function selectMode(nextMode) {
         mode = nextMode;
         page.dataset.listMode = mode;
-        inboxTab.setAttribute('aria-pressed', String(mode === 'inbox'));
-        staffTab.setAttribute('aria-pressed', String(mode === 'staff'));
-        searchArea.hidden = mode !== 'staff';
+        clearTimeout(searchTimeout);
+        element('sm-list-title').textContent = mode === 'staff' ? 'New message' : 'Chats';
+        element('sm-start-label').textContent = mode === 'staff' ? 'Cancel' : 'New message';
+        search.value = '';
+        search.placeholder = mode === 'staff' ? 'Search colleagues' : 'Search chats';
+        search.setAttribute('aria-label', search.placeholder);
+        views.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.view === view)));
         list.setAttribute('aria-label', mode === 'staff' ? 'Staff directory' : 'Conversations');
         entries = [];
         renderList();
@@ -337,6 +315,7 @@ function initializeInbox(page, userId, api) {
         button.disabled = true;
         try {
             const result = await api('/conversations', { method: 'POST', data: { user_id: person.id } });
+            view = 'all';
             selectMode('inbox');
             openConversation(result.conversation.id);
         } catch (error) {
@@ -349,7 +328,21 @@ function initializeInbox(page, userId, api) {
         if (state !== current) return;
         messageList.replaceChildren();
         const messages = Array.from(state.messages.values()).sort((a, b) => a.id - b.id);
+        let previousDay;
+        const today = new Date();
+        const yesterday = new Date();
+        yesterday.setDate(today.getDate() - 1);
         for (const message of messages) {
+            const date = new Date(message.created_at);
+            const day = date.toDateString();
+            if (day !== previousDay) {
+                const divider = document.createElement('li');
+                divider.className = 'sm-day';
+                divider.textContent = day === today.toDateString() ? 'Today' : day === yesterday.toDateString()
+                    ? 'Yesterday' : date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+                messageList.append(divider);
+                previousDay = day;
+            }
             const item = document.createElement('li');
             item.className = 'sm-message';
             item.dataset.own = String(Number(message.sender_id) === userId);
@@ -366,9 +359,8 @@ function initializeInbox(page, userId, api) {
             const time = document.createElement('time');
             time.className = 'sm-message-time';
             time.dateTime = message.created_at;
-            time.textContent = new Date(message.created_at).toLocaleString([], {
-                month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
-            });
+            time.textContent = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            time.title = date.toLocaleString();
             item.append(text, time);
             messageList.append(item);
         }
@@ -400,6 +392,7 @@ function initializeInbox(page, userId, api) {
                 entry.unread_count = Array.from(state.messages.values()).filter(message =>
                     Number(message.sender_id) !== userId && !message.read_at).length;
                 renderList();
+                if (view === 'unread') scheduleInboxRefresh();
             }
         } catch (error) {
             if (state === current) showError(error);
@@ -425,7 +418,10 @@ function initializeInbox(page, userId, api) {
                 if (result.messages.length) state.cursor = Number(result.messages.at(-1).id);
                 if (!newest) state.hasOlder = result.has_more;
                 state.canSend = result.conversation.can_send;
-                element('sm-chat-title').textContent = result.conversation.other_user.name;
+                const person = result.conversation.other_user;
+                element('sm-chat-title').textContent = displayName(person.name);
+                setAvatar(element('sm-chat-avatar'), person);
+                element('sm-chat-subtitle').hidden = state.canSend;
                 element('sm-chat-subtitle').textContent = state.canSend
                     ? 'Only you and this colleague can access this conversation in CHIPS.'
                     : 'This colleague is currently unavailable for new messages.';
@@ -449,11 +445,17 @@ function initializeInbox(page, userId, api) {
     }
 
     function openConversation(id) {
+        if (current?.id === Number(id) && current.canSend) {
+            body.focus();
+            return;
+        }
         clearError();
         current = { id: Number(id), messages: new Map(), hasOlder: false, loading: false,
             pending: false, cursor: 0, readThrough: 0, canSend: false, sending: false, pendingSend: null, files: [] };
         page.dataset.activeConversation = String(current.id);
         element('sm-empty').hidden = true;
+        element('sm-chat-avatar').textContent = '';
+        element('sm-chat-subtitle').hidden = true;
         element('sm-chat-title').textContent = 'Loading conversation…';
         element('sm-chat-subtitle').textContent = '';
         history.hidden = false;
@@ -549,13 +551,24 @@ function initializeInbox(page, userId, api) {
             composer.requestSubmit();
         }
     });
-    inboxTab.addEventListener('click', () => selectMode('inbox'));
-    staffTab.addEventListener('click', () => selectMode('staff'));
-    element('sm-start').addEventListener('click', () => selectMode('staff'));
-    element('sm-back').addEventListener('click', () => {
-        delete page.dataset.activeConversation;
+    element('sm-start').addEventListener('click', () => selectMode(mode === 'staff' ? 'inbox' : 'staff'));
+    views.forEach(button => button.addEventListener('click', () => {
+        view = button.dataset.view;
         selectMode('inbox');
-    });
+    }));
+    element('sm-back').addEventListener('click', closeChat);
+    function closeChat() {
+        delete page.dataset.activeConversation;
+        current = null;
+        element('sm-empty').hidden = false;
+        composer.hidden = true;
+        history.hidden = true;
+        messageList.replaceChildren();
+        const url = new URL(window.location.href);
+        url.searchParams.delete('conversation');
+        window.history.replaceState(null, '', url);
+        renderList();
+    }
     moreList.addEventListener('click', () => loadList(true));
     search.addEventListener('input', () => {
         clearTimeout(searchTimeout);
@@ -574,6 +587,9 @@ function initializeInbox(page, userId, api) {
         scheduleInboxRefresh();
         if (current) syncConversation(current);
     }
+    window.setInterval(() => {
+        if (window.Echo?.connector?.pusher?.connection?.state !== 'connected') catchUp();
+    }, 15000);
     window.addEventListener('chips:staff-reconnected', catchUp);
     document.addEventListener('visibilitychange', catchUp);
 
