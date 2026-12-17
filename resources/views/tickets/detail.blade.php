@@ -1,5 +1,13 @@
 @extends('tickets.shell')
 @section('workspace')
+@if(session('ticket_result.number') === $t->ticket_number && session('ticket_result'))
+<div id="ticket-result" role="status" tabindex="-1" class="d-flex flex-wrap align-items-center gap-2 rounded p-3 mb-3"
+     style="scroll-margin-top:140px;background:#e9f8ef;color:#155735;border-left:4px solid #218653">
+    <strong>{{ $t->ticket_number }} � {{ $t->display_stage }}</strong>
+    <span>{{ session('ticket_result.message') }}</span>
+    <a class="ms-auto text-decoration-underline" href="{{ route($admin?'tickets.admin.index':'tickets.my') }}">{{ $admin?'Back to ticket queue':'Back to my tickets' }}</a>
+</div>
+@endif
 @php($lead=auth()->user()->hasRole('support_lead'))
 <div class="row"><div class="col-lg-8">
 <div class="panel"><small class="text-muted">{{ $t->ticket_number }} · {{ $t->user?->name }} · {{ $t->created_at }}</small>
@@ -14,58 +22,64 @@
 @include('tickets.files',['files'=>$r->attachments])
 </div>
 @endforeach
-@if(!$t->isClosed() && ($admin?($lead || $t->assigned_to==auth()->id()):$t->user_id==auth()->id()))
+@if(!$t->isClosed() && ($admin?($t->assigned_to && ($lead || $t->assigned_to==auth()->id())):$t->user_id==auth()->id()))
 @if(!$admin && $t->isResolved())
 <form method="post" action="{{ route('tickets.reply',$t->encrypted_id) }}">
 @csrf
 <button name="confirm" value="1" class="btn btn-success btn-sm mb-3">Confirm fix and close</button>
 </form>
 @endif
-<form class="panel" method="post" enctype="multipart/form-data" action="{{ route($admin?'tickets.admin.reply':'tickets.reply',$t->encrypted_id) }}">
-@csrf
-<label>Message<textarea class="form-control" rows="4" name="body" required>{{ old('body') }}</textarea></label>
-@include('tickets.upload')
+<div class="panel">
 @if($admin)
-@if(!$t->isResolved())
-<label>Update stage<select class="form-select" name="stage"><option value="">Keep current stage</option>
-@foreach(\App\Http\Controllers\TicketController::STAGES as $s)
-@if($s!=='Resolved'||$t->stage==='Awaiting deployment')
-<option @selected(old('stage')===$s)>{{ $s }}</option>
-@endif
-@endforeach
-</select></label>
-@if($t->stage==='Awaiting deployment')<label><input type="checkbox" name="deployed" value="1"> I verified deployment before marking this resolved</label>@endif
-@endif
-<label>Technical record · developers only<textarea class="form-control" rows="4" name="technical" placeholder="Root cause, fix, branch, commit, test results, deployment date and owner">{{ old('technical',$t->technical) }}</textarea></label>
-<button class="btn btn-warning btn-sm" name="internal" value="1">Save private note</button>
-@endif
-<button class="btn btn-primary btn-sm">{{ !$admin && $t->isResolved()?'Reopen with reply':'Send public reply' }}</button>
+<div class="bar">
+<button class="btn btn-sm btn-primary" type="button" onclick="ticketTab(this,false)">Reply to requester</button>
+<button class="btn btn-sm btn-light" type="button" onclick="ticketTab(this,true)">Internal notes</button>
+</div>
+<script>
+function ticketTab(button,privateMode){
+    const panel=button.closest('.panel');
+    panel.querySelector('[data-private]').hidden=!privateMode;
+    panel.querySelector('[data-public]').hidden=privateMode;
+    button.parentElement.querySelectorAll('button').forEach(b=>b.className='btn btn-sm '+(b===button?'btn-primary':'btn-light'));
+}
+</script>
+<form hidden data-private method="post" enctype="multipart/form-data" action="{{ route('tickets.admin.reply',$t->encrypted_id) }}">
+@csrf
+<input type="hidden" name="internal" value="1">
+<label>Private note for the support team<textarea class="form-control" required rows="4" maxlength="5000" name="body"></textarea></label>
+@include('tickets.upload')
+<button class="btn btn-warning btn-sm">Save private note</button>
 </form>
 @endif
+<form data-public method="post" enctype="multipart/form-data" action="{{ route($admin?'tickets.admin.reply':'tickets.reply',$t->encrypted_id) }}">
+@csrf
+<label>Message<textarea class="form-control" rows="4" maxlength="5000" name="body" required></textarea></label>
+@include('tickets.upload')
+<button class="btn btn-primary btn-sm">{{ !$admin && $t->isResolved()?'Reopen with reply':'Send public reply' }}</button>
+@if($admin && !$t->isResolved())
+<button class="btn btn-light btn-sm" name="stage" value="Awaiting information">Request information</button>
+@endif
+</form>
+</div>
+@endif
 </div><aside class="col-lg-4">
-<div class="panel"><h6>{{ $t->display_stage }}</h6>{{ $t->module }} · {{ $t->category }}<hr>
+<div class="panel"><h6>{{ $t->display_stage }}</h6>
+@if($t->isResolved())
+<p>{{ $admin?'Awaiting requester confirmation.':'Confirm the fix below or reply to reopen this ticket.' }}</p>
+@endif
+{{ $t->module }} · {{ $t->category }}<hr>
 {{ ucfirst($t->priority) }} priority<br>Developer · {{ $t->assignedTo?->name??'Unassigned' }}
 @if($admin)
 @if(!$t->isClosed() && !$t->isResolved())
+<hr>
+@if(!$t->assigned_to)<p>Assign this ticket to start work.</p>@endif
+@include('tickets.actions',['queue'=>false])
 <hr><h6>Internal targets (EAT)</h6>
 @if($t->paused_at)<strong>Paused</strong>
 @else
 @if(!$t->answered_at && $t->response_due)<p>First response due {{ $t->response_due }}</p>@endif
 <p>Resolution due {{ $t->resolution_due ?? 'Unscheduled' }}</p>
 @endif
-@endif
-@if(!$t->isClosed() && !$t->isResolved() && ($lead || !$t->assigned_to))
-<form method="post" class="mt-3" action="{{ route('tickets.admin.assign',$t->encrypted_id) }}">
-@csrf
-@method('PATCH')
-@if($lead)
-<label>Developer<select class="form-select" name="assigned_to" required>@foreach($team as $u)<option value="{{ $u->id }}" @selected($u->id==$t->assigned_to)>{{ $u->name }}</option>@endforeach</select></label>
-<label>Priority<select class="form-select" name="priority">@foreach(['urgent','high','medium','low'] as $p)<option @selected($p===$t->priority)>{{ $p }}</option>@endforeach</select></label>
-@else
-<input type="hidden" name="assigned_to" value="{{ auth()->id() }}"><input type="hidden" name="priority" value="{{ $t->priority }}">
-@endif
-<button class="btn btn-primary btn-sm">{{ $lead?'Save assignment':'Assign to me' }}</button>
-</form>
 @endif
 <hr><h6>Technical record</h6><div class="message">{{ $t->technical??'No details yet' }}</div>
 <hr><h6>Activity</h6>

@@ -16,7 +16,7 @@ class TicketController extends Controller
 {
     const TYPES = ['System bug', 'Data discrepancy', 'Access and permissions', 'Performance', 'Feature request', 'Enhancement', 'Configuration', 'Report request', 'User assistance', 'Outage'];
 
-    const STAGES = ['Under review', 'In progress', 'Awaiting information', 'Testing', 'Awaiting deployment', 'Resolved', 'Deferred', 'Declined'];
+    const STAGES = ['In progress', 'Pending', 'Resolved'];
 
     const FILES = ['attachments' => 'nullable|array|max:5', 'attachments.*' => 'file|max:5120|mimes:jpg,jpeg,png,webp,pdf,docx,xlsx,txt,csv'];
 
@@ -44,7 +44,11 @@ class TicketController extends Controller
         $this->access($admin);
         $all = $admin || (auth()->user()->hasRole('directors') && request('queue') === 'all');
         $base = Ticket::with('user', 'assignedTo')->when(! $all, fn ($q) => $q->where('user_id', auth()->id()));
-        $stats = (clone $base)->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status');
+        $stats = [];
+        foreach ((clone $base)->selectRaw('status, stage, assigned_to, paused_at, count(*) as total')->groupBy('status', 'stage', 'assigned_to', 'paused_at')->get() as $row) {
+            $label = $row->display_stage;
+            $stats[$label] = ($stats[$label] ?? 0) + $row->total;
+        }
         if ($admin) {
             match (request('queue')) {
                 'mine' => $base->where('assigned_to', auth()->id()),
@@ -57,9 +61,18 @@ class TicketController extends Controller
             if (request()->filled($key)) {
                 $value = request()->string($key)->toString();
                 if ($key === 'stage') {
+                    $unclaimed = fn ($q) => $q->where('status', 'in_progress')->whereNull('assigned_to')
+                        ->whereNull('paused_at')->where(fn ($s) => $s->whereNull('stage')->orWhere('stage', '!=', 'Reopened'));
+                    if ($value === 'New') {
+                        $base->where(fn ($q) => $q->where('status', 'open')->orWhere($unclaimed));
+                        continue;
+                    }
+                    if ($value === 'In progress') {
+                        $base->whereNot($unclaimed);
+                    }
                     $legacy = array_search($value, Ticket::LEGACY_STAGES, true);
                     $base->where(function ($query) use ($value, $legacy) {
-                        $query->where('stage', $value);
+                        $query->whereIn('stage', [$value, ...array_keys(Ticket::STAGE_GROUPS, $value, true)]);
                         if ($legacy !== false) {
                             $query->orWhere(fn ($old) => $old->whereNull('stage')->where('status', $legacy));
                         }
@@ -78,7 +91,7 @@ class TicketController extends Controller
                 $f = fopen('php://output', 'w');
                 fputcsv($f, ['Ticket', 'Subject', 'Module', 'Category', 'Priority', 'Stage', 'Developer', 'Created', 'First response', 'Resolved', 'Due']);
                 foreach ($base->lazy() as $t) {
-                    fputcsv($f, array_map(fn ($v) => preg_match('/^\s*[=+@-]/', (string) $v) ? "'".$v : $v, [$t->ticket_number, $t->subject, $t->module, $t->category, $t->priority, $t->stage ?? $t->status, $t->assignedTo?->name, $t->created_at, $t->answered_at, $t->resolved_at, $t->resolution_due]));
+                    fputcsv($f, array_map(fn ($v) => preg_match('/^\s*[=+@-]/', (string) $v) ? "'".$v : $v, [$t->ticket_number, $t->subject, $t->module, $t->category, $t->priority, $t->display_stage, $t->assignedTo?->name, $t->created_at, $t->answered_at, $t->resolved_at, $t->resolution_due]));
                 }
                 fclose($f);
             }, 'support.csv');
@@ -172,6 +185,16 @@ class TicketController extends Controller
         return response()->json(['ok' => true]);
     }
 
+    private function ticketSaved(Ticket $ticket, bool $admin, string $message)
+    {
+        $url = route($admin ? 'tickets.admin.show' : 'tickets.show', $ticket->encrypted_id);
+
+        return redirect()->to($url.'#ticket-result', 303)->with('ticket_result', [
+            'number' => $ticket->ticket_number,
+            'message' => $message,
+        ]);
+    }
+
     public function adminAssign($encryptedId)
     {
         return DB::transaction(function () use ($encryptedId) {
@@ -179,23 +202,26 @@ class TicketController extends Controller
             abort_if(in_array($t->status, ['closed', 'resolved']), 409);
             $data = request()->validate(['assigned_to' => 'required|integer', 'priority' => 'required|in:low,medium,high,urgent']);
             abort_unless(auth()->user()->hasRole('support_lead') || (! $t->assigned_to && $data['assigned_to'] == auth()->id() && $data['priority'] === $t->priority), 403);
+            if (request()->boolean('claim') && $t->assigned_to) {
+                return back()->withErrors(['assigned_to' => 'Already assigned. Refresh the queue to see the owner.']);
+            }
             $user = Support::team()->lockForUpdate()->findOrFail($data['assigned_to']);
             if ($t->priority !== $data['priority']) {
                 $t->priority = $data['priority'];
                 SupportClock::deadlines($t);
                 $t->escalated_at = null;
             }
-            $t->assigned_to = $user->id;
-            if ($t->status === 'open') {
+            if ($t->status === 'open' || (! $t->assigned_to && ! $t->paused_at)) {
                 $t->status = 'in_progress';
-                $t->stage = 'Under review';
+                $t->stage = 'In progress';
             }
+            $t->assigned_to = $user->id;
             $t->save();
             $this->log($t, "Assigned to #$user->id Â· $t->priority");
             Support::alert($t, 'Assigned');
             Support::alert($t, 'Developer assigned', true);
 
-            return back();
+            return $this->ticketSaved($t, true, 'Assignment saved. '.$user->name.' · '.ucfirst($t->priority).' priority.');
         });
     }
 
@@ -211,7 +237,29 @@ class TicketController extends Controller
 
     public function adminUpdateStatus($encryptedId)
     {
-        return $this->updateThread($encryptedId, true);
+        return DB::transaction(function () use ($encryptedId) {
+            $t = $this->ticket($encryptedId, true, true);
+            abort_unless(auth()->user()->hasRole('support_lead') || $t->assigned_to == auth()->id(), 403);
+            abort_if($t->isClosed() || $t->isResolved(), 409);
+            if (! $t->assigned_to) {
+                return back()->withErrors(['assigned_to' => 'Assign this ticket first.']);
+            }
+            $data = request()->validate(['stage' => 'required|in:In progress,Pending']);
+            $stage = $data['stage'];
+            if ($stage === 'Pending') {
+                $t->paused_at ??= now();
+            } elseif ($t->paused_at) {
+                SupportClock::resume($t);
+            }
+            $t->stage = $stage === 'Pending' ? 'Deferred' : $stage;
+            $t->status = 'in_progress';
+            $t->updated_at = now();
+            $t->save();
+            $this->log($t, $stage);
+            Support::alert($t, $stage, true);
+
+            return $this->ticketSaved($t, true, 'Status updated to '.$stage.'.');
+        });
     }
 
     private function updateThread($id, $admin)
@@ -220,21 +268,25 @@ class TicketController extends Controller
             $t = $this->ticket($id, $admin, true);
             abort_if($t->isClosed(), 409);
             abort_unless($admin ? ($t->assigned_to == auth()->id() || auth()->user()->hasRole('support_lead')) : $t->user_id == auth()->id(), 403);
+            if ($admin && ! $t->assigned_to) {
+                return back()->withErrors(['assigned_to' => 'Assign this ticket before replying or resolving.']);
+            }
             $note = $admin && request()->boolean('internal');
             $confirm = ! $admin && request()->boolean('confirm');
-            request()->validate(self::FILES + ['body' => $confirm ? 'nullable|string|max:5000' : 'required|string|max:5000', 'technical' => 'nullable|string|max:10000', 'stage' => 'nullable|in:'.implode(',', self::STAGES)]);
+            request()->validate(self::FILES + ['body' => $confirm ? 'nullable|string|max:5000' : 'required|string|max:5000', 'technical' => 'nullable|string|max:10000', 'stage' => 'nullable|in:Awaiting information,Resolved']);
             $stage = null;
             if ($admin) {
                 if (request()->filled('technical')) {
-                    $t->technical = request('technical');
+                    $t->technical = trim($t->technical."\n".request('technical'));
                 }
                 if (! $note) {
                     $t->answered_at ??= now();
                     $stage = request('stage');
+                    if ($stage === 'Resolved' && $t->isResolved()) {
+                        return $this->ticketSaved($t, true, 'Already resolved. Waiting for the requester to confirm.');
+                    }
                     abort_if($stage && $t->isResolved(), 409);
                     if ($stage === 'Resolved') {
-                        abort_unless($t->stage === 'Awaiting deployment', 422);
-                        request()->validate(['deployed' => 'accepted'], ['deployed.accepted' => 'Confirm deployment before resolving this ticket.']);
                         $t->resolved_at = now();
                     }
                 }
@@ -242,8 +294,8 @@ class TicketController extends Controller
                 abort_unless($t->isResolved(), 409);
                 request()->validate(['attachments' => 'prohibited', 'body' => 'prohibited']);
                 $stage = 'Closed';
-            } elseif ($t->isResolved() || in_array($t->stage, ['Awaiting information', 'Declined'])) {
-                $stage = $t->isResolved() ? 'Reopened' : 'In progress';
+            } elseif ($t->isResolved() || in_array($t->stage, ['Awaiting information', 'Deferred', 'Declined'])) {
+                $stage = $t->isResolved() ? 'Reopened' : ($t->assigned_to ? 'In progress' : 'New');
                 $t->resolved_at = null;
                 $t->escalated_at = null;
             }
@@ -258,7 +310,7 @@ class TicketController extends Controller
                 }
                 $t->stage = $stage;
                 $t->status = match ($stage) {
-                    'Resolved' => 'resolved','Closed' => 'closed',default => 'in_progress'
+                    'Resolved' => 'resolved','Closed' => 'closed','New' => 'open',default => 'in_progress'
                 };
             }
             $t->updated_at = now();
@@ -271,7 +323,16 @@ class TicketController extends Controller
                 Support::alert($t, $event, $admin);
             }
 
-            return back();
+            $message = match ($event) {
+                'Resolved' => 'Ticket resolved. The requester can now confirm the fix or reopen the ticket.',
+                'Closed' => 'Fix confirmed. Ticket closed.',
+                'Reopened' => 'Ticket reopened. Your reply was sent to support.',
+                'Internal note' => 'Private note saved for the support team.',
+                'Awaiting information' => 'Information requested. The timer is paused.',
+                default => 'Reply sent.',
+            };
+
+            return $this->ticketSaved($t, $admin, $message);
         });
     }
 

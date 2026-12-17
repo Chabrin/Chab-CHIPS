@@ -71,6 +71,7 @@ try {
     $user = TicketSupport::team(['directors'])->firstOrFail();
     $other = TicketSupport::team(['accountant'])->firstOrFail();
     $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=');
+    view()->share('errors', new ViewErrorBag);
     $pdf = "%PDF-1.4\n%test\n%%EOF";
     $data = ['subject' => 'QA '.uniqid(), 'module' => 'Accounting', 'category' => 'System bug', 'priority' => 'medium', 'description' => 'Attachment QA'];
     upload($user, $data, [fileQA('screenshot.png', $png), fileQA('report.pdf', $pdf)]);
@@ -82,6 +83,20 @@ try {
     downloadQA($c, $lead, $a, $png);
     downloadQA($c, $user, $t->attachments()->where('original_name', 'report.pdf')->firstOrFail(), $pdf);
     downloadQA($c, $other, $a, null);
+    upload($lead, [], []);
+    verify(str_contains($c->adminIndex()->render(), 'Assign to me'), 'queue claim action');
+    upload($lead, ['assigned_to' => $lead->id, 'priority' => 'medium', 'claim' => 1], []);
+    $c->adminAssign($id);
+    verify(str_contains($c->adminShow($id)->render(), 'Confirm resolution'), 'direct resolution action');
+    verify($t->fresh()->stage === 'In progress', 'claim starts work');
+    $count = $t->replies()->count();
+    foreach (['Pending', 'In progress'] as $status) {
+        upload($lead, ['stage' => $status], []);
+        $response = $c->adminUpdateStatus($id);
+        verify($response->getStatusCode() === 303 && str_ends_with($response->getTargetUrl(), '#ticket-result')
+            && session('ticket_result.message') === 'Status updated to '.$status.'.', 'status redirect '.$status);
+        verify($t->fresh()->display_stage === $status && $t->replies()->count() === $count, 'status without reply '.$status);
+    }
     foreach ([[$user, 0, 'client'], [$lead, 0, 'public'], [$lead, 1, 'internal']] as [$actor,$internal,$name]) {
         upload($actor, ['body' => $name, 'internal' => $internal], [fileQA($name.'.txt', $name)]);
         $actor === $lead ? $c->adminReply($id) : $c->reply($id);
@@ -101,7 +116,6 @@ try {
     }
 
     auth()->setUser($lead);
-    view()->share('errors', new ViewErrorBag);
     $m = new SupportManagementController;
     $clock = SupportClock::class;
     $cfg = $clock::DEFAULTS;
@@ -183,9 +197,12 @@ try {
     upload($lead, ['assigned_to' => $developer->id, 'priority' => 'urgent'], []);
     $c->adminAssign($id);
     verify($t->fresh()->assigned_to === $developer->id, 'developer assignment');
-    foreach (['Awaiting information', 'Testing', 'Awaiting deployment', 'Resolved'] as $stage) {
-        upload($developer, ['stage' => $stage, 'body' => 'QA reply', 'deployed' => 1], []);
-        $c->adminReply($id);
+    foreach (['Awaiting information', 'Resolved'] as $stage) {
+        upload($developer, ['stage' => $stage, 'body' => 'QA reply'], []);
+        $response = $c->adminReply($id);
+        if ($stage === 'Resolved') {
+            verify($response->getStatusCode() === 303 && str_contains($c->adminShow($id)->render(), 'Ticket resolved.'), 'resolution redirect and banner');
+        }
         verify($t->fresh()->stage === $stage, $stage);
         if ($stage === 'Awaiting information') {
             verify((bool) $t->fresh()->paused_at, 'timer paused');
@@ -206,8 +223,8 @@ try {
     upload($user, ['body' => 'Still happening'], []);
     $c->reply($id);
     verify($t->fresh()->stage === 'Reopened' && $t->fresh()->resolution_start, 'new deadline on reopening');
-    foreach (['Awaiting deployment', 'Resolved'] as $stage) {
-        upload($lead, ['stage' => $stage, 'body' => 'QA resolution', 'deployed' => 1], []);
+    foreach (['Resolved'] as $stage) {
+        upload($lead, ['stage' => $stage, 'body' => 'QA resolution'], []);
         $c->adminReply($id);
     }
     upload($user, ['confirm' => 1], []);

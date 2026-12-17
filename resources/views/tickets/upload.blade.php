@@ -1,4 +1,5 @@
 @php
+    $errorId = uniqid("ticket-file-");
     $mb = 1024 * 1024;
     $uploadLimit = ini_parse_quantity(ini_get('upload_max_filesize'));
     $requestLimit = ini_parse_quantity(ini_get('post_max_size'));
@@ -14,13 +15,13 @@
         @endif
         Remove confidential information first.
     </small>
-    <input type="file" class="form-control" multiple name="attachments[]" aria-describedby="ticket-file-error"
+    <input type="file" class="form-control" multiple name="attachments[]" aria-describedby="{{ $errorId }}"
            accept=".jpg,.jpeg,.png,.webp,.pdf,.docx,.xlsx,.txt,.csv">
-    <small id="ticket-file-error" class="text-danger" role="alert"></small>
+    <small id="{{ $errorId }}" class="text-danger" role="alert"></small>
 </label>
 <script>
 (() => {
-    const error = document.getElementById('ticket-file-error');
+    const error = document.getElementById('{{ $errorId }}');
     const input = error.previousElementSibling;
     input.addEventListener('change', () => {
         const files = Array.from(input.files);
