@@ -132,14 +132,15 @@ class PerformanceMeetingService
      * @param  array<string, array{notes?: mixed, approved?: mixed}>  $sections  keyed by skill_gaps, training_needs, performance_feedback, goals
      * @param  array<int, array{title?: mixed, notes?: mixed}>  $extras  anything else that was discussed
      */
-    public function record(PerformanceReview $review, User $actor, array $attendance, array $sections, array $extras): PerformanceMeeting
+    public function record(PerformanceReview $review, User $actor, array $attendance, array $sections, array $extras, array $skills = []): PerformanceMeeting
     {
         $this->allow($actor, $review, 'record_meeting');
         $meeting = $this->access->meetingOf($review, PerformanceMeeting::KIND_REVIEW);
         $present = $this->checkAttendance($meeting, $attendance);
         $items = $this->cleanItems($sections, $extras);
+        $skills = app(PerformanceAnalysis::class)->knownSkills($skills);
 
-        $saved = DB::transaction(function () use ($review, $actor, $meeting, $present, $items) {
+        $saved = DB::transaction(function () use ($review, $actor, $meeting, $present, $items, $skills) {
             $from = $review->status;
             $this->markHeld($meeting, $present, $actor);
 
@@ -151,6 +152,9 @@ class PerformanceMeetingService
             $review->status = $review->route === PerformanceReview::ROUTE_SUPERVISOR
                 ? PerformanceReview::STATUS_AWAITING_SUPERVISOR
                 : PerformanceReview::STATUS_AWAITING_HR;
+            if ($skills !== []) {
+                $review->forceFill(['skill_areas' => json_encode($skills)]);
+            }
             $review->save();
 
             PerformanceReviewEvent::record($review, 'meeting_held', $actor->id, [

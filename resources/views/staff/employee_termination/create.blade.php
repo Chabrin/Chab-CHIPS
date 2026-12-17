@@ -42,6 +42,7 @@
                         <form method="POST" enctype="multipart/form-data" id="terminationForm"
                               action="{{ $editing ? route('employee.termination.update', $exit->id) : route('employee.termination.store') }}">
                             @csrf
+                <input type="hidden" name="discipline_case" value="{{ old('discipline_case', $prefill['discipline_case'] ?? '') }}">
                             @if($past)<input type="hidden" name="past" value="1">@endif
                             <div class="row g-3">
                                 <div class="col-12">

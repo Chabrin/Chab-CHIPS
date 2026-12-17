@@ -162,7 +162,7 @@
                         </div>
                         <div class="row">
                             @php
-                                $skippableSteps = [3, 4, 5, 6, 9, 10, 12];
+                                $skippableSteps = \App\Services\Discipline\DisciplineStage::SKIPPABLE;
                                 $stepDescriptions = [
                                     1 => ['name' => 'Incident Report', 'desc' => 'Document the initial incident', 'icon' => 'report'],
                                     2 => ['name' => 'Register Case', 'desc' => 'Register with HR and set priority', 'icon' => 'assignment'],

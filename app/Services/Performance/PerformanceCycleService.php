@@ -24,19 +24,21 @@ class PerformanceCycleService
     public function __construct(private PerformanceAccess $access, private PerformanceNotifications $notifications) {}
 
     /**
-     * What publishing would do: who gets a review and who it goes to first, and who is left out and why.
+     * What publishing would do: who gets a review and who it goes to first, who is left out and why, and the positions among
+     * them whose weights do not total 100 (which stops the reviews being made).
      *
-     * @return array{include: array<int, array>, exclude: array<int, array>, counts: array<string, int>}
+     * @return array{include: array<int, array>, exclude: array<int, array>, counts: array<string, int>, weight_problems: array<int, array>}
      */
     public function preview(PerformanceCycle $cycle): array
     {
         $existing = PerformanceReview::where('cycle_id', $cycle->id)->pluck('staff_id')->map(fn ($id) => (int) $id)->flip();
-        $kpiCount = PerformanceKpi::active()->selectRaw('position_id, count(*) as total')->groupBy('position_id')->pluck('total', 'position_id');
+        $kpis = PerformanceKpi::active()->selectRaw('position_id, count(*) as total, sum(weight) as weight_total')->groupBy('position_id')->get()->keyBy('position_id');
         $assigned = PerformanceSupervisorAssignment::pluck('supervisor_staff_id', 'staff_id');
         $positions = Position::pluck('position_name', 'id');
 
         $include = [];
         $exclude = [];
+        $weightProblems = [];
         foreach (Staff::where('current_status_id', 1)->orderBy('full_names')->get() as $staff) {
             if ($existing->has((int) $staff->id)) {
                 continue; // already has a review in this cycle
@@ -49,15 +51,20 @@ class PerformanceCycleService
 
                 continue;
             }
-            if (! ($kpiCount[$staff->position_id] ?? 0)) {
+            if (! ($kpis[$staff->position_id]->total ?? 0)) {
                 $exclude[] = $base + ['reason' => 'No criteria set up for this position'];
 
                 continue;
             }
 
+            $weightTotal = round((float) $kpis[$staff->position_id]->weight_total, 2);
+            if (! PerformanceKpi::weightsAddUp($weightTotal)) {
+                $weightProblems[(int) $staff->position_id] = ['position' => $positions[$staff->position_id] ?? 'Unnamed position', 'total' => $weightTotal];
+            }
+
             $route = $this->access->route($staff, isset($assigned[$staff->id]) ? (int) $assigned[$staff->id] : null);
             $include[] = $base + [
-                'criteria' => (int) $kpiCount[$staff->position_id],
+                'criteria' => (int) $kpis[$staff->position_id]->total,
                 'route' => $route['route'],
                 'reason' => $route['reason'],
                 'reason_text' => PerformanceAccess::REASONS[$route['reason']] ?? $route['reason'],
@@ -69,6 +76,7 @@ class PerformanceCycleService
         return [
             'include' => $include,
             'exclude' => $exclude,
+            'weight_problems' => array_values($weightProblems),
             'counts' => [
                 'reviews' => count($include),
                 'with_supervisor' => count(array_filter($include, fn ($row) => $row['route'] === PerformanceReview::ROUTE_SUPERVISOR)),
@@ -129,6 +137,10 @@ class PerformanceCycleService
         $preview = $this->preview($cycle);
         if ($preview['include'] === []) {
             return collect();
+        }
+        if ($preview['weight_problems'] !== []) {
+            $wrong = implode(', ', array_map(fn (array $row) => "{$row['position']} totals {$row['total']}%", $preview['weight_problems']));
+            throw new PerformanceException("The weights of each position must total 100% before reviews are made. {$wrong}. Change them on the KPIs page.");
         }
 
         $assigned = PerformanceSupervisorAssignment::pluck('supervisor_staff_id', 'staff_id');

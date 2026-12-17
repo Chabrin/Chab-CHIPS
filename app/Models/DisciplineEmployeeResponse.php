@@ -9,6 +9,10 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 class DisciplineEmployeeResponse extends Model
 {
     protected $fillable = [
+        'no_response',
+        'review_notes',
+        'reviewed_by',
+        'reviewed_at',
         'case_id',
         'response_date',
         'response_text',
@@ -20,6 +24,7 @@ class DisciplineEmployeeResponse extends Model
     ];
 
     protected $casts = [
+        'no_response' => 'boolean',
         'response_date' => 'date',
         'admits_allegations' => 'boolean',
         'submitted_at' => 'datetime',

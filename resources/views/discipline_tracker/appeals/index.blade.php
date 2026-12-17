@@ -89,6 +89,10 @@
                             <option value="Modify Decision">Modify Decision</option>
                         </select>
                     </div>
+                    <div class="mb-3" id="newDecisionWrapper" style="display:none;">
+                        <label for="new_decision" class="form-label">The decision that replaces it <span class="text-danger">*</span></label>
+                        <select class="form-select" name="new_decision" id="new_decision"><option value="">Select...</option><option value="No Action">No Action</option><option value="Caution">Caution</option><option value="Verbal Warning">Verbal Warning</option><option value="Written Warning">Written Warning</option><option value="Final Warning">Final Warning</option><option value="Suspension">Suspension</option><option value="Demotion">Demotion</option><option value="Dismissal">Dismissal</option><option value="Summary Dismissal">Summary Dismissal</option><option value="Other">Other</option></select>
+                    </div>
                     <div class="mb-3">
                         <label for="review_notes" class="form-label">Review Notes <span class="text-danger">*</span></label>
                         <textarea class="form-control" name="review_notes" id="review_notes" rows="4" required placeholder="Explain the basis for this decision..."></textarea>
@@ -111,6 +115,12 @@ function openDecideAppealModal(appealId, caseNumber) {
 }
 
 $(document).ready(function() {
+    $('#decision_action').on('change', function() {
+        let modify = $(this).val() === 'Modify Decision';
+        $('#newDecisionWrapper').toggle(modify);
+        $('#new_decision').prop('required', modify);
+    });
+
     $('#decideAppealForm').on('submit', function(e) {
         e.preventDefault();
         let appealId = $('#decide_appeal_id').val();

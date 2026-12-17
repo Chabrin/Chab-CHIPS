@@ -20,9 +20,6 @@
                     <span class="badge bg-primary">
                         <span class="material-symbols-outlined" style="font-size:14px; vertical-align:middle;">check_circle</span>Current Step
                     </span>
-                    <button class="btn btn-sm btn-light-warning ms-2" onclick="skipStep(9)">
-                        <span class="material-symbols-outlined text-warning" style="font-size:14px;">skip_next</span>
-                    </button>
                 @else
                     <span class="badge bg-secondary"><span class="material-symbols-outlined" style="font-size:14px; vertical-align:middle;">check_circle</span>Pending</span>
                 @endif
@@ -31,6 +28,10 @@
         <div class="card-body">
             @if($case->hearings->first())
                 <!-- View Mode -->
+                <a href="{{ route('discipline.tracker.hearing.notice', $case->id) }}" target="_blank" class="btn btn-outline-primary btn-sm mb-3">Hearing notice (print)</a>
+                @if($case->employeeResponse?->review_notes)
+                    <div class="mb-3"><label class="form-label text-muted">Why the answer did not settle it</label><div class="border rounded p-2 bg-light">{{ $case->employeeResponse->review_notes }}</div></div>
+                @endif
                 <div class="row">
                     <div class="col-md-6 mb-3">
                         <label class="form-label text-muted">Hearing Date & Time</label>
@@ -104,8 +105,8 @@
                         </div>
 
                         <div class="col-md-6 mb-3">
-                            <label for="hearing_location" class="form-label">Location</label>
-                            <input type="text" class="form-control" name="hearing_location" id="hearing_location" placeholder="e.g., Conference Room A">
+                            <label for="hearing_location" class="form-label">Location <span class="text-danger">*</span></label>
+                            <input type="text" class="form-control" name="hearing_location" id="hearing_location" placeholder="e.g., Conference Room A" required>
                         </div>
 
                         <div class="col-md-6 mb-3">
@@ -119,20 +120,25 @@
                         </div>
 
                         <div class="col-md-6 mb-3">
-                            <label for="chairperson_id" class="form-label">Chairperson</label>
-                            <select class="form-select" name="chairperson_id" id="chairperson_id"></select>
+                            <label for="chairperson_id" class="form-label">Chairperson <span class="text-danger">*</span></label>
+                            <select class="form-select" name="chairperson_id" id="chairperson_id" required></select>
                         </div>
 
                         <div class="col-md-12 mb-3">
                             <label for="panel_members" class="form-label">Panel Members</label>
                             <select class="form-select" name="panel_members[]" id="panel_members" multiple></select>
-                            <small class="text-muted">Hold Ctrl/Cmd to select multiple members</small>
+                            <small class="text-muted">At least {{ config('discipline.min_committee') }} people with the chairperson. Not the employee, the investigator, a witness or the person who reported it.</small>
                         </div>
 
                         <div class="col-md-12 mb-3">
                             <label for="employee_representative" class="form-label">Employee's Representative</label>
                             <input type="text" class="form-control" name="employee_representative" id="employee_representative" placeholder="Name of colleague/representative the employee is bringing (if any)">
                             <small class="text-muted">The employee has the right to bring a colleague or representative to the hearing — record who, if anyone, they've named.</small>
+                        </div>
+
+                        <div class="col-md-12 mb-3">
+                            <label for="review_notes" class="form-label">Why the employee's answer does not settle the matter <span class="text-danger">*</span></label>
+                            <textarea class="form-control" name="review_notes" id="review_notes" rows="3" minlength="10" required></textarea>
                         </div>
 
                         <div class="col-md-12">

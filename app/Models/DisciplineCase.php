@@ -142,6 +142,11 @@ class DisciplineCase extends Model
         return $this->suspensions()->whereNull('lifted_at')->latest('suspended_at')->first();
     }
 
+    public function investigationReport(): HasOne
+    {
+        return $this->hasOne(DisciplineInvestigationReport::class, 'case_id');
+    }
+
     public function appeals(): HasMany
     {
         return $this->hasMany(DisciplineAppeal::class, 'case_id');

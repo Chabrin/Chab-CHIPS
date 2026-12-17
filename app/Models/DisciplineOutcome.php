@@ -9,6 +9,9 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 class DisciplineOutcome extends Model
 {
     protected $fillable = [
+        'recorded_by',
+        'appeal_result',
+        'final_decision',
         'case_id',
         'decision_date',
         'decision',

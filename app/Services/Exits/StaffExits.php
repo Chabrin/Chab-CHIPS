@@ -6,7 +6,9 @@ use App\Models\Contract;
 use App\Models\EmployeeTermination;
 use App\Models\EmployeeTerminationDocumentTracker;
 use App\Models\EmployeeTerminationEvent;
+use App\Models\DisciplineCase;
 use App\Models\ExitInterview;
+use App\Services\Discipline\DisciplineFile;
 use App\Models\Notification;
 use App\Models\PayrollPeriod;
 use App\Models\PayrollRun;
@@ -331,6 +333,18 @@ class StaffExits
 
     /* --------------------------------------------------------------- changing */
 
+    /** The disciplinary case behind a dismissal, when the exit was started from one that really ended in dismissal. */
+    private function disciplineLink(int $caseId, Staff $staff): array
+    {
+        $case = $caseId ? DisciplineCase::where('id', $caseId)->where('staff_id', $staff->id)->first() : null;
+        $outcome = $case?->outcome;
+        if (!$outcome || !in_array($outcome->final_decision ?: $outcome->decision, DisciplineFile::DISMISSALS, true)) {
+            return [];
+        }
+
+        return ['discipline_case_id' => $case->id, 'discipline_outcome_id' => $outcome->id];
+    }
+
     /**
      * Start an exit.
      *
@@ -350,15 +364,16 @@ class StaffExits
             throw ValidationException::withMessages(['staff_id' => ["{$staff->full_names} already has an open exit. Open it from the list to change it."]]);
         }
         $details = $this->details($input, $staff, $today);
+        $link = $this->disciplineLink((int) ($input['discipline_case'] ?? 0), $staff);
 
-        return $this->withStoredFiles($files, function (array $stored) use ($staff, $details, $userId) {
-            return DB::transaction(function () use ($staff, $details, $userId, $stored) {
+        return $this->withStoredFiles($files, function (array $stored) use ($staff, $details, $userId, $link) {
+            return DB::transaction(function () use ($staff, $details, $userId, $stored, $link) {
                 $exit = new EmployeeTermination([
                     'date_time' => now(), 'staff_id' => $staff->id, 'created_by_id' => $userId, 'current_status_id' => 1, 'exit_status' => EmployeeTermination::OPEN,
                     'termination_reason_id' => (string) $details['way'], 'notice_date' => $details['notice']?->toDateString(),
                     'last_working_day' => $details['last']->toDateString(), 'reason_details' => $details['reason'], 'severerance_payment' => 0,
                     'documents' => $stored ? 'YES' : 'NO',
-                ]);
+                ] + $link);
                 $changed = $this->applyContractEnds($exit, $details['last']);
                 $this->fillFromContract($exit, $staff, $details['last']);
                 $exit->save();

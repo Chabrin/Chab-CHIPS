@@ -289,9 +289,6 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::get('/discipline/tracker/appeals', [DisciplineTrackerController::class, 'appealsIndex'])->name('discipline.tracker.appeals.index');
     Route::post('/discipline/tracker/appeals/{appealId}/decide', [DisciplineTrackerController::class, 'decideAppeal'])->name('discipline.tracker.appeals.decide');
     Route::get('/discipline/tracker/case/{caseId}/decision-letter', [DisciplineTrackerController::class, 'generateDecisionLetter'])->name('discipline.tracker.decision.letter');
-    Route::get('/discipline/tracker/termination/{terminationId}/certificate-of-service', [DisciplineTrackerController::class, 'generateCertificateOfService'])->name('discipline.tracker.certificate.of.service');
-    Route::post('/discipline/tracker/termination/{terminationId}/exit-interview', [DisciplineTrackerController::class, 'saveExitInterview'])->name('discipline.tracker.exit.interview');
-    Route::post('/discipline/tracker/termination/{terminationId}/final-dues', [DisciplineTrackerController::class, 'saveFinalDues'])->name('discipline.tracker.final.dues');
 
     // Step 4: Upload Evidence
     Route::post('/discipline/tracker/case/{caseId}/upload-evidence', [DisciplineTrackerController::class, 'uploadEvidence'])->name('discipline.tracker.upload.evidence');
@@ -332,6 +329,13 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::post('/discipline/tracker/case/{caseId}/close-case', [DisciplineTrackerController::class, 'closeCase'])->name('discipline.tracker.close.case');
 
     // Skip Step (for flexible workflow)
+    Route::post('/discipline/tracker/case/{caseId}/investigation-report', [DisciplineTrackerController::class, 'saveInvestigationReport'])->name('discipline.tracker.investigation.report');
+    Route::post('/discipline/tracker/case/{caseId}/no-response', [DisciplineTrackerController::class, 'recordNoResponse'])->name('discipline.tracker.no.response');
+    Route::get('/discipline/tracker/case/{caseId}/start-exit', [DisciplineTrackerController::class, 'startExit'])->name('discipline.tracker.start.exit');
+    Route::get('/discipline/tracker/case/{caseId}/show-cause-letter', [DisciplineTrackerController::class, 'showCauseLetter'])->name('discipline.tracker.show.cause.letter');
+    Route::get('/discipline/tracker/case/{caseId}/hearing-notice', [DisciplineTrackerController::class, 'hearingNotice'])->name('discipline.tracker.hearing.notice');
+    Route::get('/discipline/tracker/case/{caseId}/implementation-letter', [DisciplineTrackerController::class, 'implementationLetter'])->name('discipline.tracker.implementation.letter');
+    Route::get('/discipline/tracker/document/{type}/{id}', [DisciplineTrackerController::class, 'downloadDocument'])->whereNumber('id')->name('discipline.tracker.document');
     Route::post('/discipline/tracker/case/{caseId}/skip-step', [DisciplineTrackerController::class, 'skipStep'])->name('discipline.tracker.skip.step');
 
     // Employee Termination: the staff exit process (start, clearance, exit interview, complete, reopen, cancel) and the Certificate of Service.
@@ -863,6 +867,16 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::get('/hr/performance/team-reviews', [\App\Http\Controllers\PerformanceReviewController::class, 'team'])->name('performance.team');
     Route::get('/hr/performance/all-reviews', [\App\Http\Controllers\PerformanceReviewController::class, 'all'])->name('performance.all');
     Route::get('/hr/performance/reviews/{id}', [\App\Http\Controllers\PerformanceReviewController::class, 'show'])->whereNumber('id')->name('performance.review');
+    // Analysis of performance: one employee, and the whole company
+    Route::get('/hr/performance/reviews/{id}/analysis', [\App\Http\Controllers\PerformanceAnalysisController::class, 'show'])->whereNumber('id')->name('performance.analysis.review');
+    Route::post('/hr/performance/reviews/{id}/analysis/skills', [\App\Http\Controllers\PerformanceAnalysisController::class, 'skills'])->whereNumber('id')->name('performance.analysis.skills');
+    Route::post('/hr/performance/reviews/{id}/analysis/follow-up', [\App\Http\Controllers\PerformanceAnalysisController::class, 'followUp'])->whereNumber('id')->name('performance.analysis.follow-up');
+    Route::post('/hr/performance/reviews/{id}/analysis/hr', [\App\Http\Controllers\PerformanceAnalysisController::class, 'hrAnalysis'])->whereNumber('id')->name('performance.analysis.hr');
+    Route::get('/hr/performance/analysis', [\App\Http\Controllers\PerformanceAnalysisController::class, 'index'])->name('performance.analysis.company');
+    Route::post('/hr/performance/analysis', [\App\Http\Controllers\PerformanceAnalysisController::class, 'note'])->name('performance.analysis.note');
+    Route::post('/hr/performance/analysis/settings', [\App\Http\Controllers\PerformanceAnalysisController::class, 'settings'])->name('performance.analysis.settings');
+    Route::get('/hr/performance/analysis/pdf', [\App\Http\Controllers\PerformanceAnalysisController::class, 'pdf'])->name('performance.analysis.pdf');
+    Route::get('/hr/performance/analysis/excel', [\App\Http\Controllers\PerformanceAnalysisController::class, 'excel'])->name('performance.analysis.excel');
     Route::get('/hr/performance/cycles', [\App\Http\Controllers\PerformanceCycleController::class, 'index'])->name('performance.cycles');
     Route::get('/hr/performance/kpis', [\App\Http\Controllers\PerformanceKpiController::class, 'index'])->name('performance.kpis');
     Route::get('/hr/performance/supervisors', [\App\Http\Controllers\PerformanceSupervisorController::class, 'index'])->name('performance.supervisors');

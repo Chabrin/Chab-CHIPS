@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 class DisciplineAppeal extends Model
 {
     protected $fillable = [
+        'new_decision',
         'case_id',
         'outcome_id',
         'filed_by',

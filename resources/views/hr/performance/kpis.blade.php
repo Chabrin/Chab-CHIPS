@@ -6,7 +6,7 @@
     .pk-hint { font-size: .8125rem; color: #6b7a8c; }
     .pk-positions { max-height: 70vh; overflow-y: auto; }
     .pk-position { cursor: pointer; border-left: 3px solid transparent; }
-    .pk-position.active { background: #eef4ff; border-left-color: #2f6fed; }
+    .pk-position.active { background: #eef4ff; border-left-color: #2f6fed; color: #212529; }
     .pk-position .pk-count { font-size: .72rem; }
     #pkTable thead th { background: #f6f8fb; color: #5b6b7c; font-size: .72rem; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; white-space: nowrap; }
     #pkTable tbody td { vertical-align: middle; }
@@ -49,11 +49,12 @@
                     <div class="card-body pt-0">
                         <div class="table-responsive">
                             <table class="table align-middle" id="pkTable">
-                                <thead><tr><th>Order</th><th>Criterion</th><th>Weight</th><th>In next cycle</th><th></th></tr></thead>
+                                <thead><tr><th>Order</th><th>Criterion</th><th>Weight (%)</th><th>In next cycle</th><th></th></tr></thead>
                                 <tbody><tr><td colspan="5" class="text-center text-muted py-4">No position chosen.</td></tr></tbody>
                             </table>
                         </div>
-                        <div class="pk-hint">Each criterion is rated 1 to 10 by the staff member, their supervisor and HR. The weight says how much it counts towards the score; leave every weight at 1 for a plain average. A cycle copies these when it is published, so changes here never alter reviews already made.</div>
+                        <div class="alert py-2 mb-2 d-none" id="pkTotal" role="status"></div>
+                        <div class="pk-hint">Each criterion is rated 1 to 10 by the staff member, their supervisor and HR. The weight is its share of the score: the switched-on weights of a position must total 100% before a cycle can be published. A cycle copies these when it is published, so changes here never alter reviews already made.</div>
                     </div>
                 </div>
             </div>
@@ -82,10 +83,10 @@
                 </div>
                 <div class="row g-3">
                     <div class="col-6">
-                        <label for="pkWeight" class="form-label">Weight</label>
-                        <input type="number" class="form-control" id="pkWeight" min="0.01" max="100" step="0.01" value="1">
+                        <label for="pkWeight" class="form-label">Weight (%) <span class="text-danger">*</span></label>
+                        <input type="number" class="form-control" id="pkWeight" min="0.01" max="100" step="0.01">
                         <div class="invalid-feedback" id="pkWeightError"></div>
-                        <div class="pk-hint mt-1">How much it counts towards the score. 1 is normal, 2 counts double. Leave every weight at 1 for a plain average.</div>
+                        <div class="pk-hint mt-1">Its share of the score. The switched-on criteria of a position must add up to 100.</div>
                     </div>
                     <div class="col-6">
                         <label for="pkOrder" class="form-label">Order</label>
@@ -139,6 +140,7 @@
         };
         const modal = new bootstrap.Modal(document.getElementById('pkModal'));
         const copyModal = new bootstrap.Modal(document.getElementById('pkCopyModal'));
+        const WEIGHT_TOTAL = {{ \App\Models\PerformanceKpi::WEIGHT_TOTAL }};
         let positions = [];
         let current = null;   // the position being edited
         let kpis = [];
@@ -153,13 +155,30 @@
             return $.ajax({ url: url, type: method, data: data || {}, dataType: 'json', headers: { 'X-CSRF-TOKEN': csrf } });
         }
 
+        function round2(value) { return Math.round(value * 100) / 100; }
+
+        // What is left to share out among the switched-on criteria; negative when they add up to too much
+        function weightLeft() {
+            return round2(WEIGHT_TOTAL - kpis.reduce(function(sum, kpi) { return sum + (kpi.is_active ? Number(kpi.weight) : 0); }, 0));
+        }
+
+        function drawTotal() {
+            const $total = $('#pkTotal').removeClass('alert-success alert-warning');
+            if (!kpis.some(function(kpi) { return kpi.is_active; })) { $total.addClass('d-none'); return; }
+            const left = weightLeft();
+            const text = 'Switched-on weights total ' + round2(WEIGHT_TOTAL - left) + '%. '
+                + (left === 0 ? 'Ready to publish.' : (left > 0 ? left + '% still to share out.' : -left + '% too much.'));
+            $total.removeClass('d-none').addClass(left === 0 ? 'alert-success' : 'alert-warning').text(text);
+        }
+
         function drawPositions() {
             const term = $.trim($('#pkSearch').val()).toLowerCase();
             const html = positions.filter(function(position) { return !term || position.name.toLowerCase().indexOf(term) !== -1; }).map(function(position) {
                 return '<div class="list-group-item pk-position' + (current && current.id === position.id ? ' active' : '') + '" data-id="' + position.id + '">'
                     + '<div class="fw-semibold">' + esc(position.name) + '</div>'
                     + '<div class="pk-count text-muted">' + position.kpi_count + (position.kpi_count === 1 ? ' criterion' : ' criteria') + ' · ' + position.staff_count + ' active staff'
-                    + (position.kpi_count === 0 && position.staff_count > 0 ? ' · <span class="text-danger">not set up</span>' : '') + '</div></div>';
+                    + (position.kpi_count === 0 && position.staff_count > 0 ? ' · <span class="text-danger">not set up</span>' : '')
+                    + (position.kpi_count > 0 && position.weight_total !== WEIGHT_TOTAL ? ' · <span class="text-danger">weights ' + position.weight_total + '%</span>' : '') + '</div></div>';
             }).join('');
             $('#pkPositions').html(html || '<div class="list-group-item text-muted">No positions match.</div>');
         }
@@ -176,6 +195,7 @@
             if (!current) return;
             $.getJSON(urls.list, { position_id: current.id }).done(function(res) {
                 kpis = res.kpis;
+                drawTotal();
                 $('#pkTitle').text(res.position.name);
                 $('#pkSubtitle').html(res.position.reports_to
                     ? 'Rated by the holder of <strong>' + esc(res.position.reports_to) + '</strong> (the position it reports to), then HR.'
@@ -210,7 +230,7 @@
             $('#pkId').val(kpi ? kpi.id : '');
             $('#pkName').val(kpi ? kpi.name : '');
             $('#pkDescription').val(kpi ? (kpi.description || '') : '');
-            $('#pkWeight').val(kpi ? kpi.weight : 1);
+            $('#pkWeight').val(kpi ? kpi.weight : (weightLeft() > 0 ? weightLeft() : ''));
             $('#pkOrder').val(kpi ? kpi.sort_order : '');
             modal.show();
         }
@@ -229,6 +249,11 @@
             event.preventDefault();
             clearErrors();
             const id = $('#pkId').val();
+            if ($('#pkWeight').val() === '') {
+                $('#pkWeight').addClass('is-invalid');
+                $('#pkWeightError').text('Give its share of the score, in percent.');
+                return;
+            }
             const data = { name: $('#pkName').val(), description: $('#pkDescription').val(), weight: $('#pkWeight').val(), sort_order: $('#pkOrder').val() };
             if (!id) data.position_id = current.id;
             $('#pkSave').prop('disabled', true);
@@ -257,6 +282,7 @@
             api('POST', urls.base + '/' + $box.closest('tr').attr('data-id') + '/toggle').done(function(res) {
                 toastr.success(res.message);
                 loadKpis();
+                loadPositions(true);
             }).fail(function(xhr) {
                 $box.prop('checked', !$box.is(':checked'));
                 toastr.error(message(xhr, 'The criterion could not be changed.'));

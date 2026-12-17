@@ -48,6 +48,7 @@ class PerformanceKpiController extends Controller
                 'reports_to' => $position->reports_to_id ? ($names[$position->reports_to_id] ?? null) : null,
                 'staff_count' => (int) ($staffCounts[$position->id] ?? 0),
                 'kpi_count' => (int) ($kpis[$position->id]->total ?? 0),
+                'weight_total' => round((float) ($kpis[$position->id]->weight_total ?? 0), 2),
             ])->values(),
         ]);
     }

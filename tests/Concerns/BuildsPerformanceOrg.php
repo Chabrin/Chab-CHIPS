@@ -255,8 +255,8 @@ trait BuildsPerformanceOrg
         return $this->userFor(60, ['hr_manager']);
     }
 
-    /** Criteria for a position; each is [name, weight]. Returns the criteria made. */
-    protected function criteria(int $positionId, array $rows = [['Attendance', 1], ['Quality of work', 1]]): array
+    /** Criteria for a position; each is [name, weight in percent]. Returns the criteria made. */
+    protected function criteria(int $positionId, array $rows = [['Attendance', 50], ['Quality of work', 50]]): array
     {
         $made = [];
         foreach ($rows as $index => [$name, $weight]) {

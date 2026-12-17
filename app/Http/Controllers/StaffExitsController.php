@@ -125,6 +125,8 @@ class StaffExitsController extends Controller implements HasMiddleware
             return redirect()->route('employee.termination.show', Crypt::encrypt($open->id))->with('success', 'This person already has an open exit. Here it is.');
         }
         $prefill = $this->exits->prefill($staffId, $request->filled('contract') ? (int) $request->query('contract') : null, $request->filled('way') ? (int) $request->query('way') : null);
+        // A dismissal from the disciplinary process keeps its case number on the exit
+        $prefill['discipline_case'] = $request->query('discipline_case');
 
         return view('staff.employee_termination.create', $this->formData(null, $prefill));
     }
@@ -132,7 +134,7 @@ class StaffExitsController extends Controller implements HasMiddleware
     public function store(Request $request)
     {
         $request->validate(['documents' => 'nullable|array', 'documents.*' => self::FILE_RULE], $this->fileMessages());
-        $input = $request->only(['staff_id', 'way', 'notice_date', 'last_working_day', 'reason']);
+        $input = $request->only(['staff_id', 'way', 'notice_date', 'last_working_day', 'reason', 'discipline_case']);
         try {
             if ($request->boolean('past')) {
                 $exit = $this->exits->recordPast($input, $request->file('documents', []), Auth::id());

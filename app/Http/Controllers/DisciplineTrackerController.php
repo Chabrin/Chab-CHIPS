@@ -2,6 +2,15 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Middleware\DisciplineGate;
+use App\Models\DisciplineInvestigationReport;
+use App\Services\Discipline\DisciplineAccess;
+use App\Services\Discipline\DisciplineCalendar;
+use App\Services\Discipline\DisciplineDocuments;
+use App\Services\Discipline\DisciplineFile;
+use Barryvdh\DomPDF\Facade\Pdf;
+use Illuminate\Routing\Controllers\HasMiddleware;
+use Illuminate\Routing\Controllers\Middleware;
 use Carbon\Carbon;
 use App\Models\User;
 use App\Models\Staff;
@@ -44,17 +53,17 @@ use App\Models\DisciplineShowCauseDocument;
 use App\Models\DisciplineTrainingAssignment;
 use App\Models\DisciplineSuspension;
 use App\Models\DisciplineAppeal;
-use App\Models\EmployeeTermination;
-use App\Models\ExitInterview;
-use App\Models\FinalDues;
-use App\Models\Contract;
-use App\Traits\PdfGenerationTrait;
 use Illuminate\Validation\ValidationException;
 
 
-class DisciplineTrackerController extends Controller
+class DisciplineTrackerController extends Controller implements HasMiddleware
 {
-    use PdfGenerationTrait;
+    /** Who may do each action, and when, is in one place: see DisciplineGate. */
+    public static function middleware(): array
+    {
+        return [new Middleware(DisciplineGate::class)];
+    }
+
 
     /**
      * Display discipline cases list
@@ -77,6 +86,8 @@ class DisciplineTrackerController extends Controller
             ])
             ->orderBy('date_time', 'desc')
             ->get()
+            ->filter(fn ($case) => app(DisciplineAccess::class)->canView(Auth::user(), $case))
+            ->values()
             ->map(function ($case) {
                 return [
                     'id' => $case->id,
@@ -95,8 +106,8 @@ class DisciplineTrackerController extends Controller
                     'created_by' => $case->createdBy->name ?? '-',
                     'date_time' => $case->date_time,
                     'encrypted_case_id' => Crypt::encrypt($case->id),
-                    'can_view' =>Auth::user()->isAbleTo('read_discipline_records'),
-                    'can_update' =>Auth::user()->isAbleTo('update_discipline_records'),
+                    'can_view' => true,
+                    'can_update' => app(DisciplineAccess::class)->runs(Auth::user(), $case),
                 ];
             });
 
@@ -179,6 +190,12 @@ class DisciplineTrackerController extends Controller
     {
         DB::beginTransaction();
         try {
+            $access = app(DisciplineAccess::class);
+            $runs = $access->runs(Auth::user());
+            if (!$runs) {
+                $request->merge(['reported_by' => $access->staffId(Auth::user()) ?: Auth::id()]);
+            }
+
             $validated = $request->validate([
                 'staff_id' => 'required',
                 'position_id' => 'nullable',
@@ -243,7 +260,7 @@ class DisciplineTrackerController extends Controller
             if ($request->hasFile('documents')) {
                 Log::info('Uploading documents for Incident Report ID: ' . $incidentReport->id);
                 foreach ($request->file('documents') as $file) {
-                    $path = $file->store('discipline/incidents/' . $case->id, 'public');
+                    $path = $file->store('discipline/incidents/' . $case->id, 'local');
                     
                     DisciplineIncidentDocument::create([
                         'incident_report_id' => $incidentReport->id,
@@ -270,6 +287,10 @@ class DisciplineTrackerController extends Controller
             $case->update(['current_step' => 2]);
 
             Log::info('Incident report created successfully for Case ID: ' . $case->id);
+
+            if (!$runs) {
+                return redirect()->route('self-service.my-disciplinary-cases')->with('success', "Your complaint was sent to HR ({$caseNumber}).");
+            }
 
             return redirect()->route('discipline.tracker.index', Crypt::encrypt($case->id))
                 ->with('success', 'Incident report created successfully');
@@ -364,7 +385,7 @@ class DisciplineTrackerController extends Controller
 
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -419,7 +440,7 @@ class DisciplineTrackerController extends Controller
 
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -467,7 +488,7 @@ class DisciplineTrackerController extends Controller
             return response()->json(['success' => true, 'message' => 'Employee suspended pending investigation']);
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -511,7 +532,7 @@ class DisciplineTrackerController extends Controller
             return response()->json(['success' => true, 'message' => 'Suspension lifted']);
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -521,6 +542,27 @@ class DisciplineTrackerController extends Controller
             }
             return response()->json(['error' => 'Failed to lift suspension'], 500);
         }
+    }
+
+    /** What was reviewed, what was breached and whether there are grounds: asked for before a show cause letter. */
+    public function saveInvestigationReport(Request $request, $caseId)
+    {
+        $case = DisciplineCase::findOrFail($caseId);
+        try {
+            $validated = $request->validate([
+                'records_reviewed' => 'required|string|max:5000',
+                'policy_breached' => 'required|string|max:5000',
+                'law_reference' => 'nullable|string|max:2000',
+                'summary' => 'required|string|max:5000',
+                'grounds' => 'required|boolean',
+            ]);
+        } catch (ValidationException $e) {
+            return $this->refused($e);
+        }
+        DisciplineInvestigationReport::updateOrCreate(['case_id' => $case->id], $validated + ['law_reference' => null, 'recorded_by' => Auth::id()]);
+        $this->logActivity($case->id, 6, 'Investigation Findings', $validated['grounds'] ? 'Grounds established' : 'No grounds established');
+
+        return response()->json(['success' => true, 'message' => $validated['grounds'] ? 'Findings recorded. The show cause letter can be issued.' : 'Findings recorded: no grounds. Close the case.']);
     }
 
     /**
@@ -554,7 +596,7 @@ class DisciplineTrackerController extends Controller
             // Handle file uploads
             if ($request->hasFile('files')) {
                 foreach ($request->file('files') as $file) {
-                    $path = $file->store('discipline/evidence/' . $case->id, 'public');
+                    $path = $file->store('discipline/evidence/' . $case->id, 'local');
                     
                     DisciplineEvidenceFile::create([
                         'evidence_id' => $evidence->id,
@@ -566,8 +608,8 @@ class DisciplineTrackerController extends Controller
                 }
             }
 
-            // Update case step if first evidence
-            $case->update(['current_step' => 5]);
+            // Move on from the evidence step; anything added later leaves the case where it is
+            $case->update(['current_step' => max((int) $case->current_step, 5)]);
 
             // Log activity
             $this->logActivity($case->id, 4, 'Document Added', 'Evidence uploaded');
@@ -578,7 +620,7 @@ class DisciplineTrackerController extends Controller
 
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -627,7 +669,7 @@ class DisciplineTrackerController extends Controller
             // Handle document uploads
             if ($request->hasFile('documents')) {
                 foreach ($request->file('documents') as $file) {
-                    $path = $file->store('discipline/witness/' . $case->id, 'public');
+                    $path = $file->store('discipline/witness/' . $case->id, 'local');
                     
                     DisciplineWitnessDocument::create([
                         'witness_statement_id' => $witnessStatement->id,
@@ -637,8 +679,8 @@ class DisciplineTrackerController extends Controller
                 }
             }
 
-            // Update case step if first witness
-            $case->update(['current_step' => 6]);
+            // Move on from the witness step; anything added later leaves the case where it is
+            $case->update(['current_step' => max((int) $case->current_step, 6)]);
 
             // Log activity
             $this->logActivity($case->id, 5, 'Step Completed', 'Witness statement added');
@@ -649,7 +691,7 @@ class DisciplineTrackerController extends Controller
 
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -686,8 +728,8 @@ class DisciplineTrackerController extends Controller
                 'created_by' => Auth::id(),
             ]);
 
-            // Update case step if first note
-            $case->update(['current_step' => 7]);
+            // Move on from the notes step; anything added later leaves the case where it is
+            $case->update(['current_step' => max((int) $case->current_step, 7)]);
 
             // Log activity
             $this->logActivity($case->id, 6, 'Step Completed', 'Investigation note added');
@@ -698,7 +740,7 @@ class DisciplineTrackerController extends Controller
 
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -721,15 +763,15 @@ class DisciplineTrackerController extends Controller
             
             $validated = $request->validate([
                 'notice_number' => 'nullable|string|max:50',
-                'issue_date' => 'required|date',
+                'issue_date' => 'required|date|after_or_equal:today',
                 'response_deadline' => [
                     'required',
                     'date',
-                    'after:issue_date',
-                    function ($attribute, $value, $fail) use ($request) {
-                        $minDeadline = \Carbon\Carbon::parse($request->input('issue_date'))->addHours(48);
-                        if (\Carbon\Carbon::parse($value)->lt($minDeadline)) {
-                            $fail('The response deadline must be at least 48 hours after the issue date.');
+                    function ($attribute, $value, $fail) {
+                        $hours = (int) config('discipline.response_hours', 48);
+                        // A few minutes' grace for the time it takes to fill in the form
+                        if (\Carbon\Carbon::parse($value)->lt(now()->addHours($hours)->subMinutes(10))) {
+                            $fail("The employee must have at least {$hours} hours to respond, counted from now.");
                         }
                     },
                 ],
@@ -741,7 +783,7 @@ class DisciplineTrackerController extends Controller
                 'evidence_file_ids.*' => 'integer|exists:discipline_evidence_files,id',
                 'witness_document_ids' => 'nullable|array',
                 'witness_document_ids.*' => 'integer|exists:discipline_witness_documents,id',
-            ]);
+            ], ['issue_date.after_or_equal' => 'The issue date cannot be in the past.']);
 
             // Auto-generate notice number if not provided
             if (empty($validated['notice_number'])) {
@@ -774,7 +816,7 @@ class DisciplineTrackerController extends Controller
             // Handle document uploads
             if ($request->hasFile('documents')) {
                 foreach ($request->file('documents') as $file) {
-                    $path = $file->store('discipline/show_cause/' . $case->id, 'public');
+                    $path = $file->store('discipline/show_cause/' . $case->id, 'local');
 
                     DisciplineShowCauseDocument::create([
                         'show_cause_id' => $showCause->id,
@@ -796,7 +838,7 @@ class DisciplineTrackerController extends Controller
 
                 foreach ($evidenceFiles as $evidenceFile) {
                     $newPath = 'discipline/show_cause/' . $case->id . '/' . basename($evidenceFile->file_path);
-                    Storage::disk('public')->copy($evidenceFile->file_path, $newPath);
+                    app(DisciplineDocuments::class)->copy($evidenceFile->file_path, $newPath);
 
                     DisciplineShowCauseDocument::create([
                         'show_cause_id' => $showCause->id,
@@ -815,7 +857,7 @@ class DisciplineTrackerController extends Controller
 
                 foreach ($witnessDocuments as $witnessDocument) {
                     $newPath = 'discipline/show_cause/' . $case->id . '/' . basename($witnessDocument->document_path);
-                    Storage::disk('public')->copy($witnessDocument->document_path, $newPath);
+                    app(DisciplineDocuments::class)->copy($witnessDocument->document_path, $newPath);
 
                     DisciplineShowCauseDocument::create([
                         'show_cause_id' => $showCause->id,
@@ -826,8 +868,8 @@ class DisciplineTrackerController extends Controller
                 }
             }
 
-            // Update case step
-            $case->update(['current_step' => 7]);
+            // Update case step: the letter is out, so the case now waits for the employee's response
+            $case->update(['current_step' => 8]);
 
             // Log activity
             $this->logActivity($case->id, 7, 'Step Completed', 'Show cause notice issued');
@@ -841,7 +883,7 @@ class DisciplineTrackerController extends Controller
 
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -866,8 +908,7 @@ class DisciplineTrackerController extends Controller
         // Verify the requester is the subject of the case (staff_id is a staff row,
         // not a user row — resolve the requester's own staff record via UserStaffLink,
         // the same way SelfServiceController does, rather than comparing to Auth::id()).
-        $staffLink = \App\Models\UserStaffLink::where('user_id', Auth::id())->first();
-        if (!$staffLink || $case->staff_id !== $staffLink->staff_id) {
+        if (!app(DisciplineAccess::class)->isAccused(Auth::user(), $case)) {
             return response()->json(['error' => 'Unauthorized'], 403);
         }
 
@@ -921,6 +962,8 @@ class DisciplineTrackerController extends Controller
             "Employee requested {$validated['requested_days']} additional days. Reason: {$validated['extension_reason']}"
         );
     
+        $this->sendStepNotification($case, 7, 'extension_requested');
+
         return response()->json([
             'success' => true,
             'message' => 'Extension request submitted successfully. HR will review your request.'
@@ -977,6 +1020,8 @@ class DisciplineTrackerController extends Controller
                 'Response deadline extended to ' . Carbon::parse($validated['new_deadline'])->format('d M Y, h:i A') . '. Reason: ' . $validated['extension_reason']
             );
             
+            $this->sendStepNotification($case, 7, 'deadline_extended');
+
             DB::commit();
             
             return response()->json([
@@ -986,7 +1031,7 @@ class DisciplineTrackerController extends Controller
             
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -1077,6 +1122,10 @@ class DisciplineTrackerController extends Controller
                 $message = 'Extension request rejected';
             }
     
+            if ($validated['action'] === 'approve') {
+                $this->sendStepNotification($extensionRequest->case, 7, 'deadline_extended');
+            }
+
             DB::commit();
     
             return response()->json([
@@ -1086,7 +1135,7 @@ class DisciplineTrackerController extends Controller
     
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -1116,6 +1165,13 @@ class DisciplineTrackerController extends Controller
                 'documents.*' => 'nullable|file|max:10240',
             ]);
 
+            // One response per case: a repeated send must not add a second copy
+            if (DisciplineEmployeeResponse::where('case_id', $case->id)->exists()) {
+                DB::rollBack();
+
+                return response()->json(['error' => 'A response has already been submitted for this case.'], 422);
+            }
+
             $response = DisciplineEmployeeResponse::create([
                 'case_id' => $case->id,
                 'response_date' => $validated['response_date'],
@@ -1123,14 +1179,15 @@ class DisciplineTrackerController extends Controller
                 'admits_allegations' => $validated['admits_allegations'] ?? null,
                 'mitigating_circumstances' => $validated['mitigating_circumstances'] ?? null,
                 'submitted_by' => Auth::id(),
-                'received_by' => Auth::id(),
+                // "Received by" is only for a reply HR typed in on the employee's behalf
+                'received_by' => app(DisciplineAccess::class)->isAccused(Auth::user(), $case) ? null : Auth::id(),
                 'received_at' => now(),
             ]);
 
             // Handle document uploads
             if ($request->hasFile('documents')) {
                 foreach ($request->file('documents') as $file) {
-                    $path = $file->store('discipline/response/' . $case->id, 'public');
+                    $path = $file->store('discipline/response/' . $case->id, 'local');
                     
                     DisciplineResponseDocument::create([
                         'response_id' => $response->id,
@@ -1155,7 +1212,7 @@ class DisciplineTrackerController extends Controller
 
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -1165,6 +1222,20 @@ class DisciplineTrackerController extends Controller
             }
             return response()->json(['error' => 'Failed to submit response'], 500);
         }
+    }
+
+    /** The deadline passed with no answer: say so on the file and move on to the hearing. */
+    public function recordNoResponse(Request $request, $caseId)
+    {
+        $case = DisciplineCase::findOrFail($caseId);
+        DisciplineEmployeeResponse::create([
+            'case_id' => $case->id, 'response_date' => now()->toDateString(), 'response_text' => 'No response was received by the deadline.', 'no_response' => true,
+            'received_by' => Auth::id(), 'received_at' => now(),
+        ]);
+        $case->update(['current_step' => 9]);
+        $this->logActivity($case->id, 8, 'Step Completed', 'No response by the deadline');
+
+        return response()->json(['success' => true, 'message' => 'Recorded. The hearing can be scheduled.']);
     }
 
     /**
@@ -1177,30 +1248,21 @@ class DisciplineTrackerController extends Controller
             $case = DisciplineCase::findOrFail($caseId);
             
             $validated = $request->validate([
-                'hearing_date' => 'required|date',
-                'hearing_location' => 'nullable|string|max:255',
+                'hearing_date' => 'required|date|after:now',
+                'hearing_location' => 'required|string|max:255',
                 'hearing_type' => 'required|in:Preliminary,Full Hearing,Appeal',
-                'chairperson_id' => 'nullable',
-                'panel_members' => 'nullable|array',
+                'chairperson_id' => 'required|integer',
+                'panel_members' => 'required|array',
+                'panel_members.*' => 'integer',
                 'employee_representative' => 'nullable|string|max:255',
+                'review_notes' => 'required|string|min:10|max:5000',
+            ], [
+                'hearing_date.after' => 'The hearing must be in the future, so that notice can be given.',
+                'review_notes.required' => 'Write why the employee\'s answer does not settle the matter.',
+                'review_notes.min' => 'Write why the employee\'s answer does not settle the matter.',
             ]);
 
-            // Conflict of interest: the investigator on this case cannot also sit on the
-            // hearing panel/chair it.
-            $investigatorIds = DisciplineInvestigator::where('case_id', $case->id)
-                ->pluck('investigator_id')
-                ->map(fn ($id) => (string) $id)
-                ->all();
-            $panelIds = array_map('strval', $validated['panel_members'] ?? []);
-            $proposedIds = array_filter(array_merge(
-                [(string) ($validated['chairperson_id'] ?? '')],
-                $panelIds
-            ));
-            if (array_intersect($investigatorIds, $proposedIds)) {
-                throw ValidationException::withMessages([
-                    'chairperson_id' => ['The investigator assigned to this case cannot also serve on the hearing panel.'],
-                ]);
-            }
+            $this->checkCommittee($case, (int) $validated['chairperson_id'], $validated['panel_members']);
 
             DisciplineHearing::create([
                 'case_id' => $case->id,
@@ -1212,6 +1274,8 @@ class DisciplineTrackerController extends Controller
                 'employee_representative' => $validated['employee_representative'] ?? null,
                 'scheduled_by' => Auth::id(),
             ]);
+
+            $case->employeeResponse()->update(['review_notes' => $validated['review_notes'], 'reviewed_by' => Auth::id(), 'reviewed_at' => now()]);
 
             // Update case step
             $case->update(['current_step' => 10]);
@@ -1228,7 +1292,7 @@ class DisciplineTrackerController extends Controller
 
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -1237,6 +1301,28 @@ class DisciplineTrackerController extends Controller
                 Log::error('ErrorDispatcher failed: ' . $ex->getMessage());
             }
             return response()->json(['error' => 'Failed to schedule hearing'], 500);
+        }
+    }
+
+    /** A balanced committee: big enough, and nobody who is the accused or took part in the complaint or the investigation. */
+    private function checkCommittee(DisciplineCase $case, int $chair, array $panel): void
+    {
+        $members = array_values(array_unique(array_filter(array_map('intval', array_merge([$chair], $panel)))));
+        $minimum = (int) config('discipline.min_committee', 3);
+        if (count($members) < $minimum) {
+            throw ValidationException::withMessages(['panel_members' => ["The committee needs at least {$minimum} people, the chairperson included."]]);
+        }
+        $barred = [
+            'the employee the case is about' => [(int) $case->staff_id],
+            'the investigator' => DisciplineInvestigator::where('case_id', $case->id)->pluck('investigator_id')->map(fn ($id) => (int) $id)->all(),
+            'a witness' => DisciplineWitnessStatement::where('case_id', $case->id)->whereNotNull('witness_staff_id')->pluck('witness_staff_id')->map(fn ($id) => (int) $id)->all(),
+            'the person who reported it' => DisciplineIncidentReport::where('case_id', $case->id)->pluck('reported_by')->map(fn ($id) => (int) $id)->all(),
+        ];
+        foreach ($barred as $who => $ids) {
+            if ($found = array_intersect($members, $ids)) {
+                $names = Staff::whereIn('id', $found)->pluck('full_names')->implode(', ');
+                throw ValidationException::withMessages(['panel_members' => [ucfirst($who) . " cannot sit on the hearing committee: {$names}."]]);
+            }
         }
     }
 
@@ -1254,8 +1340,15 @@ class DisciplineTrackerController extends Controller
                 return response()->json(['error' => 'Hearing not found'], 404);
             }
             
+            $attended = $request->boolean('employee_attended');
             $validated = $request->validate([
                 'attendees' => 'nullable|array',
+                'evidence_presented' => 'accepted',
+                'employee_heard' => $attended ? 'accepted' : 'nullable',
+                'employee_evidence' => 'nullable|string|max:5000',
+                'witnesses_questioned' => 'nullable|string|max:5000',
+                'adjourned_at' => 'required|date_format:H:i',
+                'absence_reason' => $attended ? 'nullable|string' : 'required|string|max:2000',
                 'start_time' => 'required|date_format:H:i',
                 'end_time' => 'nullable|date_format:H:i',
                 'proceedings_summary' => 'required|string',
@@ -1266,6 +1359,10 @@ class DisciplineTrackerController extends Controller
                 'employee_attended' => 'nullable|boolean',
                 'documents.*' => 'nullable|file|max:10240',
                 'signed_copy' => 'nullable|file|max:10240',
+            ], [
+                'evidence_presented.accepted' => 'Confirm that the employer\'s evidence was presented.',
+                'employee_heard.accepted' => 'Confirm that the employee was given the chance to answer, present evidence and question witnesses.',
+                'absence_reason.required' => 'The employee did not attend: write why the hearing went ahead.',
             ]);
 
             $minutes = DisciplineHearingMinutes::create([
@@ -1278,17 +1375,23 @@ class DisciplineTrackerController extends Controller
                 'panel_questions' => $validated['panel_questions'] ?? null,
                 'panel_recommendation' => $validated['panel_recommendation'] ?? null,
                 'minute_taker_id' => $validated['minute_taker_id'] ?? null,
+                'evidence_presented' => true,
+                'employee_heard' => $attended,
+                'employee_evidence' => $validated['employee_evidence'] ?? null,
+                'witnesses_questioned' => $validated['witnesses_questioned'] ?? null,
+                'adjourned_at' => $validated['adjourned_at'],
+                'absence_reason' => $attended ? null : $validated['absence_reason'],
             ]);
     
             // Update hearing record with employee attendance status
             $hearing->update([
-                'employee_attended' => $request->has('employee_attended') ? true : false
+                'employee_attended' => $attended
             ]);
     
             // Handle document uploads
             if ($request->hasFile('documents')) {
                 foreach ($request->file('documents') as $file) {
-                    $path = $file->store('discipline/hearing/' . $case->id, 'public');
+                    $path = $file->store('discipline/hearing/' . $case->id, 'local');
 
                     DisciplineHearingDocument::create([
                         'hearing_id' => $hearing->id,
@@ -1303,7 +1406,7 @@ class DisciplineTrackerController extends Controller
             // it's identifiable as the attested record, not just another attachment.
             if ($request->hasFile('signed_copy')) {
                 $file = $request->file('signed_copy');
-                $path = $file->store('discipline/hearing/' . $case->id, 'public');
+                $path = $file->store('discipline/hearing/' . $case->id, 'local');
 
                 DisciplineHearingDocument::create([
                     'hearing_id' => $hearing->id,
@@ -1326,7 +1429,7 @@ class DisciplineTrackerController extends Controller
     
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -1367,7 +1470,7 @@ class DisciplineTrackerController extends Controller
 
             return response()->json(['success' => true, 'message' => 'Minutes approved and signed']);
         } catch (ValidationException $e) {
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             try {
                 ErrorDispatcher::dispatch($e);
@@ -1396,8 +1499,6 @@ class DisciplineTrackerController extends Controller
                 'sanctions' => 'nullable|string',
                 'effective_date' => 'nullable|date',
                 'suspension_days' => 'nullable|integer|min:1',
-                'appeal_allowed' => 'boolean',
-                'appeal_deadline' => 'nullable|date',
                 'approved_by' => 'nullable',
                 'decided_by_id' => 'required',
                 'documents.*' => 'nullable|file|max:10240',
@@ -1413,8 +1514,10 @@ class DisciplineTrackerController extends Controller
                 'sanctions' => $validated['sanctions'] ?? null,
                 'effective_date' => $validated['effective_date'] ?? null,
                 'suspension_days' => $validated['suspension_days'] ?? null,
-                'appeal_allowed' => $validated['appeal_allowed'] ?? false,
-                'appeal_deadline' => $validated['appeal_deadline'] ?? null,
+                // Any penalty can be appealed; the last day is counted in working days from today
+                'appeal_allowed' => $validated['decision'] !== 'No Action',
+                'appeal_deadline' => $validated['decision'] !== 'No Action' ? app(DisciplineCalendar::class)->appealDeadline()->toDateString() : null,
+                'recorded_by' => Auth::id(),
                 'decided_by' => $validated['decided_by_id'],
                 'approved_by' => $validated['approved_by'] ?? null,
             ]);
@@ -1422,7 +1525,7 @@ class DisciplineTrackerController extends Controller
             // Handle document uploads
             if ($request->hasFile('documents')) {
                 foreach ($request->file('documents') as $file) {
-                    $path = $file->store('discipline/outcome/' . $case->id, 'public');
+                    $path = $file->store('discipline/outcome/' . $case->id, 'local');
                     
                     DisciplineOutcomeDocument::create([
                         'outcome_id' => $outcome->id,
@@ -1430,14 +1533,6 @@ class DisciplineTrackerController extends Controller
                         'document_path' => $path,
                     ]);
                 }
-            }
-
-            // Dismissal decisions feed into normal HR separation instead of ending here —
-            // auto-create a linked (Pending) termination record so HR completes severance/
-            // final-dues detail in the existing termination screens rather than re-entering
-            // everything from scratch in a disconnected module.
-            if (in_array($validated['decision'], ['Dismissal', 'Summary Dismissal'])) {
-                $this->createLinkedTermination($case, $outcome);
             }
 
             // Update case step
@@ -1455,7 +1550,7 @@ class DisciplineTrackerController extends Controller
 
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -1487,10 +1582,10 @@ class DisciplineTrackerController extends Controller
             DisciplineTrainingAssignment::create([
                 'case_id' => $case->id,
                 'training_type' => $validated['training_type'],
-                'training_provider' => $validated['training_provider'],
-                'training_description' => $validated['training_description'],
-                'scheduled_date' => $validated['scheduled_date'],
-                'completion_deadline' => $validated['completion_deadline'],
+                'training_provider' => $validated['training_provider'] ?? null,
+                'training_description' => $validated['training_description'] ?? null,
+                'scheduled_date' => $validated['scheduled_date'] ?? null,
+                'completion_deadline' => $validated['completion_deadline'] ?? null,
                 'assigned_by' => Auth::id(),
             ]);
 
@@ -1509,7 +1604,7 @@ class DisciplineTrackerController extends Controller
 
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -1539,8 +1634,8 @@ class DisciplineTrackerController extends Controller
             DisciplineHistoryUpdate::create([
                 'case_id' => $case->id,
                 'update_type' => $validated['update_type'],
-                'details' => $validated['details'],
-                'expiry_date' => $validated['expiry_date'],
+                'details' => $validated['details'] ?? null,
+                'expiry_date' => $validated['expiry_date'] ?? null,
                 'updated_by' => Auth::id(),
             ]);
 
@@ -1556,7 +1651,7 @@ class DisciplineTrackerController extends Controller
 
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -1589,9 +1684,9 @@ class DisciplineTrackerController extends Controller
                 'case_id' => $case->id,
                 'closure_date' => $validated['closure_date'],
                 'closure_reason' => $validated['closure_reason'],
-                'closure_notes' => $validated['closure_notes'],
-                'lessons_learned' => $validated['lessons_learned'],
-                'policy_recommendations' => $validated['policy_recommendations'],
+                'closure_notes' => $validated['closure_notes'] ?? null,
+                'lessons_learned' => $validated['lessons_learned'] ?? null,
+                'policy_recommendations' => $validated['policy_recommendations'] ?? null,
                 'closed_by' => Auth::id(),
             ]);
 
@@ -1615,7 +1710,7 @@ class DisciplineTrackerController extends Controller
 
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -1648,7 +1743,7 @@ class DisciplineTrackerController extends Controller
             }
 
             if ($outcome->appeal_deadline && now()->startOfDay()->gt(\Carbon\Carbon::parse($outcome->appeal_deadline)->endOfDay())) {
-                return response()->json(['error' => 'The appeal window (7 days) for this decision has closed'], 422);
+                return response()->json(['error' => 'The appeal window for this decision has closed'], 422);
             }
 
             $existing = DisciplineAppeal::where('outcome_id', $outcome->id)
@@ -1659,8 +1754,7 @@ class DisciplineTrackerController extends Controller
             }
 
             // Only the employee themselves may appeal their own case.
-            $staffLink = \App\Models\UserStaffLink::where('user_id', Auth::id())->first();
-            if (!$staffLink || $case->staff_id !== $staffLink->staff_id) {
+            if (!app(DisciplineAccess::class)->isAccused(Auth::user(), $case)) {
                 return response()->json(['error' => 'Unauthorized'], 403);
             }
 
@@ -1685,7 +1779,7 @@ class DisciplineTrackerController extends Controller
             return response()->json(['success' => true, 'message' => 'Appeal filed successfully']);
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -1725,7 +1819,8 @@ class DisciplineTrackerController extends Controller
             $validated = $request->validate([
                 'decision_action' => 'required|in:Uphold Original Decision,Overturn Decision,Modify Decision',
                 'review_notes' => 'required|string',
-            ]);
+                'new_decision' => 'required_if:decision_action,Modify Decision|nullable|in:No Action,Caution,Verbal Warning,Written Warning,Final Warning,Suspension,Demotion,Dismissal,Summary Dismissal,Other',
+            ], ['new_decision.required_if' => 'Choose the decision that replaces the original one.']);
 
             $newStatus = $validated['decision_action'] === 'Uphold Original Decision' ? 'Rejected' : 'Upheld';
 
@@ -1735,7 +1830,16 @@ class DisciplineTrackerController extends Controller
                 'reviewed_at' => now(),
                 'review_notes' => $validated['review_notes'],
                 'decision_action' => $validated['decision_action'],
+                'new_decision' => $validated['decision_action'] === 'Modify Decision' ? $validated['new_decision'] : null,
             ]);
+
+            // The original decision stays on file; what applies now is kept beside it
+            [$result, $final] = match ($validated['decision_action']) {
+                'Overturn Decision' => ['Overturned', 'No Action'],
+                'Modify Decision' => ['Modified', $validated['new_decision']],
+                default => ['Upheld', null],
+            };
+            $appeal->outcome?->update(['appeal_result' => $result, 'final_decision' => $final]);
 
             $this->logActivity($appeal->case_id, $appeal->case->current_step, 'Appeal Decided', $validated['decision_action'] . ': ' . $validated['review_notes']);
             $this->sendStepNotification($appeal->case, $appeal->case->current_step, 'appeal_decided');
@@ -1745,7 +1849,7 @@ class DisciplineTrackerController extends Controller
             return response()->json(['success' => true, 'message' => 'Appeal decision recorded']);
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -1757,168 +1861,91 @@ class DisciplineTrackerController extends Controller
         }
     }
 
-    /**
-     * Auto-create a (Pending) EmployeeTermination linked back to this discipline case/outcome,
-     * so a Dismissal decision actually feeds into the normal HR separation process instead of
-     * requiring HR to re-enter everything from scratch in the unrelated termination module.
-     * Best-effort: pre-fills what's knowable from the staff's latest contract; HR still reviews
-     * and completes severance/final-dues detail via the existing termination screens.
-     */
-    private function createLinkedTermination(DisciplineCase $case, DisciplineOutcome $outcome): void
+    /** After a dismissal, once no appeal can change it: start the exit in the ordinary exit process. */
+    public function startExit($caseId)
     {
-        $contract = Contract::where('staff_id', $case->staff_id)->latest('date_start')->first();
-
-        if (!$contract) {
-            Log::warning('createLinkedTermination: no contract found for staff, skipping auto-linked termination', [
-                'case_id' => $case->id,
-                'staff_id' => $case->staff_id,
-            ]);
-            return;
+        $case = DisciplineCase::findOrFail($caseId);
+        $outcome = $case->outcome;
+        $decision = $outcome ? ($outcome->final_decision ?: $outcome->decision) : null;
+        $back = redirect()->route('discipline.tracker.show', Crypt::encrypt($case->id));
+        if (!in_array($decision, DisciplineFile::DISMISSALS, true)) {
+            return $back->with('error', 'Only a dismissal starts an exit.');
+        }
+        if ($case->appeals()->where('status', 'Pending')->exists()) {
+            return $back->with('error', 'An appeal is waiting for a decision.');
+        }
+        if (!app(DisciplineCalendar::class)->appealWindowClosed($outcome)) {
+            return $back->with('error', 'The employee can still appeal until ' . $outcome->appeal_deadline->format('d M Y') . '.');
+        }
+        if ($exit = app(DisciplineFile::class)->exitOf($case)) {
+            return redirect()->route('employee.termination.show', Crypt::encrypt($exit->id));
         }
 
-        $yearsServed = $contract->date_start ? abs(now()->diffInYears($contract->date_start)) : 0;
+        return redirect()->route('employee.termination.create', ['staff' => $case->staff_id, 'way' => $decision === 'Summary Dismissal' ? 4 : 3, 'discipline_case' => $case->id]);
+    }
 
-        EmployeeTermination::create([
-            'date_time' => now(),
-            'staff_id' => $case->staff_id,
-            'discipline_case_id' => $case->id,
-            'discipline_outcome_id' => $outcome->id,
-            'contract_id' => $contract->id,
-            'years_served' => $yearsServed,
-            'pay_per_year' => (float) $contract->basic_salary * 12,
-            'severerance_payment' => 0,
-            'termination_reason_id' => 3, // Termination — the only fixed option that fits a disciplinary dismissal
-            'documents' => 'NO',
-            'current_status_id' => 1, // Pending — HR completes severance/final-dues detail
-            'created_by_id' => Auth::id(),
-        ]);
+    public function showCauseLetter($caseId)
+    {
+        $case = DisciplineCase::with(['staff', 'position', 'showCauseNotice.documents'])->findOrFail($caseId);
+        abort_unless($case->showCauseNotice, 404, 'No show cause letter has been issued.');
+
+        return $this->letter('show-cause-letter', ['case' => $case], 'Show_Cause_' . $case->case_number);
+    }
+
+    public function hearingNotice($caseId)
+    {
+        $case = DisciplineCase::with(['staff', 'position', 'showCauseNotice', 'evidence.files'])->findOrFail($caseId);
+        $hearing = $case->hearings()->first();
+        abort_unless($hearing, 404, 'No hearing has been scheduled.');
+        $ids = app(DisciplineAccess::class)->committeeOf($hearing);
+        $members = Staff::with('position')->whereIn('id', $ids)->get()->sortBy(fn ($staff) => array_search($staff->id, $ids))->values();
+
+        return $this->letter('hearing-notice', ['case' => $case, 'hearing' => $hearing, 'members' => $members], 'Hearing_Notice_' . $case->case_number);
+    }
+
+    /** The letter that puts the decision into effect, once no appeal can change it. */
+    public function implementationLetter($caseId)
+    {
+        $case = DisciplineCase::with(['staff', 'position', 'outcome'])->findOrFail($caseId);
+        $outcome = $case->outcome;
+        abort_unless($outcome, 404, 'No decision has been recorded.');
+        $waiting = $case->appeals()->where('status', 'Pending')->exists() || !app(DisciplineCalendar::class)->appealWindowClosed($outcome);
+        abort_if($waiting, 422, 'The decision can be put into effect once the appeal window has closed and no appeal is waiting.');
+
+        return $this->letter('implementation-letter', ['case' => $case, 'outcome' => $outcome], 'Implementation_' . $case->case_number);
+    }
+
+    private function letter(string $view, array $data, string $filename)
+    {
+        return Pdf::loadView('discipline_tracker.pdf.' . $view, $data + ['company' => config('exits.company_name')])->stream($filename . '.pdf');
+    }
+
+    /** A file of a case, after checking that this person may read it. */
+    public function downloadDocument(string $type, int $id)
+    {
+        $documents = app(DisciplineDocuments::class);
+        $file = $documents->find($type, $id);
+        abort_unless($file, 404);
+        $case = DisciplineCase::findOrFail($file['case_id']);
+        $access = app(DisciplineAccess::class);
+        // The employee sees what is sent to them; the evidence once a hearing relies on it
+        $own = $access->isAccused(Auth::user(), $case) && (in_array($type, ['show_cause', 'response', 'hearing', 'outcome'], true) || ($type === 'evidence' && $case->hearings()->exists()));
+        abort_unless($own || $access->canView(Auth::user(), $case), 403, 'You do not have access to this file.');
+        $disk = $documents->diskOf($file['path']);
+        abort_unless($disk, 404, 'The file is missing from storage.');
+
+        return Storage::disk($disk)->response($file['path'], $file['name']);
     }
 
     /**
-     * Generate the decision/implementation letter for a decided case.
+     * The letter telling the employee the decision, the reasons and the right to appeal.
      */
     public function generateDecisionLetter($caseId)
     {
         $case = DisciplineCase::with(['staff', 'position', 'outcome'])->findOrFail($caseId);
+        abort_unless($case->outcome, 404, 'No decision recorded for this case yet');
 
-        if (!$case->outcome) {
-            abort(404, 'No decision recorded for this case yet');
-        }
-
-        $pdfContent = $this->generatePdf('discipline_tracker.pdf.decision-letter', [
-            'case' => $case,
-            'outcome' => $case->outcome,
-        ]);
-
-        return response($pdfContent, 200, [
-            'Content-Type' => 'application/pdf',
-            'Content-Disposition' => 'inline; filename="Decision_Letter_' . $case->case_number . '.pdf"',
-        ]);
-    }
-
-    /**
-     * Generate a certificate of service once a linked termination is marked Completed.
-     */
-    public function generateCertificateOfService($terminationId)
-    {
-        $termination = EmployeeTermination::with(['staff', 'contract'])->findOrFail($terminationId);
-
-        $pdfContent = $this->generatePdf('discipline_tracker.pdf.certificate-of-service', [
-            'termination' => $termination,
-        ]);
-
-        return response($pdfContent, 200, [
-            'Content-Type' => 'application/pdf',
-            'Content-Disposition' => 'inline; filename="Certificate_of_Service_' . ($termination->staff->full_names ?? $termination->id) . '.pdf"',
-        ]);
-    }
-
-    /**
-     * Save (create or update) the exit interview for a termination record.
-     */
-    public function saveExitInterview(Request $request, $terminationId)
-    {
-        try {
-            $termination = EmployeeTermination::findOrFail($terminationId);
-
-            $validated = $request->validate([
-                'reason_confirmation' => 'nullable|string',
-                'feedback' => 'nullable|string',
-                'assets_returned' => 'nullable|boolean',
-                'assets_notes' => 'nullable|string',
-                'would_recommend_rating' => 'nullable|integer|min:1|max:5',
-            ]);
-
-            ExitInterview::updateOrCreate(
-                ['termination_id' => $termination->id],
-                array_merge($validated, [
-                    'conducted_by' => Auth::id(),
-                    'conducted_at' => now(),
-                ])
-            );
-
-            return response()->json(['success' => true, 'message' => 'Exit interview recorded']);
-        } catch (ValidationException $e) {
-            return response()->json(['error' => $e->errors()], 422);
-        } catch (\Exception $e) {
-            try {
-                ErrorDispatcher::dispatch($e);
-            } catch (\Exception $ex) {
-                Log::error('ErrorDispatcher failed: ' . $ex->getMessage());
-            }
-            return response()->json(['error' => 'Failed to save exit interview'], 500);
-        }
-    }
-
-    /**
-     * Save (create or update) the itemized final-dues settlement for a termination record.
-     * Amounts are HR-entered (unpaid salary, leave payout, other earnings, deductions,
-     * severance) — the total is computed here rather than trusting a client-submitted total.
-     */
-    public function saveFinalDues(Request $request, $terminationId)
-    {
-        try {
-            $termination = EmployeeTermination::findOrFail($terminationId);
-
-            $validated = $request->validate([
-                'unpaid_salary' => 'nullable|numeric|min:0',
-                'leave_payout' => 'nullable|numeric|min:0',
-                'other_earnings' => 'nullable|numeric|min:0',
-                'deductions' => 'nullable|numeric|min:0',
-                'severance_payment' => 'nullable|numeric|min:0',
-                'notes' => 'nullable|string',
-            ]);
-
-            $total = (float) ($validated['unpaid_salary'] ?? 0)
-                + (float) ($validated['leave_payout'] ?? 0)
-                + (float) ($validated['other_earnings'] ?? 0)
-                - (float) ($validated['deductions'] ?? 0)
-                + (float) ($validated['severance_payment'] ?? 0);
-
-            FinalDues::updateOrCreate(
-                ['termination_id' => $termination->id],
-                array_merge($validated, [
-                    'total_amount' => $total,
-                    'computed_by' => Auth::id(),
-                    'computed_at' => now(),
-                ])
-            );
-
-            // Keep the termination's own severance field in sync — it's the figure the rest
-            // of the HR termination module (reports, etc.) already reads.
-            $termination->update(['severerance_payment' => $validated['severance_payment'] ?? 0]);
-
-            return response()->json(['success' => true, 'message' => 'Final dues recorded', 'total' => $total]);
-        } catch (ValidationException $e) {
-            return response()->json(['error' => $e->errors()], 422);
-        } catch (\Exception $e) {
-            try {
-                ErrorDispatcher::dispatch($e);
-            } catch (\Exception $ex) {
-                Log::error('ErrorDispatcher failed: ' . $ex->getMessage());
-            }
-            return response()->json(['error' => 'Failed to save final dues'], 500);
-        }
+        return $this->letter('decision-letter', ['case' => $case, 'outcome' => $case->outcome], 'Decision_Letter_' . $case->case_number);
     }
 
     /**
@@ -1952,7 +1979,7 @@ class DisciplineTrackerController extends Controller
 
         } catch (ValidationException $e) {
             DB::rollBack();
-            return response()->json(['error' => $e->errors()], 422);
+            return $this->refused($e);
         } catch (\Exception $e) {
             DB::rollBack();
             try {
@@ -2078,9 +2105,16 @@ class DisciplineTrackerController extends Controller
     /**
      * Send step notification
      */
+    /** Why an entry was refused: one readable line for the toast, and the fields for the forms that list them. */
+    private function refused(ValidationException $e)
+    {
+        return response()->json(['error' => collect($e->errors())->flatten()->implode(' '), 'errors' => $e->errors()], 422);
+    }
+
     private function sendStepNotification($case, $stepNumber, $notificationType)
     {
-        // Queue notification job
-        SendDisciplineNotification::dispatch($case, $stepNumber, $notificationType);
+        // Only once the step is saved. Run inside the save (the queue can be "sync"), a failing lookup in the job would abort the
+        // PostgreSQL transaction: the commit then keeps nothing, while the page still says it worked.
+        SendDisciplineNotification::dispatch($case, $stepNumber, $notificationType)->afterCommit();
     }
 }

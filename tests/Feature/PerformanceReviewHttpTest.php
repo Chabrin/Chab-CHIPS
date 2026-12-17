@@ -110,6 +110,7 @@ class PerformanceReviewHttpTest extends TestCase
 
         $this->assertSame('Zone Manager', $positions[self::POS_FIELD_OFFICER]['reports_to']);
         $this->assertSame(2, $positions[self::POS_FIELD_OFFICER]['kpi_count']);
+        $this->assertEquals(100, $positions[self::POS_FIELD_OFFICER]['weight_total']);
         $this->assertSame(3, $positions[self::POS_FIELD_OFFICER]['staff_count'], 'the field officer who left is not counted');
         $this->assertNull($positions[self::POS_MD]['reports_to']);
         $this->assertFalse($positions->has(self::POS_LONE), 'a switched-off position is not offered');
@@ -189,7 +190,7 @@ class PerformanceReviewHttpTest extends TestCase
 
     public function test_a_switched_off_criterion_is_not_in_the_next_cycle(): void
     {
-        [$attendance] = $this->criteria(3);
+        [$attendance] = $this->criteria(3, [['Attendance', 40], ['Quality of work', 100]]);
         $attendance->update(['is_active' => false]);
         app(PerformanceCycleService::class)->publish($this->draftCycle(), $this->hrUser());
 

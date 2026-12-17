@@ -53,7 +53,7 @@
                                         <ul class="list-group">
                                             @foreach($evidence->files as $file)
                                                 <li class="list-group-item">
-                                                    <a href="{{ asset('storage/' . $file->file_path) }}" target="_blank">
+                                                    <a href="{{ route('discipline.tracker.document', ['evidence', $file->id]) }}" target="_blank">
                                                         {{ $file->file_name }}
                                                     </a>
                                                     <small class="text-muted">({{ number_format($file->file_size / 1024, 2) }} KB)</small>

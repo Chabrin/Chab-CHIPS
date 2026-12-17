@@ -14,6 +14,7 @@
                 <div class="pr-hint">{{ $hint }}</div>
             </div>
             <div class="pr-head-side pr-toolbar">
+                @if ($mode === 'all')<a href="{{ route('performance.analysis.company') }}" class="btn btn-primary btn-sm">Company analysis</a>@endif
                 <input type="search" class="form-control form-control-sm pr-search" id="prSearch" placeholder="Search by name, position or cycle" aria-label="Search the reviews">
                 @if ($mode === 'all')
                 <select class="form-select form-select-sm" id="prCycle" aria-label="Cycle" style="min-width:11rem;"><option value="">All cycles</option></select>
