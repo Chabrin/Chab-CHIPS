@@ -21,6 +21,11 @@
 .support-centre .stage-pill{display:inline-block;border-radius:12px;background:#e9f3fb;color:#24587c;padding:3px 9px;white-space:nowrap}
 .support-centre .table thead th{background:#f4f7fa;color:#465a70}
 @media(max-width:640px){.support-centre{padding:10px}.support-centre .panel{padding:12px}.support-centre .metric{flex-basis:42%}.support-centre .filters input{flex-basis:100%}}
+.ticket-actions{display:flex;gap:6px;flex-wrap:wrap;min-width:130px}
+.ticket-actions dialog{width:min(440px,94vw);border:0;border-radius:12px;padding:22px;color:#243b52;white-space:normal;overflow-wrap:anywhere;margin:auto;max-height:90vh}
+.ticket-actions dialog::backdrop{background:rgba(12,32,52,.45)}
+.ticket-actions form{margin:0}
+.support-centre .table td:first-child{white-space:normal;min-width:185px}
 </style>
 @endsection
 @section('content')

@@ -8,11 +8,20 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Ticket extends Model
 {
+    public const STAGE_GROUPS = [
+        'Under review' => 'In progress', 'Testing' => 'In progress', 'Awaiting deployment' => 'In progress',
+        'Deferred' => 'Pending', 'Declined' => 'Pending', 'Awaiting information' => 'Pending',
+    ];
+
     public const LEGACY_STAGES = ['open' => 'New', 'in_progress' => 'In progress', 'resolved' => 'Resolved', 'closed' => 'Closed'];
 
     public function getDisplayStageAttribute(): string
     {
-        return $this->stage ?? self::LEGACY_STAGES[$this->status] ?? $this->status;
+        if ($this->status === 'in_progress' && ! $this->assigned_to && ! $this->paused_at && $this->stage !== 'Reopened') {
+            return 'New';
+        }
+
+        return self::STAGE_GROUPS[$this->stage] ?? $this->stage ?? self::LEGACY_STAGES[$this->status] ?? $this->status;
     }
 
     protected $table = 'cb_tickets';
