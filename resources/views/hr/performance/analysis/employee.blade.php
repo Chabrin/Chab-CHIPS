@@ -33,6 +33,7 @@
             </div>
             <div class="pa-actions no-print">
                 <a href="{{ route('performance.review', $review->id) }}" class="btn btn-light btn-sm">Back to the review</a>
+                <a href="{{ route('performance.analysis.review.pdf', $review->id) }}" class="btn btn-primary btn-sm">Download PDF</a>
                 <button type="button" class="btn btn-outline-primary btn-sm" onclick="window.print()">Print</button>
             </div>
         </div>

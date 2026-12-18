@@ -11,6 +11,7 @@ use App\Services\Performance\PerformanceException;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Str;
 use Maatwebsite\Excel\Facades\Excel;
 
 /**
@@ -37,6 +38,23 @@ class PerformanceAnalysisController extends Controller
         }
 
         return view('hr.performance.analysis.employee', $data);
+    }
+
+    /** The same analysis as a file. It is built from the same data as the page, so each person gets only what they may see. */
+    public function employeePdf(int $id)
+    {
+        $review = PerformanceReview::findOrFail($id);
+        try {
+            $data = $this->analysis->employee(Auth::user(), $review);
+        } catch (PerformanceException $e) {
+            abort_if($e->status() === 403, 403, $e->getMessage());
+
+            return redirect()->route('performance.review', $id)->with('error', $e->getMessage());
+        }
+        $name = Str::slug((string) $data['review']->staff?->full_names);
+
+        return Pdf::loadView('hr.performance.analysis.employee-pdf', $data + ['printedBy' => Auth::user()->name, 'printedAt' => now()])
+            ->setPaper('a4')->download('performance-analysis-' . $name . '-' . $data['review']->cycle?->period_end?->format('Y-m-d') . '.pdf');
     }
 
     public function skills(Request $request, int $id)

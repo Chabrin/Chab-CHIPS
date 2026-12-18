@@ -31,6 +31,9 @@ class Contract extends Model
         'period_unit',
         'probation_months',
         'probation_end',
+        'gratuity_enabled',
+        'gratuity_basis',
+        'gratuity_rate',
     ];
 
     protected $casts = [
@@ -38,6 +41,8 @@ class Contract extends Model
         'date_start' => 'datetime',
         'date_end' => 'datetime',
         'probation_end' => 'date',
+        'gratuity_enabled' => 'boolean',
+        'gratuity_rate' => 'decimal:2',
     ];
 
     public function employee()

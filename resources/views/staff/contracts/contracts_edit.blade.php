@@ -53,6 +53,7 @@
                                     <input type="date" class="form-control" name="date_start" id="date_start" required value="{{ \Carbon\Carbon::parse($contract->date_start)->format('Y-m-d') }}">
                                 </div>
                                 @include('staff.contracts.partials.period-fields', ['contract' => $contract, 'openEnded' => $openEnded ?? false])
+                                @include('staff.contracts.partials.gratuity-fields', ['contract' => $contract])
                                 <div class="mb-3 col-12">
                                     <label for="basic_salary" class="form-label">Basic Salary</label>
                                     <input type="number" class="form-control" name="basic_salary" id="basic_salary" min="0" step="0.01" value="{{ $contract->basic_salary }}">

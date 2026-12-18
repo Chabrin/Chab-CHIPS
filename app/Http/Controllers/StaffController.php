@@ -45,6 +45,7 @@ use Illuminate\Http\Request;
 use App\Models\Communication;
 use App\Models\StaffDiscipline;
 use App\Services\ErrorDispatcher;
+use App\Services\Gratuity\Gratuity;
 use App\Models\EmployeeAttendance;
 use App\Exports\AttendanceExport;
 use Illuminate\Support\Facades\Cache;
@@ -1660,6 +1661,22 @@ private function syncStaffFiles(Request $request, Staff $staff): array
         ];
     }
 
+    /**
+     * The gratuity terms a contract is saved with. Only touched when the form sent them (its hidden field is always there), so another caller that
+     * leaves them out cannot clear a contract's gratuity. Switched off, the basis and rate are cleared.
+     */
+    private function gratuityColumns(array $validated): array
+    {
+        if (!array_key_exists('gratuity_enabled', $validated) || !app(Gratuity::class)->ready()) {
+            return [];
+        }
+        if (!filter_var($validated['gratuity_enabled'], FILTER_VALIDATE_BOOLEAN)) {
+            return ['gratuity_enabled' => false, 'gratuity_basis' => null, 'gratuity_rate' => null];
+        }
+
+        return ['gratuity_enabled' => true, 'gratuity_basis' => $validated['gratuity_basis'], 'gratuity_rate' => round((float) $validated['gratuity_rate'], 2)];
+    }
+
     public function contractStore(Request $request)
     {
         try {
@@ -1668,6 +1685,9 @@ private function syncStaffFiles(Request $request, Staff $staff): array
                 'staff_id' => 'required|integer',
                 'staff_positions' => 'required|integer',
                 'basic_salary' => 'required|numeric|min:0',
+                'gratuity_enabled' => 'nullable|boolean',
+                'gratuity_basis' => 'nullable|required_if:gratuity_enabled,1|in:percent,days',
+                'gratuity_rate' => 'nullable|required_if:gratuity_enabled,1|numeric|gt:0|max:100',
                 'elements' => 'nullable|array',
                 'elements.*.element' => 'required|integer',
                 'elements.*.entry_type' => 'nullable|in:1,2',
@@ -1695,6 +1715,7 @@ private function syncStaffFiles(Request $request, Staff $staff): array
                 $contract->position_id = $validated['staff_positions'];
                 $contract->fill($this->contractDates($validated, $openEnded));
                 $contract->basic_salary = $validated['basic_salary'];
+                $contract->fill($this->gratuityColumns($validated));
                 $contract->current_status_id = 5; // Active
                 $contract->created_by = Auth::id();
                 $contract->date_time = now();
@@ -1736,6 +1757,9 @@ private function syncStaffFiles(Request $request, Staff $staff): array
                 'staff_id' => 'required|integer',
                 'staff_positions' => 'required|integer',
                 'basic_salary' => 'required|numeric|min:0',
+                'gratuity_enabled' => 'nullable|boolean',
+                'gratuity_basis' => 'nullable|required_if:gratuity_enabled,1|in:percent,days',
+                'gratuity_rate' => 'nullable|required_if:gratuity_enabled,1|numeric|gt:0|max:100',
                 'elements' => 'nullable|array',
                 'elements.*.element' => 'required|integer',
                 'elements.*.entry_type' => 'nullable|in:1,2',
@@ -1770,6 +1794,7 @@ private function syncStaffFiles(Request $request, Staff $staff): array
                 $contract->fill($lockedProbation);
             }
             $contract->basic_salary = $validated['basic_salary'];
+            $contract->fill($this->gratuityColumns($validated));
             $contract->current_status_id = 5; // Active
             $contract->created_by = Auth::id();
             $contract->date_time = now();

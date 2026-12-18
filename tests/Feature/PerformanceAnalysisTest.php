@@ -239,6 +239,34 @@ class PerformanceAnalysisTest extends TestCase
         $this->withoutMiddleware([AccessChecker::class, OneLogin::class]);
     }
 
+    public function test_one_analysis_downloads_as_a_pdf_with_only_what_that_person_may_see(): void
+    {
+        $review = $this->firstCycleDone();
+        $this->analysis()->setHrAnalysis($this->hrUser(), $review, 'Keep an eye on report dates.', 'training');
+        $printed = fn ($viewer) => html_entity_decode(view('hr.performance.analysis.employee-pdf', $this->analysis()->employee($viewer, $review->refresh()) + ['printedBy' => 'x', 'printedAt' => now()])->render(), ENT_QUOTES);
+
+        $hr = $printed($this->hrUser());
+        foreach (['Felix Officer', 'Supervisor: Zane Zonemanager', '7.00', 'Good', 'Attendance and leave records', 'Strong with tenants.', 'comment 5', 'First review', 'Reports in by the 5th', 'Keep an eye on report dates.'] as $text) {
+            $this->assertStringContainsString($text, $hr, $text);
+        }
+        $own = $printed($this->userFor(10));
+        foreach (['Zane Zonemanager', 'Attendance and leave records', 'Keep an eye on report dates.'] as $text) {
+            $this->assertStringNotContainsString($text, $own, $text);
+        }
+
+        $this->signIn(60, ['hr_manager']);
+        $page = $this->get(route('performance.analysis.review', $review->id))->assertOk()->getContent();
+        $this->assertStringContainsString(route('performance.analysis.review.pdf', $review->id), $page);
+        $file = $this->get(route('performance.analysis.review.pdf', $review->id))->assertOk();
+        $this->assertStringStartsWith('%PDF', $file->getContent());
+        $this->assertStringContainsString('performance-analysis-felix-officer-2027-03-31.pdf', (string) $file->headers->get('content-disposition'));
+
+        $this->signIn(10);
+        $this->assertStringStartsWith('%PDF', $this->get(route('performance.analysis.review.pdf', $review->id))->assertOk()->getContent());
+        $this->signIn(11);
+        $this->get(route('performance.analysis.review.pdf', $review->id))->assertForbidden();
+    }
+
     public function test_the_pages_open_for_the_right_people_and_show_both_kinds_of_analysis(): void
     {
         $review = $this->firstCycleDone();

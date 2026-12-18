@@ -529,6 +529,17 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::post('/payroll/salary-advances/{token}/pay-reject', [App\Http\Controllers\SalaryAdvancesController::class, 'payReject'])->name('salary-advances.pay-reject');
     Route::post('/payroll/salary-advances/{token}/cancel', [App\Http\Controllers\SalaryAdvancesController::class, 'cancel'])->name('salary-advances.cancel');
 
+    // Bonus Requests (HR asks for a bonus for a staff member and a payroll month, a second person approves it, and it becomes a one-time item on that month's payroll)
+    Route::get('/payroll/bonus-requests', [App\Http\Controllers\BonusRequestsController::class, 'index'])->name('bonus-requests.index');
+    Route::get('/payroll/bonus-requests/check', [App\Http\Controllers\BonusRequestsController::class, 'check'])->name('bonus-requests.check');
+    Route::post('/payroll/bonus-requests', [App\Http\Controllers\BonusRequestsController::class, 'store'])->name('bonus-requests.store');
+    Route::post('/payroll/bonus-requests/settings', [App\Http\Controllers\BonusRequestsController::class, 'saveSettings'])->name('bonus-requests.settings');
+    Route::post('/payroll/bonus-requests/gratuity-defaults', [App\Http\Controllers\BonusRequestsController::class, 'saveGratuityDefaults'])->name('bonus-requests.gratuity-defaults');
+    Route::get('/payroll/bonus-requests/{token}', [App\Http\Controllers\BonusRequestsController::class, 'show'])->name('bonus-requests.show');
+    Route::post('/payroll/bonus-requests/{token}/approve', [App\Http\Controllers\BonusRequestsController::class, 'approve'])->name('bonus-requests.approve');
+    Route::post('/payroll/bonus-requests/{token}/reject', [App\Http\Controllers\BonusRequestsController::class, 'reject'])->name('bonus-requests.reject');
+    Route::post('/payroll/bonus-requests/{token}/cancel', [App\Http\Controllers\BonusRequestsController::class, 'cancel'])->name('bonus-requests.cancel');
+
     // HR Settings - Income Tax Settings
     Route::get('/hrsettings/incometax/settings', [PayrollController::class, 'incomeTaxSettingsIndex'])->name('settings.hr.incometax.settings');
 
@@ -869,6 +880,7 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::get('/hr/performance/reviews/{id}', [\App\Http\Controllers\PerformanceReviewController::class, 'show'])->whereNumber('id')->name('performance.review');
     // Analysis of performance: one employee, and the whole company
     Route::get('/hr/performance/reviews/{id}/analysis', [\App\Http\Controllers\PerformanceAnalysisController::class, 'show'])->whereNumber('id')->name('performance.analysis.review');
+    Route::get('/hr/performance/reviews/{id}/analysis/pdf', [\App\Http\Controllers\PerformanceAnalysisController::class, 'employeePdf'])->whereNumber('id')->name('performance.analysis.review.pdf');
     Route::post('/hr/performance/reviews/{id}/analysis/skills', [\App\Http\Controllers\PerformanceAnalysisController::class, 'skills'])->whereNumber('id')->name('performance.analysis.skills');
     Route::post('/hr/performance/reviews/{id}/analysis/follow-up', [\App\Http\Controllers\PerformanceAnalysisController::class, 'followUp'])->whereNumber('id')->name('performance.analysis.follow-up');
     Route::post('/hr/performance/reviews/{id}/analysis/hr', [\App\Http\Controllers\PerformanceAnalysisController::class, 'hrAnalysis'])->whereNumber('id')->name('performance.analysis.hr');

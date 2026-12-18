@@ -10,6 +10,7 @@ use App\Models\ExitDuesLine;
 use App\Models\Notification;
 use App\Models\ScheduledDeduction;
 use App\Models\User;
+use App\Services\Gratuity\Gratuity;
 use App\Services\SalaryAdvances\AdvanceNotifications;
 use App\Services\ScheduledDeductions;
 use Carbon\CarbonImmutable;
@@ -30,7 +31,9 @@ use Illuminate\Validation\ValidationException;
  *
  * Daily rate = the monthly basic of the contract the exit is about ÷ 30 (config exits.dues_days_divisor). Redundancy severance is 15 days' pay for
  * each full year served. Short notice is paid by the company when it ended employment (termination, redundancy, probation not confirmed) and owed
- * by the person when they resigned; HR can set either to nothing, with a reason, to waive it.
+ * by the person when they resigned; HR can set either to nothing, with a reason, to waive it. Gratuity is filled in from the gratuity terms on the
+ * contract (what is earned to the last working day, less what was already asked for or paid through a bonus request); when no contract has gratuity
+ * terms the line is left for HR to fill in by hand, with a description.
  */
 class FinalDues
 {
@@ -56,7 +59,7 @@ class FinalDues
     /** The ways of leaving where the company ends employment, so short notice is paid to the person. */
     private const COMPANY_ENDS = [ExitTypes::TERMINATION, ExitTypes::REDUNDANCY, ExitTypes::PROBATION];
 
-    public function __construct(private StaffExits $exits, private ExitClearance $clearance, private AdvanceNotifications $bells)
+    public function __construct(private StaffExits $exits, private ExitClearance $clearance, private AdvanceNotifications $bells, private Gratuity $gratuity)
     {
     }
 
@@ -144,7 +147,7 @@ class FinalDues
     /**
      * What the system works out for each line of this exit's final dues.
      *
-     * @return array{lines: array<string, array{amount: float, basis: ?string}>, basic: ?float, divisor: int, daily: ?float, notes: string[]}
+     * @return array{lines: array<string, array{amount: float, basis: ?string, system?: bool}>, basic: ?float, divisor: int, daily: ?float, notes: string[]}
      */
     public function propose(EmployeeTermination $exit): array
     {
@@ -225,7 +228,13 @@ class FinalDues
 
         $lines['leave_advance']['basis'] ??= 'No more leave was taken than was earned.';
         $lines['notice_owed']['basis'] ??= 'Nothing is owed for short notice.';
-        $lines['gratuity']['basis'] = 'The system has no figure. Enter one if the contract has a gratuity, with a description.';
+        // Gratuity: from the contract's own terms. Without any, HR can still fill it in by hand.
+        $gratuity = $this->gratuity->forStaff((int) $exit->staff_id, $last ?? CarbonImmutable::today());
+        if ($gratuity->isEmpty()) {
+            $lines['gratuity']['basis'] = 'The system has no figure: no contract has gratuity terms. Enter one if a gratuity is owed, with a description.';
+        } else {
+            $lines['gratuity'] = ['amount' => round((float) $gratuity->sum('owed'), 2), 'system' => true, 'basis' => $gratuity->pluck('text')->implode(' ') . ' It is paid with these dues; change the figure, with a reason, if it should be different.'];
+        }
         $lines['other_earnings']['basis'] = 'The system has no figure. Enter an amount with a description, for example arrears or a bonus.';
         $lines['assets']['basis'] = 'The system has no figure. Enter the value of anything not returned, with a description.';
         $lines['other_deductions']['basis'] = 'The system has no figure. Enter an amount with a description.';
@@ -275,6 +284,7 @@ class FinalDues
             $sort = 0;
             foreach (self::LINES as $key => [$direction, $label, $system]) {
                 $row = $proposal['lines'][$key];
+                $system = $row['system'] ?? $system;
                 ExitDuesLine::create(['dues_id' => $dues->id, 'line_key' => $key, 'direction' => $direction, 'label' => $label, 'system_amount' => $system ? $row['amount'] : null,
                     'amount' => $row['amount'], 'basis' => $row['basis'], 'sort' => $sort++]);
             }
@@ -287,7 +297,8 @@ class FinalDues
 
     /**
      * Work the system's figures out again (after the last working day, way of leaving or notice changed, or leave and loans moved on). Every line the
-     * system works out goes back to its new figure, so changes HR made to those lines are lost; the lines only HR can fill in are left alone.
+     * system works out goes back to its new figure, so changes HR made to those lines are lost; the lines only HR can fill in are left alone (gratuity is one
+     * of them until a contract has gratuity terms).
      */
     public function recalculate(ExitDues $dues, ?int $userId): ExitDues
     {
@@ -298,11 +309,13 @@ class FinalDues
         return DB::transaction(function () use ($dues, $exit, $userId) {
             $proposal = $this->propose($exit);
             foreach ($dues->lines as $line) {
-                if ($line->isManual()) {
+                $row = $proposal['lines'][$line->line_key] ?? ['amount' => 0.0, 'basis' => null];
+                // Whether the system has a figure can change for gratuity, when a contract gets (or loses) gratuity terms
+                $system = $row['system'] ?? (self::LINES[$line->line_key][2] ?? false);
+                if ($line->isManual() && !$system) {
                     continue;
                 }
-                $row = $proposal['lines'][$line->line_key] ?? ['amount' => 0.0, 'basis' => null];
-                $line->update(['system_amount' => $row['amount'], 'amount' => $row['amount'], 'basis' => $row['basis'], 'reason' => null]);
+                $line->update(['system_amount' => $system ? $row['amount'] : null, 'amount' => $row['amount'], 'basis' => $row['basis'], 'reason' => null]);
             }
             $dues->update(['basic_salary' => $proposal['basic'], 'days_divisor' => $proposal['divisor'], 'daily_rate' => $proposal['daily'], 'for_last_day' => $exit->last_working_day?->toDateString(),
                 'for_way' => (int) $exit->termination_reason_id, 'for_notice' => $exit->notice_date?->toDateString()]);

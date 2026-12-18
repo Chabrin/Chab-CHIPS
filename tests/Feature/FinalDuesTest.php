@@ -439,4 +439,99 @@ class FinalDuesTest extends TestCase
         $this->assertSame($dues->id, ExitDues::fromToken($dues->token)->id);
         $this->assertNull(ExitDues::fromToken('not-a-real-link'));
     }
+
+
+    /* ---------------------------------------------------------------- gratuity */
+
+    /** Person 10's contract (KES 30,000 basic) now starts on 1 January 2026 and earns a gratuity; the exit's last working day is 15 June 2026, 5.5 months in. */
+    private function gratuityContract(string $basis = 'percent', float $rate = 25): void
+    {
+        (require database_path('migrations/2026_12_18_120000_add_gratuity_to_contracts_and_bonus_requests.php'))->up();
+        DB::table('sys_hr_employee_contracts')->where('id', 100)->update(['date_start' => '2026-01-01 00:00:00', 'gratuity_enabled' => 1, 'gratuity_basis' => $basis, 'gratuity_rate' => $rate]);
+    }
+
+    public function test_gratuity_is_filled_in_from_the_contract_and_can_still_be_changed_with_a_reason(): void
+    {
+        $this->gratuityContract();
+
+        $dues = $this->service()->prepare($this->exit(), self::HR);
+
+        // 30,000 × 5.5 months × 25%
+        $line = $this->line($dues, 'gratuity');
+        $this->assertEquals([41250.0, 41250.0], [(float) $line->amount, (float) $line->system_amount]);
+        $this->assertFalse($line->isManual());
+        $this->assertStringContainsString('Contract from 01 Jan 2026 to 15 Jun 2026', $line->basis);
+        $this->assertStringContainsString('25% of the basic pay earned', $line->basis);
+        $this->assertStringContainsString('KES 41,250.00', $line->basis);
+
+        // HR can still change it, but says why
+        $this->assertNotEmpty($this->errorsOf(fn () => $this->service()->saveLines($dues, $this->typed($dues, ['gratuity' => ['amount' => '40000']]), self::HR)));
+        $saved = $this->service()->saveLines($dues, $this->typed($dues, ['gratuity' => ['amount' => '40000', 'reason' => 'Agreed with the director']]), self::HR);
+        $changed = $this->line($saved, 'gratuity');
+        $this->assertEquals(40000.0, (float) $changed->amount);
+        $this->assertTrue($changed->isChanged());
+        $this->assertEquals(41250.0, (float) $changed->system_amount, 'the system figure is kept beside it');
+    }
+
+    public function test_a_days_a_year_gratuity_is_filled_in_too(): void
+    {
+        $this->gratuityContract('days', 15);
+
+        // 15 days × 1,000 a day × (5.5 ÷ 12) years
+        $this->assertEquals(6875.0, (float) $this->line($this->service()->prepare($this->exit(), self::HR), 'gratuity')->amount);
+    }
+
+    public function test_gratuity_already_asked_for_or_paid_through_a_bonus_request_is_taken_off(): void
+    {
+        $this->gratuityContract();
+        (require database_path('migrations/2026_12_18_100000_create_bonus_request_tables.php'))->up();
+        (require database_path('migrations/2026_12_18_120000_add_gratuity_to_contracts_and_bonus_requests.php'))->up();
+        DB::table('sys_hr_bonus_requests')->insert([
+            'staff_id' => 10, 'period_id' => 1, 'payroll_month' => '2026-05-01', 'element_id' => 1, 'basis' => 'gratuity', 'contract_id' => 100, 'amount' => 20000, 'reason' => 'Gratuity so far',
+            'status' => 'approved', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        DB::table('sys_hr_bonus_requests')->insert([
+            'staff_id' => 10, 'period_id' => 1, 'payroll_month' => '2026-05-01', 'element_id' => 1, 'basis' => 'gratuity', 'contract_id' => 100, 'amount' => 9999, 'reason' => 'Cancelled one',
+            'status' => 'cancelled', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        $line = $this->line($this->service()->prepare($this->exit(), self::HR), 'gratuity');
+
+        // 41,250 earned less the 20,000 already paid; the cancelled request is ignored
+        $this->assertEquals(21250.0, (float) $line->amount);
+        $this->assertStringContainsString('Less KES 20,000.00 already asked for or paid = KES 21,250.00 owed', $line->basis);
+    }
+
+    public function test_without_gratuity_terms_on_any_contract_the_line_is_left_for_hr_to_fill_in(): void
+    {
+        $dues = $this->service()->prepare($this->exit(), self::HR);
+
+        $line = $this->line($dues, 'gratuity');
+        $this->assertTrue($line->isManual());
+        $this->assertNull($line->system_amount);
+        $this->assertStringContainsString('no contract has gratuity terms', $line->basis);
+        // HR types the figure and says what it is
+        $saved = $this->service()->saveLines($dues, $this->typed($dues, ['gratuity' => ['amount' => '25,000', 'note' => 'Agreed in the offer letter']]), self::HR);
+        $this->assertEquals([25000.0, 'Agreed in the offer letter'], [(float) $this->line($saved, 'gratuity')->amount, $this->line($saved, 'gratuity')->note]);
+    }
+
+    public function test_working_the_dues_out_again_follows_a_contract_that_gained_or_lost_gratuity(): void
+    {
+        $dues = $this->service()->prepare($this->exit(), self::HR);
+        $this->assertTrue($this->line($dues, 'gratuity')->isManual());
+
+        $this->gratuityContract();
+        $this->service()->recalculate($dues, self::HR);
+        $this->assertEquals([41250.0, 41250.0], [(float) $this->line($dues, 'gratuity')->amount, (float) $this->line($dues, 'gratuity')->system_amount]);
+
+        DB::table('sys_hr_employee_contracts')->where('id', 100)->update(['gratuity_enabled' => 0]);
+        $this->service()->recalculate($dues, self::HR);
+        $this->assertTrue($this->line($dues, 'gratuity')->isManual());
+        $this->assertEquals(0.0, (float) $this->line($dues, 'gratuity')->amount);
+    }
+
+    public function test_a_database_without_the_gratuity_columns_still_prepares_the_dues(): void
+    {
+        $this->assertTrue($this->line($this->service()->prepare($this->exit(), self::HR), 'gratuity')->isManual());
+    }
 }

@@ -542,4 +542,121 @@ class ContractPeriodFormTest extends TestCase
 
         $this->assertStringContainsString('<option value="years" selected>Years</option>', $this->fieldsHtml($contract, false));
     }
+
+
+    // ── gratuity ──────────────────────────────────────────────────────────
+
+    private function withGratuityColumns(): void
+    {
+        (require database_path('migrations/2026_12_18_120000_add_gratuity_to_contracts_and_bonus_requests.php'))->up();
+    }
+
+    private function gratuityFields(array $overrides = []): array
+    {
+        return array_merge(['period_value' => 12, 'period_unit' => 'months', 'gratuity_enabled' => '1', 'gratuity_basis' => 'percent', 'gratuity_rate' => '25'], $overrides);
+    }
+
+    public function test_a_contract_is_saved_with_its_gratuity_terms(): void
+    {
+        $this->withGratuityColumns();
+
+        $this->store($this->gratuityFields(['gratuity_basis' => 'days', 'gratuity_rate' => '15.5']))->assertSessionHasNoErrors();
+
+        $contract = $this->contract();
+        $this->assertTrue($contract->gratuity_enabled);
+        $this->assertSame('days', $contract->gratuity_basis);
+        $this->assertEquals(15.5, (float) $contract->gratuity_rate);
+    }
+
+    public function test_a_contract_without_it_has_no_gratuity(): void
+    {
+        $this->withGratuityColumns();
+
+        $this->store(['period_value' => 12, 'period_unit' => 'months', 'gratuity_enabled' => '0'])->assertSessionHasNoErrors();
+
+        $contract = $this->contract();
+        $this->assertFalse($contract->gratuity_enabled);
+        $this->assertNull($contract->gratuity_basis);
+        $this->assertNull($contract->gratuity_rate);
+    }
+
+    public function test_the_way_and_the_rate_are_needed_when_gratuity_is_on_and_must_be_sensible(): void
+    {
+        $this->withGratuityColumns();
+
+        $this->store(['period_value' => 12, 'period_unit' => 'months', 'gratuity_enabled' => '1'])->assertSessionHasErrors(['gratuity_basis', 'gratuity_rate']);
+        $this->store($this->gratuityFields(['gratuity_basis' => 'weeks']))->assertSessionHasErrors('gratuity_basis');
+        $this->store($this->gratuityFields(['gratuity_rate' => '0']))->assertSessionHasErrors('gratuity_rate');
+        $this->store($this->gratuityFields(['gratuity_rate' => '101']))->assertSessionHasErrors('gratuity_rate');
+        $this->store($this->gratuityFields(['gratuity_rate' => 'lots']))->assertSessionHasErrors('gratuity_rate');
+        $this->assertSame(0, Contract::count());
+    }
+
+    public function test_switching_it_off_clears_the_terms_and_a_form_that_leaves_it_out_changes_nothing(): void
+    {
+        $this->withGratuityColumns();
+        $this->store($this->gratuityFields())->assertSessionHasNoErrors();
+        $id = $this->contract()->id;
+
+        // Another caller that does not mention gratuity must not clear it
+        $this->call('PUT', route('contract.update', $id), $this->fields(['period_value' => 12, 'period_unit' => 'months']))->assertSessionHasNoErrors();
+        $this->assertTrue($this->contract()->fresh()->gratuity_enabled);
+
+        // The rate can be changed on this contract alone
+        $this->call('PUT', route('contract.update', $id), $this->fields($this->gratuityFields(['gratuity_rate' => '30'])))->assertSessionHasNoErrors();
+        $this->assertEquals(30.0, (float) $this->contract()->fresh()->gratuity_rate);
+
+        // The form switches it off
+        $this->call('PUT', route('contract.update', $id), $this->fields(['period_value' => 12, 'period_unit' => 'months', 'gratuity_enabled' => '0']))->assertSessionHasNoErrors();
+        $contract = $this->contract()->fresh();
+        $this->assertFalse($contract->gratuity_enabled);
+        $this->assertNull($contract->gratuity_basis);
+        $this->assertNull($contract->gratuity_rate);
+    }
+
+    public function test_a_database_without_the_gratuity_columns_still_saves_contracts_and_the_form_leaves_the_block_out(): void
+    {
+        $this->store($this->gratuityFields())->assertSessionHasNoErrors();
+
+        $this->assertSame(1, Contract::count());
+        $this->assertStringNotContainsString('gratuityBlock', view('staff.contracts.partials.gratuity-fields', ['contract' => null])->render());
+    }
+
+    public function test_a_new_contract_starts_with_the_company_defaults_and_a_saved_one_shows_its_own_terms(): void
+    {
+        $this->withGratuityColumns();
+        (require database_path('migrations/2026_12_18_100000_create_bonus_request_tables.php'))->up();
+
+        $html = view('staff.contracts.partials.gratuity-fields', ['contract' => null])->render();
+        $this->assertStringContainsString('This contract earns a gratuity', $html);
+        $this->assertStringNotContainsString('value="1" checked', $html, 'off until it is switched on');
+        $this->assertStringContainsString('name="gratuity_rate" id="gratuity_rate" min="0.01" max="100" step="0.01" value="25"', $html);
+
+        // HR changed the defaults
+        \App\Models\BonusSetting::put(\App\Models\BonusSetting::GRATUITY_BASIS, 'days');
+        \App\Models\BonusSetting::put(\App\Models\BonusSetting::GRATUITY_RATE, 15);
+        $html = view('staff.contracts.partials.gratuity-fields', ['contract' => null])->render();
+        $this->assertStringContainsString('<option value="days" selected>', $html);
+        $this->assertStringContainsString('value="15"', $html);
+
+        // A saved contract shows its own terms, not the defaults, and what it has earned so far
+        $this->store($this->gratuityFields(['gratuity_basis' => 'percent', 'gratuity_rate' => '12', 'date_start' => '2026-01-01']))->assertSessionHasNoErrors();
+        $html = view('staff.contracts.partials.gratuity-fields', ['contract' => $this->contract()->fresh()])->render();
+        $this->assertStringContainsString('name="gratuity_enabled" id="gratuity_enabled" value="1" checked', $html);
+        $this->assertStringContainsString('<option value="percent" selected>', $html);
+        $this->assertStringContainsString('value="12"', $html);
+        $this->assertStringContainsString('Earned so far:', $html);
+    }
+
+    public function test_the_edit_page_has_the_gratuity_block_and_its_script_is_valid_javascript_in_the_page(): void
+    {
+        $this->withGratuityColumns();
+        DB::table('sys_hr_employee_contracts')->insert(['id' => 60, 'staff_id' => self::FIXED, 'date_start' => '2026-01-01', 'date_end' => '2026-12-31', 'basic_salary' => 25000, 'gratuity_enabled' => 1, 'gratuity_basis' => 'percent', 'gratuity_rate' => 25]);
+
+        $page = $this->editPage(self::FIXED);
+
+        $this->assertStringContainsString('id="gratuityBlock"', $page);
+        $this->assertStringContainsString('id="gratuityFields" style=""', $page, 'open when the contract has gratuity');
+        $this->assertStringContainsString('(% of basic pay)', $page);
+    }
 }
