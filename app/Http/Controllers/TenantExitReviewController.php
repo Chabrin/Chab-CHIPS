@@ -55,7 +55,7 @@ class TenantExitReviewController extends Controller
 
         $proposal = $review->exit->settlement;
         $isDirector = $this->reviews->isDirector($user);
-        $canClose = $canAccounts && $review->stage === TenantExitReview::APPROVED
+        $canClose = $this->reviews->canCloseReview($review, $user) && $review->stage === TenantExitReview::APPROVED
             && (int) $proposal?->current_status_id === 1 && ($isDirector || (int) $proposal->settled_by !== (int) $user->id);
         $calculated = $canClose ? $this->computeTenantExitSettlement($review->exit, (float) $proposal->other_deductions) : null;
         return view('property.tenants.exit.review', [

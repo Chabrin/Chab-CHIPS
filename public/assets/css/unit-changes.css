@@ -1,0 +1,133 @@
+/* Property actions */
+.uc {
+    --ink:#182e48; --quiet:#586e86; --line:#dfe7f0; --blue:#1763ac;
+    --tone:#1b68b5; --wash:#e4f0ff; color:var(--ink); font-size:14px;
+    letter-spacing:normal; padding-top:20px; padding-bottom:34px;
+}
+.uc :is(h1,h2,h3,legend,p) { margin:0; letter-spacing:normal; font-family:inherit; color:inherit; line-height:1.4 }
+.uc h1 { font-size:24px; font-weight:700; line-height:1.25 }
+.uc h2,.uc legend { font-size:16px; font-weight:750 }
+.uc p,.uc small,.uc .uc-hint { color:var(--quiet); font-size:13px; line-height:1.55; margin-top:4px }
+.uc a { color:var(--blue); font-weight:700; text-underline-offset:3px }
+.uc :is(a,button,summary):focus-visible { outline:3px solid #70b5ed; outline-offset:2px }
+.uc .uc-head,.uc .uc-actions,.uc .uc-title,.uc .uc-foot { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+.uc .uc-head,.uc .uc-foot { justify-content:space-between; gap:16px }
+.uc .uc-head { margin-bottom:20px }
+.uc .uc-title { flex-wrap:nowrap; gap:14px }
+.uc .uc-mark { display:grid; place-items:center; width:48px; height:48px; border-radius:13px; color:var(--tone); background:var(--wash); flex:none }
+.uc svg:where(:not(.uc-art,.uc-art svg)) { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex:none }
+.uc .uc-mark svg { width:24px; height:24px }
+.uc .btn,.uc .uc-back {
+    display:inline-flex; justify-content:center; align-items:center; gap:7px;
+    font:inherit; font-weight:700; line-height:1.35; font-size:13px; letter-spacing:normal;
+    border-radius:7px; padding:9px 15px; min-height:39px; white-space:normal
+}
+.uc .btn.btn-primary { background:#1869b5!important; border-color:#1869b5!important; color:white; box-shadow:0 2px 4px #1c549321 }
+.uc .btn.btn-primary:hover { background:#135593!important }
+.uc .btn.uc-gear,.uc .btn.uc-secondary { border:1px solid #cddae7; background:white; color:#264566 }
+.uc .btn.uc-gear { padding:8px; width:40px; font-size:18px }
+.uc .btn.uc-gear:hover,.uc .btn.uc-secondary:hover { background:#edf6ff; border-color:#84acd4 }
+.uc .uc-back { padding:0; min-height:24px; margin-bottom:13px; color:var(--quiet) }
+.uc .uc-panel,.uc dialog { background:#fff; border:1px solid var(--line); border-radius:12px; box-shadow:0 3px 10px #17395706; min-width:0; padding:20px; margin-bottom:16px }
+.uc dialog { margin:auto; color:var(--ink); width:min(660px,94%); padding:24px }
+.uc dialog::backdrop { background:#102b4966 }
+.uc .uc-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); padding:0; overflow:hidden }
+.uc .pending,.uc .returned { --tone:#965703; --wash:#fff3d9 }
+.uc .scheduled { --tone:#5144af; --wash:#efecff }
+.uc .completed { --tone:#087552; --wash:#def7ee }
+.uc .rejected,.uc .blocked { --tone:#af354b; --wash:#ffebef }
+.uc .uc-metric { display:flex; gap:14px; align-items:center; position:relative; padding:19px 24px; color:var(--quiet); font-size:13px; font-weight:600 }
+.uc .uc-metric + .uc-metric:before { content:""; height:52%; width:1px; position:absolute; left:0; background:var(--line) }
+.uc .uc-metric:hover,.uc .uc-metric[aria-current] { background:color-mix(in srgb,var(--wash) 45%,white); box-shadow:inset 0 -3px var(--tone); color:var(--tone) }
+.uc .uc-metric strong { display:block; color:var(--ink); font-size:24px; font-weight:700; line-height:1.15; margin-top:2px }
+.uc .uc-metric .uc-mark { width:42px; height:42px }
+.uc .uc-metric svg { width:22px; height:22px }
+.uc .uc-panel.uc-register { padding:0; overflow:hidden }
+.uc .uc-tools { display:flex; flex-wrap:wrap; align-items:flex-end; gap:13px; padding:18px 20px 20px }
+.uc .uc-tools>div { flex:1 1 145px; min-width:0 }
+.uc .uc-tools .uc-search { flex:1.8 1 215px; position:relative }
+.uc .uc-tools .uc-search svg { position:absolute; left:12px; bottom:11px; color:var(--quiet) }
+.uc .uc-search input { padding-left:38px }
+.uc .uc-tools .uc-actions { flex:0 0 auto; height:40px }
+.uc label,.uc dt,.uc .uc-caption { display:block; font-weight:700; font-size:13px; color:#405671; margin:0 0 6px; letter-spacing:normal }
+.uc :is(.form-select,.form-control),.uc .select2-container--default .select2-selection {
+    font:inherit; font-size:14px; font-weight:400; letter-spacing:normal; line-height:1.45;
+    min-height:40px; border:1px solid #ccd9e6; border-radius:7px; color:var(--ink); background-color:#fff
+}
+.uc .form-control::placeholder { color:#73849a }
+.uc :is(.form-select,.form-control):focus,.uc .select2-container--focus .select2-selection { border-color:#5d9cdb; box-shadow:0 0 0 3px #dcecff }
+.uc .select2-container { display:block; max-width:100%; min-width:0 }
+/* The global theme forces Select2 to 47px and leaves a line below its dropdown wrapper. */
+.uc .select2-container .dropdown-wrapper { display:none }
+.uc .select2-container--default .select2-selection--single { padding:0 10px; height:40px!important; border-radius:7px!important }
+.uc .select2-container--default .select2-selection--single .select2-selection__rendered { line-height:38px!important; color:inherit; padding-left:0 }
+.uc .select2-container--default .select2-selection--single .select2-selection__arrow { height:38px; right:6px }
+.uc .select2-container--default .select2-selection--multiple { padding:3px 6px; height:auto; max-height:160px; overflow-y:auto }
+.uc .select2-container .select2-search--inline .select2-search__field { min-height:24px; max-width:100% }
+.uc .select2-container--default .select2-selection--multiple .select2-selection__choice { background:#e6f1fd; border:0; color:#235887; white-space:normal; overflow-wrap:anywhere; max-width:100% }
+.uc .select2-container--default .select2-selection--multiple .select2-selection__choice__remove { color:#235887 }
+.uc .table { margin:0; color:var(--ink); font-size:13px; font-variant-numeric:tabular-nums }
+.uc .table>:not(caption)>*>* { border-color:#e7edf4; padding:14px 16px; color:inherit; background:white; vertical-align:middle; letter-spacing:normal }
+.uc .table>thead>tr>th { font-size:12px; font-weight:700; background:#f5f8fc; border-top:1px solid var(--line); color:#425a75; padding-block:12px; white-space:nowrap }
+.uc th small { font-size:11px; font-weight:500 }
+.uc td small { display:block; font-size:12px; overflow-wrap:anywhere }
+.uc .uc-register td:last-child { white-space:nowrap }
+.uc .uc-register tbody tr:hover td { background:#f7fbff }
+.uc .uc-empty { text-align:center; padding:44px 16px 60px }
+.uc .uc-art { width:142px; height:94px; margin:0 auto 12px }
+.uc .uc-empty h2 { font-size:17px }
+.uc .uc-foot { font-size:13px; padding:14px 20px; color:var(--quiet) }
+.uc .uc-badge { display:inline-flex; white-space:nowrap; background:var(--wash); color:var(--tone); font-size:12px; border-radius:30px; font-weight:700; padding:4px 10px }
+.uc .uc-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(285px,29%); gap:18px }
+.uc .uc-grid>* { min-width:0 }
+.uc .select2-selection:focus-visible { outline:2px solid var(--blue); outline-offset:2px }
+.uc .uc-fields small:empty { display:none!important }
+.uc .uc-fields input:disabled { background:#f4f7fb; color:var(--quiet) }
+.uc .uc-panel>h2 { display:flex; gap:10px; align-items:center; margin-bottom:16px }
+.uc .uc-num { display:grid; place-items:center; border-radius:8px; width:27px; height:27px; background:#e8f2ff; color:var(--blue); font-size:13px }
+.uc .uc-fields,.uc .uc-compare { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px }
+.uc .uc-three { grid-template-columns:repeat(3,minmax(0,1fr)) }
+.uc .uc-wide { grid-column:1/-1 }
+.uc .uc-box,.uc .uc-note { padding:14px 16px; border-radius:8px; background:#f4f7fb; overflow-wrap:anywhere; font-size:14px }
+.uc .uc-next,.uc .uc-note { color:#175c92; background:#edf6ff }
+.uc .uc-note { font-size:13px; margin-top:14px }
+.uc .uc-box strong { display:block; font-size:16px }
+.uc .uc-compare { margin-bottom:16px }
+.uc .uc-facts { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(min(195px,100%),1fr)); margin:0 }
+.uc dd { margin:0; white-space:pre-line; overflow-wrap:anywhere; font-weight:600 }
+.uc .uc-preview:empty { display:none }
+.uc .uc-preview { margin-top:16px; max-height:320px; overflow:auto }
+.uc .uc-panel .uc-link { color:var(--blue); font-weight:700; font-size:13px; background:none; border:none; padding:0 }
+.uc .uc-path { padding:0; margin:0; list-style:none }
+.uc .uc-path li { display:flex; align-items:center; gap:12px; padding-bottom:19px; position:relative; font-size:13px; font-weight:600; color:var(--quiet) }
+.uc .uc-path li:last-child { padding-bottom:0 }
+.uc .uc-path li:not(:last-child):before { content:""; position:absolute; top:24px; left:12px; bottom:0; width:1px; background:var(--line) }
+.uc .uc-path b { background:#f0f4f8; border:1px solid #e2e9f2; font-size:12px; border-radius:50%; display:grid; place-items:center; width:25px; height:25px; flex:none; z-index:1 }
+.uc .uc-path li.active { color:var(--blue); font-weight:800 }
+.uc .uc-path li.active b { background:var(--blue); color:white; box-shadow:0 0 0 4px #e3f0ff }
+.uc .uc-path li.done b { background:#dff7ed; color:#057953 }
+.uc .uc-path small { display:block; font-size:12px; margin:0 }
+.uc .uc-direct { border-top:1px solid var(--line); padding-top:14px; margin-top:16px; font-size:13px }
+.uc .uc-direct summary { cursor:pointer; font-weight:700; color:#4d5872 }
+.uc .uc-direct label { margin-top:12px }
+.uc .uc-direct .btn { margin-top:10px }
+.uc .uc-grid .uc-actions { margin-top:16px }
+.uc .uc-grid .uc-actions .btn { flex:1 1 auto }
+.uc .uc-history { padding:0; margin:0 }
+.uc .uc-history li { padding:13px 0; border-top:1px solid var(--line); display:grid; gap:8px 20px; grid-template-columns:1fr 1fr auto; overflow-wrap:anywhere }
+.uc .uc-history li p { grid-column:1/-1; margin:0; white-space:pre-line }
+@media(max-width:1199px) {
+    .uc .uc-grid,.uc .uc-three { grid-template-columns:1fr }
+    .uc .uc-metric { padding:16px 12px; gap:10px }
+    .uc .uc-tools>div { flex-basis:190px }
+}
+@media(max-width:760px) {
+    .uc .uc-fields,.uc .uc-compare,.uc .uc-history li { grid-template-columns:1fr }
+    .uc .uc-metrics { grid-template-columns:repeat(2,minmax(0,1fr)) }
+    .uc .uc-metric .uc-mark { width:32px; height:32px; border-radius:9px }
+    .uc .uc-metric strong,.uc h1 { font-size:20px }
+    .uc .uc-panel:not(.uc-metrics,.uc-register),.uc .uc-tools { padding:14px }
+    .uc .uc-head { gap:12px }
+    .uc .uc-tools>div,.uc .uc-tools .uc-search { flex-basis:100% }
+    .uc .uc-empty { padding:24px 10px 36px }
+}

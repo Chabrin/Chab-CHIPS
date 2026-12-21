@@ -208,7 +208,7 @@
                                                     <tr>
                                                         <td>{{ $item->item->item_name ?? 'N/A' }}</td>
                                                         <td class="text-end">{{ number_format($item->amount ?? 0, 2) }}</td>
-                                                        <td><span class="badge bg-secondary">{{ $item->cycle->cycle_name }}</span></td>
+                                                        <td><span class="badge bg-secondary">{{ $item->cycle?->cycle_name ?? '-' }}</span></td>
                                                     </tr>
                                                     @endforeach
                                                 </tbody>

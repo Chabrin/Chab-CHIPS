@@ -425,6 +425,67 @@ class TenantExitReviewTest extends TestCase
         ]);
     }
 
+    private function prepareExitWorkflow(): void
+    {
+        (require database_path('migrations/2026_12_18_103000_version_tenant_exit_approvals.php'))->up();
+        DB::table('cb_sub_modules')->insert(['id'=>10, 'sub_module_url'=>'/approvals/setup']);
+        DB::table('cb_sub_module_permissions')->insert([['role_id'=>6, 'sub_module_id'=>10],['role_id'=>7,'sub_module_id'=>1]]);
+        DB::table('cb_permissions')->insert(['id'=>11,'name'=>'update_approval_workflows']);
+        DB::table('cb_permission_role')->insert(['permission_id'=>11,'role_id'=>6]);
+    }
+
+    public function test_published_exit_route_controls_assignment_and_is_frozen_on_correction(): void
+    {
+        $this->prepareExitWorkflow();
+        (require base_path('database/migrations/2026_01_23_115917_create_notifications_table.php'))->up();
+        (require base_path('database/migrations/2026_12_01_100000_add_workflow_assignments_to_notifications.php'))->up();
+        $payload=['version'=>1,'steps'=>[['role_id'=>2],['role_id'=>7,'user_id'=>7],['role_id'=>3]],'accountant_id'=>4];
+        $this->actingAs(User::find(7))->postJson(route('tenant-exit-setup.publish'),$payload)->assertForbidden();
+        $this->actingAs(User::find(6))->post(route('tenant-exit-setup.publish'),$payload)->assertSessionHasNoErrors()->assertRedirect();
+        $this->postJson(route('tenant-exit-setup.publish'),$payload)->assertStatus(422);
+        $service=app(TenantExitReviewService::class);
+        $review=$this->submit($service);
+        $this->assertSame(2,$review->workflow['version']);
+        $this->assertFalse($service->canDecide($review,User::find(5)));
+        $decision=function ($actor,$action='approve') use ($service,$review) {
+            Unit::withoutEvents(fn () => $service->decide($review,User::find($actor),['stage'=>$review->stage,'action'=>$action,
+                'revision'=>$review->revision,'notes'=>'Verified']));
+            $review->refresh();
+        };
+        $decision(2,'return');
+        $this->post(route('tenant-exit-setup.publish'),['version'=>2,'steps'=>[['role_id'=>3]]])->assertSessionHasNoErrors();
+        $this->submit($service);
+        $review->refresh();
+        $this->assertSame(2,$review->workflow['version']);
+        $decision(2);
+        $this->assertSame('Waiting for Assistant Auditor',$review->stageLabel());
+        $this->assertEquals(7,DB::table('notifications')->whereNull('resolved_at')->sole()->notifiable_id);
+        $this->assertTrue($service->visibleTo(User::find(7))->whereKey($review->id)->exists());
+        $decision(7);
+        $this->assertFalse(Unit::find(1)->isVacant());
+        $decision(3);
+        $this->assertTrue(Unit::find(1)->isVacant());
+        $this->assertTrue($service->canCloseReview($review,User::find(4)));
+        $this->assertFalse($service->canCloseReview($review,User::find(7)));
+        $this->assertTrue($service->canCloseReview($review,User::find(6)));
+    }
+
+    public function test_exit_setup_protects_existing_reviews_and_rejects_invalid_assignments(): void
+    {
+        $this->prepareExitWorkflow();
+        $service=app(TenantExitReviewService::class);
+        $review=$this->submit($service);
+        $this->actingAs(User::find(6));
+        foreach ([['steps'=>[]],['steps'=>[['role_id'=>8]]],['steps'=>[['role_id'=>7,'user_id'=>3]]],
+            ['steps'=>[['role_id'=>3],['role_id'=>3]]],['steps'=>[['role_id'=>3]],'accountant_id'=>7]] as $invalid) {
+            $this->postJson(route('tenant-exit-setup.publish'),['version'=>1]+$invalid)->assertStatus(422);
+        }
+        $this->post(route('tenant-exit-setup.publish'),['version'=>1,'steps'=>[['role_id'=>3]]])->assertSessionHasNoErrors();
+        $service->decide($review,User::find(2),['revision'=>1,'stage'=>'zone_manager','action'=>'approve']);
+        $this->assertSame('internal_auditor',$review->fresh()->stage);
+        $this->assertFalse(Unit::find(1)->isVacant());
+    }
+
     private function submit(TenantExitReviewService $service): TenantExitReview
     {
         return $service->submit([

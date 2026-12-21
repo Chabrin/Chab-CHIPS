@@ -24,6 +24,9 @@ class LeaseEscalationController extends Controller
      */
     public function index()
     {
+        if (\App\Models\UnitChange::installed()) {
+            return app(UnitChangeController::class)->index(request(), 'rent');
+        }
         try {
             $settings = LeaseEscalationNotificationSetting::instance();
             $roles    = Role::select('id', 'name', 'display_name')->orderBy('display_name')->get();
@@ -40,6 +43,9 @@ class LeaseEscalationController extends Controller
      */
     public function create()
     {
+        if (\App\Models\UnitChange::installed()) {
+            return redirect()->route('unit-changes.create','rent');
+        }
         try {
             return view('property.escalations.create');
         } catch (\Exception $e) {
@@ -216,6 +222,9 @@ class LeaseEscalationController extends Controller
      */
     public function store(Request $request)
     {
+        if (\App\Models\UnitChange::installed()) {
+            return redirect()->route('unit-changes.create','rent')->withErrors(['request'=>'Use the updated approval form.']);
+        }
         $request->validate([
             'client_id'        => 'required|integer',
             'property_id'      => 'required|integer',
@@ -350,7 +359,11 @@ class LeaseEscalationController extends Controller
         DB::beginTransaction();
 
         try {
-            $escalation = LeaseEscalation::findOrFail($id);
+            $escalation = LeaseEscalation::lockForUpdate()->findOrFail($id);
+            if (\App\Models\UnitChange::installed() && !app(\App\Services\UnitChangeRegister::class)->mayReviewEarlierRent($request->user(), $escalation)) {
+                DB::rollBack();
+                return response()->json(['error' => 'Refresh Rent Review and check the assigned approval stage.'], 403);
+            }
 
             // Determine which step we are approving
             $step   = null;
@@ -363,6 +376,7 @@ class LeaseEscalationController extends Controller
                 $step      = 3;
                 $newStatus = 'approved_pending_effective';
             } else {
+                DB::rollBack();
                 return response()->json(['error' => 'This escalation is not pending approval'], 422);
             }
 
@@ -422,9 +436,14 @@ class LeaseEscalationController extends Controller
         DB::beginTransaction();
 
         try {
-            $escalation = LeaseEscalation::findOrFail($id);
+            $escalation = LeaseEscalation::lockForUpdate()->findOrFail($id);
+            if (\App\Models\UnitChange::installed() && !app(\App\Services\UnitChangeRegister::class)->mayReviewEarlierRent($request->user(), $escalation)) {
+                DB::rollBack();
+                return response()->json(['error' => 'Refresh Rent Review and check the assigned approval stage.'], 403);
+            }
 
             if (!in_array($escalation->status, ['pending_zm', 'pending_pm'])) {
+                DB::rollBack();
                 return response()->json(['error' => 'This escalation is not pending approval'], 422);
             }
 
@@ -474,9 +493,14 @@ class LeaseEscalationController extends Controller
         DB::beginTransaction();
 
         try {
-            $escalation = LeaseEscalation::findOrFail($id);
+            $escalation = LeaseEscalation::lockForUpdate()->findOrFail($id);
+            if (\App\Models\UnitChange::installed() && !app(\App\Services\UnitChangeRegister::class)->original($request->user(), 'rent')->where('r.id', $id)->exists()) {
+                DB::rollBack();
+                return response()->json(['error' => 'Refresh Rent Review and check the assigned approval stage.'], 403);
+            }
 
             if ($escalation->status !== 'approved_pending_effective') {
+                DB::rollBack();
                 return response()->json(['error' => 'Only approved-pending escalations can be cancelled'], 422);
             }
 
@@ -485,6 +509,7 @@ class LeaseEscalationController extends Controller
             $cancelRoles = $settings->cancel_roles ?? [];
 
             if (!empty($cancelRoles) && !Auth::user()->hasRole($cancelRoles)) {
+                DB::rollBack();
                 return response()->json(['error' => 'You are not authorised to cancel this escalation'], 403);
             }
 
@@ -537,6 +562,9 @@ class LeaseEscalationController extends Controller
      */
     public function saveNotificationSettings(Request $request)
     {
+        if (\App\Models\UnitChange::installed()) {
+            abort_unless(\App\Services\TenantReviewAccess::permissionGranted($request->user(), 'create_lease_escalations'), 403);
+        }
         $request->validate([
             'notify_roles'   => 'required|array',
             'notify_roles.*' => 'string',

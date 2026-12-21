@@ -25,7 +25,7 @@
                 <dt class="col-sm-3">Keys returned</dt><dd class="col-sm-9">{{ $review->keys_returned }}</dd>
                 <dt class="col-sm-3">Evidence</dt><dd class="col-sm-9">{{ $review->evidence }}</dd>
             </dl>
-            @if($canDecide || ($isDirector && in_array($review->stage, ['zone_manager', 'internal_auditor'], true)))
+            @if($canDecide || ($isDirector && ($review->vacancyStep() || in_array($review->stage, ['zone_manager', 'internal_auditor'], true))))
                 <form action="{{ route('tenant-exit-reviews.decide', $review) }}" method="POST" class="mt-3">
                     @csrf
                     <input type="hidden" name="revision" value="{{ $review->revision }}">
@@ -34,7 +34,7 @@
                     <textarea id="decisionNotes" name="notes" maxlength="2000" rows="2" class="form-control">{{ old('notes') }}</textarea>
                     <div class="d-flex gap-2 mt-3">
                         @if($canDecide)
-                            <button class="btn btn-primary" name="action" value="approve">{{ $review->stage === 'internal_auditor' ? 'Approve and release unit' : 'Approve and send to Internal Auditor' }}</button>
+                            <button class="btn btn-primary" name="action" value="approve">{{ $review->nextVacancyStage() ? 'Approve and forward' : 'Approve and release unit' }}</button>
                             <button class="btn btn-outline-secondary" name="action" value="return">Send back to preparer</button>
                         @endif
                         @if($isDirector)
@@ -121,7 +121,7 @@
                             <small class="text-muted">Required when posting or adjusting charges.</small>
                         </div>
                         <div class="col-12">
-                            <label for="accountsNotes" class="form-label">{{ $isDirector ? 'Director’s reason and final decision' : 'Amounts due and decision notes' }}</label>
+                            <label for="accountsNotes" class="form-label">{{ $isDirector ? "Director approval reason and final decision" : 'Amounts due and decision notes' }}</label>
                             <textarea id="accountsNotes" name="notes" maxlength="2000" rows="2" class="form-control" required>{{ old('notes') }}</textarea>
                         </div>
                         <div class="col-12 d-flex flex-wrap gap-2">
@@ -139,7 +139,7 @@
     </section>
 
     <section class="card">
-        <div class="card-header"><h2 class="h6 mb-0">Review history</h2></div>
+        <div class="card-header"><h2 class="h6 mb-0">Review history &middot; Workflow v{{ $review->workflow['version'] ?? 1 }}</h2></div>
         <ol class="list-group list-group-flush list-group-numbered">
             @foreach($events as $event)
                 @php($details = json_decode($event->details ?? '{}', true))
@@ -152,6 +152,7 @@
                         default => ucfirst($event->action),
                     } }}</strong>
                     · {{ $event->name }} · {{ $event->created_at }}
+                    @if(!empty($details['label']))<small>{{ $details['label'] }}</small>@endif
                     @if(!empty($details['outcome']))<span class="d-block">{{ $outcomes[$details['outcome']] ?? '' }}</span>@endif
                     @if($event->notes)<span class="d-block">{{ $event->notes }}</span>@endif
                     @if(!empty($details['reference']))<span class="d-block text-muted">{{ $details['reference'] }}</span>@endif

@@ -193,9 +193,12 @@ trait PaymentAllocationTrait
      */
     protected function checkTenantMovement(int $leaseId): ?object
     {
-        return DB::table('sys_pm_movement_requests')
+        // New workflows already transfer approved outstanding invoices. Leave retained debts with the original landlord.
+        $previous = DB::table('sys_pm_movement_requests')
             ->where('new_lease_id', $leaseId)
             ->first();
+
+        return str_starts_with((string) ($previous->reference_number ?? ''), 'MOV-') ? null : $previous;
     }
 
     /**

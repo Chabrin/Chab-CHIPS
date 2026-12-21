@@ -1518,6 +1518,25 @@ class InvoicingController extends Controller
                 ?->selectRaw('1')->whereColumn('tenant_exit_reviews.lease_id', 'src.lease_id');
             $holdCondition = $billingHold ? 'AND NOT EXISTS ('.$billingHold->toSql().')' : '';
 
+            $unitBilling = '';
+            if (\App\Models\UnitChange::installed()) {
+                $due = \App\Models\UnitChange::whereIn('state',['scheduled','blocked'])
+                    ->whereIn('kind', ['movement', 'rent'])
+                    ->whereIn('unit_id', LeaseAgreement::query()->billable()->select('unit_id'))
+                    ->whereDate('effective_on', '<=', $billingDateFormatted)->first();
+                if ($due) {
+                    return response()->json(['success'=>false,'message'=>'Complete '.$due->reference().
+                        ' in Unit Change Approvals before generating this month. Check the effective date and scheduler.'],422);
+                }
+                // A legacy unit code alone is insufficient evidence of a rent-free occupancy.
+                $unitBilling = " AND NOT EXISTS (SELECT 1 FROM unit_changes uc WHERE uc.unit_id = src.unit_id
+                    AND uc.kind = 'status' AND uc.state = 'completed'
+                    AND uc.effective_on <= DATE '{$billingDateFormatted}'
+                    AND CAST(uc.details->>'type' AS integer) IN (2,3)
+                    AND NOT EXISTS (SELECT 1 FROM unit_changes newer WHERE newer.kind = 'status' AND newer.state = 'completed'
+                      AND newer.unit_id = uc.unit_id AND newer.id > uc.id AND newer.effective_on <= DATE '{$billingDateFormatted}'))";
+            }
+
             // PostgreSQL invoice generation query
             $sql = "
                 INSERT INTO sys_pm_debtors_invoices(
@@ -1745,6 +1764,7 @@ class InvoicingController extends Controller
                       AND existing.returns_period = ?::date
                 )
                 {$holdCondition}
+                {$unitBilling}
                 ORDER BY src.lease_id
             ";
 

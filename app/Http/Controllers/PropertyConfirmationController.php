@@ -18,6 +18,10 @@ class PropertyConfirmationController extends Controller
 {
     private function guardTenantReview(Request $request, array $ids): void
     {
+        if ($request->input('section') === 'Tenant Movements' && \App\Models\UnitChange::installed()) {
+            abort_if(\App\Models\TenantMovement::whereIn('id', $ids)->where('current_status_id', '!=', 1)->exists(),
+                409, 'Only pending legacy movements can be processed here. Check Unit Change Approvals for completed movements.');
+        }
         $kind = ['Clients' => 'tenant', 'Tenants' => 'tenant', 'Lease Agreements' => 'lease'][$request->input('section')] ?? null;
         if ($kind) {
             foreach ($ids as $id) {
@@ -970,7 +974,7 @@ class PropertyConfirmationController extends Controller
     public function closeTenantExitAccount(Request $request, \App\Models\TenantExitReview $review)
     {
         $reviews = app(\App\Services\TenantExitReviewService::class);
-        abort_unless($reviews->canReconcile($request->user()), 403);
+        abort_unless($reviews->canCloseReview($review, $request->user()), 403);
         $data = $request->validate([
             'revision' => 'required|integer',
             'settlement_id' => 'required|integer',
@@ -1004,6 +1008,9 @@ class PropertyConfirmationController extends Controller
             $exit->setRelation('vacancyReview', $review);
             $actor = Auth::user();
             $director = $decision && $reviews->isDirector($actor);
+            if ($review && $decision) {
+                abort_unless($reviews->canCloseReview($review, $actor), 403);
+            }
             if ($review && !$decision) {
                 return 'Verify and close this account from Tenant Exit Approvals.';
             }

@@ -1208,7 +1208,7 @@ class TenantExitController extends Controller
             'success' => true,
             'message' => $review->stage === TenantExitReview::APPROVED
                 ? 'Vacancy approved and unit released. You can now prepare the settlement.'
-                : 'Vacancy submitted to the Zone Manager. Accounts can see the billing handover.',
+                : 'Vacancy submitted. '.$review->stageLabel().'. Accounts can see the billing handover.',
             'vacancy_review' => $this->vacancyReviewSummary($review),
         ]);
     }

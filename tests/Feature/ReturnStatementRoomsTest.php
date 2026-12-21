@@ -88,6 +88,70 @@ class ReturnStatementRoomsTest extends TestCase
         }
     }
 
+    public function test_lease_terminated_by_a_later_move_still_identifies_the_previous_months_tenant(): void
+    {
+        DB::table('sys_pm_lease_agreements')->update(['current_status_id'=>28,'date_end'=>'2026-12-01']);
+        [, $data]=$this->statement();
+        $this->assertSame('Recorded tenant',collect($data['tenantRows'])->sole('unit_code','10')['tenant_name']);
+        [, $next]=$this->statement(['month'=>12]);
+        $this->assertSame('[VACANT]',collect($next['tenantRows'])->sole('unit_code','10')['tenant_name']);
+    }
+
+    private function statusHistory(): void
+    {
+        Schema::create('unit_changes', function (Blueprint $t) {
+            $t->id(); $t->integer('unit_id'); $t->integer('property_id'); $t->string('kind');
+            $t->string('state'); $t->date('effective_on'); $t->text('details');
+        });
+        foreach ([['2026-11-01',2,'completed'], ['2026-11-10',3,'rejected'], ['2026-11-24',1,'scheduled'],
+            ['2026-12-01',3,'completed'], ['2027-01-01',1,'completed']] as [$date,$type,$state]) {
+            DB::table('unit_changes')->insert(['kind'=>'status','unit_id'=>5,'property_id'=>1,'state'=>$state,
+                'effective_on'=>$date,'details'=>json_encode(['type'=>$type])]);
+        }
+    }
+
+    public function test_reserved_rooms_follow_the_return_month_and_do_not_change_totals(): void
+    {
+        [, $original]=$this->statement();
+        $this->statusHistory();
+        foreach ([[2026,11,"OWNER'S ACCOUNT"],[2026,12,'CARETAKER'],[2027,1,'[VACANT]']] as [$year,$month,$name]) {
+            [, $data]=$this->statement(compact('year','month'));
+            $room=collect($data['tenantRows'])->sole('unit_code','5');
+            $this->assertSame($name,$room['tenant_name']);
+            $this->assertEquals(0,$room['payable']);
+            $this->assertEquals(0,$room['monthly_rent']);
+            $this->assertSame($original['totals'],$data['totals']);
+        }
+    }
+
+    public function test_approved_room_snapshot_beats_exit_fallback_and_survives_status_changes(): void
+    {
+        $this->statusHistory();
+        [$return]=$this->statement();
+        $status=app(\App\Services\ReturnUnitStatusService::class)->capture($return);
+        DB::table('unit_changes')->delete();
+        $snapshot=['rooms'=>[5=>['room'=>'5','occupant'=>'[VACANT]']], 'unit_status'=>$status];
+        [$return,$data]=$this->statement(['tenant_exit_snapshot'=>$snapshot,'approved_status'=>1,'paid_status'=>1]);
+        $room=collect($data['tenantRows'])->sole('unit_code','5');
+        $this->assertSame("OWNER'S ACCOUNT",$room['tenant_name']);
+        $this->assertEquals(0,$room['payable']);
+        $html=view('property.processed-returns.partials.statement',$data+['return'=>$return])->render();
+        $this->assertStringContainsString("OWNER'S ACCOUNT",html_entity_decode($html, ENT_QUOTES));
+        $pdf=view('property.processed-returns.pdf',$data+['return'=>$return,
+            'exportInfo'=>['title'=>'November 2026','type'=>'MAINRETURN'],'signoff'=>[]])->render();
+        $this->assertStringContainsString("OWNER'S ACCOUNT",html_entity_decode($pdf, ENT_QUOTES));
+        $book=app(ReturnStatementExport::class)->build($return,$data,[
+            'title'=>'Return','property_label'=>'442F','landlord_label'=>'Test','period'=>'11/2026'],[]);
+        $this->assertSame("OWNER'S ACCOUNT",$book->getActiveSheet()->getCell('B10')->getValue());
+    }
+
+    public function test_issued_return_without_a_recorded_classification_is_unchanged(): void
+    {
+        $this->statusHistory();
+        [, $data]=$this->statement(['approved_status'=>1]);
+        $this->assertSame(['4','6'],array_column($data['tenantRows'],'unit_code'));
+    }
+
     public function test_screen_pdf_and_excel_include_the_same_missing_room(): void
     {
         [$return, $data] = $this->statement();

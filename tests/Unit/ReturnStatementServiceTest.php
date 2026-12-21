@@ -334,7 +334,7 @@ class ReturnStatementServiceTest extends TestCase
             'period' => '11/2026', 'return_type' => 'MAINRETURN'];
         foreach (['property.processed-returns.details', 'property.returns.unprocessed-details'] as $view) {
             $html = view($view, ['return' => $return, 'lineTotals' => (object) [],
-                'allReturns' => collect([$return]), 'headerInfo' => $headerInfo])->render();
+                'allReturns' => collect([$return]), 'headerInfo' => $headerInfo, 'paidOwnerCorrection' => null])->render();
             $this->assertStringContainsString('Sample property - November 2026 - Main Return', $html);
             $this->assertStringContainsString('id="return-transaction-details"', $html);
             $this->assertStringContainsString('id="return-statement"', $html);

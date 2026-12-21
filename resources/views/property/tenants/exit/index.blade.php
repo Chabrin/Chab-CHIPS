@@ -450,7 +450,7 @@
                 {{-- Active form (P1 not yet done) --}}
                 <div id="panelCompleteVacate" class="d-none">
                     <div class="alert alert-light border mb-3">
-                        The assigned Field Officer confirms the move-out here. The Zone Manager and Internal Auditor review it before the unit is released. Accounts reviews final rent and service charges.
+                        The assigned Field Officer confirms the move-out here. The unit is released after the last vacancy approval. Accounts reviews final rent and service charges.
                     </div>
                     <div class="row g-2 align-items-end">
                         <div class="col-md-3">

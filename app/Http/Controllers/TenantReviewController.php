@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\TenantReview;
 use App\Services\TenantReviewService;
+use App\Services\TenantExitWorkflow;
 use App\Services\TenantReviewWorkflowService;
 use App\Services\TenantReviewAccess;
 use Illuminate\Http\Request;
@@ -96,8 +97,30 @@ class TenantReviewController extends Controller
     {
         $canManageWorkflows = $this->workflows->canManage($request->user());
         abort_unless($canManageWorkflows || app(\App\Services\TenantExitReviewService::class)->canViewSetup($request->user()), 403);
+        $exit = app(TenantExitWorkflow::class);
+        $extra = ['exitVersion' => $exit->published() ?? $exit->defaults(), 'exitInstalled' => $exit->installed()];
+        if ($canManageWorkflows) {
+            $extra['exitRoles'] = DB::table('cb_roles')->whereIn('id', $exit->roleIds())->orderBy('display_name')->get()
+                ->reject(fn ($role) => app(\App\Services\UnitChangeWorkflow::class)->label($role) === 'Field Officer');
+            $extra['exitAccounts'] = $exit->accounts();
+            $extra['exitHistory'] = $exit->installed() ? DB::table(TenantExitWorkflow::TABLE.' as v')
+                ->leftJoin('josya_users as u','v.author_id','=','u.id')->latest('v.version')->get(['v.*','u.name']) : collect();
+            $extra['unitReviewers'] = DB::table('josya_users as u')->join('cb_role_user as r','r.user_id','=','u.id')
+                ->where('u.block',false)->orderBy('u.name')->get(['u.id','u.name','r.role_id']);
+        }
+        if (\Illuminate\Support\Facades\Schema::hasTable('unit_change_versions')) {
+            $workflow = app(\App\Services\UnitChangeWorkflow::class);
+            $extra['unitVersions'] = [];
+            foreach (array_keys(\App\Models\UnitChange::LABELS) as $kind) {
+                $extra['unitVersions'][$kind] = $workflow->current($kind);
+            }
+            if ($canManageWorkflows) {
+                $extra['unitHistory'] = DB::table('unit_change_versions as v')->leftJoin('josya_users as u','v.author_id','=','u.id')
+                    ->latest('v.id')->get(['v.*','u.name']);
+            }
+        }
         if (!$canManageWorkflows) {
-            return view('property.tenant-reviews.setup', compact('canManageWorkflows'));
+            return view('property.tenant-reviews.setup', $extra + compact('canManageWorkflows'));
         }
 
         $version = $this->workflows->current();
@@ -106,8 +129,18 @@ class TenantReviewController extends Controller
         $returnSetup = app(\App\Services\ReturnApprovalSetupService::class);
         $returnVersion = $returnSetup->available() ? $returnSetup->current() : null;
         $returnHistory = $returnVersion ? \App\Models\ReturnApprovalWorkflowVersion::with('author')->orderByDesc('number')->get() : collect();
-        return view('property.tenant-reviews.setup', compact('version', 'roles', 'history', 'returnVersion', 'returnHistory',
+        return view('property.tenant-reviews.setup', $extra + compact('version', 'roles', 'history', 'returnVersion', 'returnHistory',
             'canManageWorkflows'));
+    }
+
+    public function publishExit(Request $request, TenantExitWorkflow $workflow)
+    {
+        abort_unless($this->workflows->canManage($request->user()), 403);
+        $data = $request->validate(['version' => 'required|integer', 'steps' => 'required|array|min:1|max:'.TenantExitWorkflow::MAX_STEPS,
+            'steps.*.role_id' => 'required|integer', 'steps.*.user_id' => 'nullable|integer', 'accountant_id' => 'nullable|integer']);
+        $version = $workflow->publish($request->user(), $data);
+
+        return redirect()->route('tenant-reviews.setup')->with('success', "Tenant Exit approval version $version published.");
     }
 
     public function publish(Request $request)

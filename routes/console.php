@@ -4,6 +4,15 @@ use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
 
+Schedule::call(function () {
+    if (\Illuminate\Support\Facades\Schema::hasTable('unit_changes')) {
+        app(\App\Services\UnitChangeService::class)->runDue();
+        if (\Illuminate\Support\Facades\Schema::hasTable('cb_lease_escalation_notification_settings')) {
+            app(\App\Services\UnitChangeService::class)->remindRentReviewers();
+        }
+    }
+})->name('unit-changes:apply')->everyFiveMinutes()->timezone('Africa/Nairobi')->withoutOverlapping();
+
 Schedule::command('staff:password-reminders')
     ->dailyAt('08:00')->timezone('Africa/Nairobi')->withoutOverlapping();
 

@@ -158,7 +158,7 @@ class BankStatementPaymentService
      * @param int $leaseId
      * @return array<string, int|null>
      */
-    private function context(int $leaseId): array {
+    public function context(int $leaseId): array {
         $lease = DB::table('sys_pm_lease_agreements')->where('id', $leaseId)->first(['id', 'client_id', 'property_id', 'unit_id', 'tenant_id', 'zone_id']);
 
         if (!$lease) {

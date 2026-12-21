@@ -135,7 +135,11 @@ trait ReturnsSummaryTrait
         $inserted = DB::selectFromWriteConnection($q3 . ' RETURNING id', $bindings);
         $snapshots = app(ReturnTenantExitSnapshotService::class);
         foreach (ReturnSummary::whereKey(array_column($inserted, 'id'))->get() as $return) {
-            $return->update(['tenant_exit_snapshot' => $snapshots->capture($return)]);
+            $snapshot = $snapshots->capture($return);
+            if ($return->return_type === 'MAINRETURN' && \App\Models\UnitChange::installed()) {
+                $snapshot['unit_status'] = app(\App\Services\ReturnUnitStatusService::class)->capture($return);
+            }
+            $return->update(['tenant_exit_snapshot' => $snapshot]);
         }
 
         return count($inserted);
