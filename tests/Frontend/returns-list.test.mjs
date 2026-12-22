@@ -46,7 +46,7 @@ test('list totals count the merged amount once and omit isolated linked componen
         { ...child(4, 'P4', 'approved'), net_amount_raw: 1000, include_in_total: false }];
     const total = list.totals(rows);
     assert.equal(total.count, 3);
-    assert.equal(total.net, 225);
+    assert.equal(total.amount, 225);
     assert.equal(total.excludesComponents, true);
 });
 
@@ -64,6 +64,17 @@ test('expanded rows provide links and preserve each property status', () => {
     assert.match(html, /\/returns\/encrypted-2\/details/);
     assert.match(html, /Property returns in MASTER-1/);
     assert.match(html, /not added to the list total/);
+});
+
+test('processed merged rows match their properties and use the payment amount and details links', () => {
+    const paid = { ...merged, amount_paid_raw: 150 };
+    const standaloneComponent = { ...merged.children[0], amount_paid_raw: 100, include_in_total: false };
+    assert.equal(list.matchesRow(paid, 'P2', ''), true);
+    assert.equal(list.matchesRow(paid, 'P3', ''), false);
+    assert.equal(list.totals([paid, standaloneComponent], 'amount_paid_raw').amount, 150);
+    const html = list.childrenHtml(paid, true);
+    assert.match(html, /\/processed\/returns\/encrypted-2\/details/);
+    assert.doesNotMatch(html, /Approval progress/);
 });
 
 test('return names and approval reasons are escaped before rendering', () => {

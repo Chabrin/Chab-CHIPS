@@ -1431,13 +1431,16 @@ class ClientReturnsController extends Controller
     public function processedReturns()
     {
         try {
-            $currentYear = (int) date('Y');
-            $currentMonth = (int) date('m');
+            $currentYear = (int) request()->query('year', date('Y'));
+            $currentMonth = (int) request()->query('month', date('m'));
             $years = ReturnSummary::paid()
                 ->select('year')
                 ->distinct()
                 ->orderBy('year', 'desc')
-                ->pluck('year');
+                ->pluck('year')
+                ->push($currentYear)
+                ->unique()
+                ->sortDesc();
 
             return view('property.processed-returns.index', compact('currentYear', 'currentMonth', 'years'));
         } catch (Exception $e) {
@@ -1456,10 +1459,9 @@ class ClientReturnsController extends Controller
             $year = $request->input('year', date('Y'));
             $month = $request->input('month', date('m'));
             $userId = Auth::id();
+            $allowedPropertyCodes = null;
 
             $query = ReturnSummary::paid()
-                ->leftJoin('sys_pm_clients', 'sys_pm_clients.reference_number', '=', 'cb_returns_summary.landlord_code')
-                ->leftJoin('sys_pm_properties', 'sys_pm_properties.reference_number', '=', 'cb_returns_summary.property_code')
                 ->where('cb_returns_summary.year', $year)
                 ->where('cb_returns_summary.month', $month);
 
@@ -1470,6 +1472,7 @@ class ClientReturnsController extends Controller
                     ->value('staff_id');
 
                 if (!$staffId) {
+                    $allowedPropertyCodes = [];
                     $query->whereRaw('1 = 0');
                 } else {
                     // Allowed property reference_numbers (assigned to this staff)
@@ -1547,36 +1550,11 @@ class ClientReturnsController extends Controller
 
             $returns = $query->orderBy('cb_returns_summary.property_code')
                 ->orderBy('cb_returns_summary.landlord_code')
-                ->select('cb_returns_summary.*', 'sys_pm_clients.names as client_name', 'sys_pm_properties.property_name')
                 ->get();
 
-            return response()->json([
-                'success' => true,
-                'count' => $returns->count(),
-                'data' => $returns->map(function ($r) {
-                    return [
-                        'id' => $r->id,
-                        'encrypted_id' => encrypt($r->id),
-                        'return_code' => $r->return_code,
-                        'landlord_code' => $r->landlord_code,
-                        'client_name' => ($r->client_name ?? '-') . ' (' . preg_replace('/^LAN-?/i', '', $r->landlord_code ?? '') . ')',
-                        'property_code' => $r->property_code ?? '-',
-                        'property_name' => $r->property_name ?? '-',
-                        'return_description' => $r->return_description ?? '-',
-                        'return_type' => $r->return_type ?? '-',
-                        'period' => str_pad($r->month, 2, '0', STR_PAD_LEFT) . '/' . $r->year,
-                        'commission_rate' => number_format($r->commission_rate ?? 0, 2),
-                        'total_credit' => number_format($r->total_credit ?? 0, 2),
-                        'total_debit' => number_format($r->total_debit ?? 0, 2),
-                        'commission_amount' => number_format($r->commission_amount ?? 0, 2),
-                        'net_amount' => number_format($r->net_amount ?? 0, 2),
-                        'amount_paid' => number_format($r->amount_paid ?? 0, 2),
-                        'voucher_number' => $r->voucher_number ?? '-',
-                        'payment_date' => $r->payment_date ?? '-',
-                        'prepared_by' => $r->prepared_by ?? '-',
-                    ];
-                })
-            ]);
+            $list = app(ReturnListService::class)->present($returns, $allowedPropertyCodes, null, processed: true);
+
+            return response()->json(['success' => true] + $list);
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error fetching processed returns data: ' . $e->getMessage());

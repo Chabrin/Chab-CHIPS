@@ -4,6 +4,7 @@
 .returns-list-card > .card-body { padding:12px 24px 24px; container-type:inline-size; }
 .returns-list-filters { display:grid; grid-template-columns:minmax(90px,.65fr) minmax(120px,.8fr) minmax(180px,1.4fr) minmax(155px,1fr) minmax(135px,.9fr) 96px; align-items:end; gap:14px; padding:16px; background:#f8fafc; border:1px solid #e8edf3; border-radius:8px; }
 .returns-list-filters > div { min-width:0; }
+.returns-list-filters-processed { grid-template-columns:minmax(90px,.65fr) minmax(120px,.8fr) minmax(180px,1.4fr) 96px; }
 .returns-list-filters .form-label { display:block; font-size:12px; font-weight:600; color:#52677b; margin-bottom:7px!important; }
 .returns-list-filters .form-control { box-sizing:border-box; width:100%; min-width:0; height:38px!important; min-height:38px; border:1px solid #d9e2eb; border-radius:5px; padding:7px 10px!important; font-size:14px; background-color:#fff; }
 .returns-list-card #search_btn { box-sizing:border-box; display:inline-flex; justify-content:center; align-items:center; gap:6px; width:100%; max-width:100%; min-width:0; height:38px; padding:7px 12px!important; font-size:13px; line-height:1.4; white-space:nowrap; border-radius:5px; }
@@ -34,7 +35,7 @@
 .return-components table { width:100%; margin-bottom:0; }
 .return-components caption { caption-side:top; padding-top:0; color:inherit; font-weight:600; }
 #returns_panel { outline-offset:4px; }
-@container (max-width:900px) { .returns-list-filters { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@container (max-width:900px) { .returns-list-filters:where(:not(.returns-list-filters-processed)) { grid-template-columns:repeat(3,minmax(0,1fr)); } }
 @container (max-width:580px) { .returns-list-filters { grid-template-columns:repeat(2,minmax(0,1fr)); padding:12px; gap:12px; } }
 @container (max-width:360px) { .returns-list-filters { grid-template-columns:minmax(0,1fr); } }
 @media(max-width:575px) { .returns-list-card > .card-header { padding:16px 16px 10px; }.returns-list-card > .card-body { padding:10px 16px 16px; }.returns-list-card #forward_btn { max-width:100%; white-space:normal; } }

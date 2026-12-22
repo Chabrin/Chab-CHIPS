@@ -2,7 +2,6 @@ window.ReturnsList = (function () {
     'use strict';
     const escape = value => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
     const money = value => new Intl.NumberFormat('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value || 0);
-    const detailsUrl = row => '/returns/' + encodeURIComponent(row.encrypted_id) + '/details';
     const typeLabel = row => row.group === 'merged' ? (String(row.return_code).startsWith('RU') ? 'Merged utilities' : 'Merged rent')
         : ({ MAINRETURN: 'Main', MINIRETURN: 'Mini', UTILITYRETURN: 'Utility' }[row.return_type] || row.return_type || 'Return');
     function matchesStatus(row, selected) {
@@ -23,8 +22,8 @@ window.ReturnsList = (function () {
         }
         return (!property || (row.property_codes || []).includes(property)) && matchesStatus(row, status) && matchesLevel(row, level);
     }
-    function totals(rows) {
-        return { count: rows.length, net: rows.reduce((sum, row) => sum + (row.include_in_total === false ? 0 : Number(row.net_amount_raw || 0)), 0),
+    function totals(rows, amountField = 'net_amount_raw') {
+        return { count: rows.length, amount: rows.reduce((sum, row) => sum + (row.include_in_total === false ? 0 : Number(row[amountField] || 0)), 0),
             excludesComponents: rows.some(row => row.include_in_total === false) };
     }
     function drafts(rows, property, status, level = '') {
@@ -48,25 +47,38 @@ window.ReturnsList = (function () {
         if (row.not_payable_reason) html += '<small class="return-subtext text-muted">' + escape((Number(String(row.withheld).replace(/,/g, '')) > 0 ? 'Withheld ' + row.withheld + ': ' : '') + row.not_payable_reason) + '</small>';
         return html;
     }
-    function actionsHtml(row) {
-        return '<a href="' + detailsUrl(row) + '">View<span class="visually-hidden"> return ' + escape(row.return_code) + '</span></a>';
+    function actionsHtml(row, processed) {
+        const prefix = processed ? '/processed/returns/' : '/returns/';
+        const url = prefix + encodeURIComponent(row.encrypted_id) + '/details';
+        return '<a href="' + url + '">View<span class="visually-hidden"> return ' + escape(row.return_code) + '</span></a>';
     }
-    function childrenHtml(row) {
+    function childrenHtml(row, processed = false) {
+        const extraHeaders = processed ? '' : '<th>Units</th><th>Approval progress</th>';
         let html = '<div class="return-components"><div class="table-responsive"><table class="table table-sm align-middle">' +
-            '<caption>Property returns in ' + escape(row.return_code) + '</caption><thead><tr><th>Property / Return</th><th>Type</th><th class="text-end">Net</th><th>Units</th><th>Approval progress</th><th>Action</th></tr></thead><tbody>';
+            '<caption>Property returns in ' + escape(row.return_code) + '</caption><thead><tr><th>Property / Return</th><th>Type</th><th class="text-end">Net</th>' + extraHeaders + '<th>Action</th></tr></thead><tbody>';
         (row.children || []).forEach(child => {
+            const extraCells = processed ? '' : '<td>' + unitsHtml(child) + '</td><td>' + statusHtml(child) + '</td>';
             html += '<tr><td>' + escape(child.property_name) + '<small class="return-subtext text-muted">' + escape(child.property_code) + ' &middot; ' + escape(child.return_code) + '</small></td>' +
-                '<td>' + escape(typeLabel(child)) + '</td><td class="text-end">' + escape(child.net_amount) + '</td><td>' + unitsHtml(child) + '</td><td>' + statusHtml(child) + '</td><td>' + actionsHtml(child) + '</td></tr>';
+                '<td>' + escape(typeLabel(child)) + '</td><td class="text-end">' + escape(child.net_amount) + '</td>' + extraCells + '<td>' + actionsHtml(child, processed) + '</td></tr>';
         });
-        if (!(row.children || []).length) html += '<tr><td colspan="6">No linked property returns are available. Open the merged return to review its records.</td></tr>';
+        if (!(row.children || []).length) html += '<tr><td colspan="' + (processed ? 4 : 6) + '">No linked property returns are available. Open the merged return to review its records.</td></tr>';
         html += '</tbody></table></div>';
         if (row.hidden_child_count) html += '<p>' + escape(row.hidden_child_count) + ' additional property return(s) are outside your permitted properties.</p>';
         return html + '<p>Component amounts are a breakdown of this merged return; they are not added to the list total.</p></div>';
     }
     function init($, config) {
+        const processed = config.processed === true;
         let records = [], activeGroup = 'individual', loading = false;
         const expanded = new Set();
         const filter = () => ({ property: $('#property_select').val(), status: $('#status_filter').val(), level: $('#level_filter').val() });
+        const detailColumns = processed ? [
+            { data: 'return_description', render: (d, t, row) => t === 'display' ? escape(d) : [d, ...(row.children || []).map(c => c.return_description)].join(' ') },
+            { data: 'amount_paid', className: 'text-end', searchable: false, render: (d, t, row) => t === 'display' ? escape(d) : row.amount_paid_raw }
+        ] : [
+            { data: 'net_amount', className: 'text-end', searchable: false, render: (d, t, row) => t === 'display' ? escape(d) : row.net_amount_raw },
+            { data: 'payable_units', render: (d, t, row) => t === 'display' ? unitsHtml(row) : d },
+            { data: 'stage', render: (d, t, row) => t === 'display' ? statusHtml(row) : [d, row.next_approver, row.status_note, row.approval_summary, ...(row.children || []).map(c => c.stage)].filter(Boolean).join(' ') }
+        ];
         const table = $('#returns-table').DataTable({
             data: [], pageLength: 50, orderCellsTop: true, order: [[2, 'asc']],
             language: { emptyTable: 'No returns found for this period.', zeroRecords: 'No returns match these filters.' },
@@ -76,10 +88,8 @@ window.ReturnsList = (function () {
                 { data: 'client_name', render: (d, t, row) => t === 'display' ? escape(d) + '<small class="return-subtext text-muted">' + escape(row.return_code) + '</small>' : d + ' ' + row.return_code },
                 { data: 'property_name', render: (d, t, row) => t === 'display' ? escape(d || 'Property links need review') + (row.is_component ? '<small class="return-subtext text-muted">' + escape(row.membership_note || 'Included in merged return') + '</small>' : '') : d },
                 { data: 'return_type', render: (d, t, row) => escape(typeLabel(row)) },
-                { data: 'net_amount', className: 'text-end', searchable: false, render: (d, t, row) => t === 'display' ? escape(d) : row.net_amount_raw },
-                { data: 'payable_units', render: (d, t, row) => t === 'display' ? unitsHtml(row) : d },
-                { data: 'stage', render: (d, t, row) => t === 'display' ? statusHtml(row) : [d, row.next_approver, row.status_note, row.approval_summary, ...(row.children || []).map(c => c.stage)].filter(Boolean).join(' ') },
-                { data: null, orderable: false, searchable: false, render: (d, t, row) => actionsHtml(row) }
+                ...detailColumns,
+                { data: null, orderable: false, searchable: false, render: (d, t, row) => actionsHtml(row, processed) }
             ]
         });
         $('#returns-table thead .column-filters th').each(function (index) {
@@ -93,15 +103,17 @@ window.ReturnsList = (function () {
         });
         function shownRows() { return table.rows({ search: 'applied' }).data().toArray(); }
         function refresh() {
-            const shown = shownRows(), summary = totals(shown), selected = filter();
-            $('#result_count').text(summary.count); $('#returns_net_total').text(money(summary.net));
+            const shown = shownRows(), summary = totals(shown, processed ? 'amount_paid_raw' : 'net_amount_raw');
+            $('#result_count').text(summary.count); $('#returns_net_total').text(money(summary.amount));
             $('#component_total_note').prop('hidden', !summary.excludesComponents);
-            const count = drafts(shown, selected.property, selected.status, selected.level).length;
-            $('#draft_count').text(count); $('#forward_btn').prop('hidden', config.canForward === false || !count || loading);
+            if (!processed) {
+                const selected = filter(), count = drafts(shown, selected.property, selected.status, selected.level).length;
+                $('#draft_count').text(count); $('#forward_btn').prop('hidden', config.canForward === false || !count || loading);
+            }
             table.rows({ page: 'current' }).every(function () {
                 const row = this.data();
                 if (row.group === 'merged' && expanded.has(row.id)) {
-                    this.child(childrenHtml(row)).show(); $(this.node()).find('[data-return-expand]').attr('aria-expanded', 'true').html('&minus;');
+                    this.child(childrenHtml(row, processed)).show(); $(this.node()).find('[data-return-expand]').attr('aria-expanded', 'true').html('&minus;');
                 }
             });
         }
@@ -109,7 +121,7 @@ window.ReturnsList = (function () {
         $('#returns-table tbody').on('click', '[data-return-expand]', function () {
             const row = table.row($(this).closest('tr')), data = row.data();
             if (row.child.isShown()) { row.child.hide(); expanded.delete(data.id); $(this).attr('aria-expanded', 'false').text('+'); }
-            else { row.child(childrenHtml(data)).show(); expanded.add(data.id); $(this).attr('aria-expanded', 'true').html('&minus;'); }
+            else { row.child(childrenHtml(data, processed)).show(); expanded.add(data.id); $(this).attr('aria-expanded', 'true').html('&minus;'); }
         });
         function showGroup(group) {
             activeGroup = group;
@@ -118,7 +130,10 @@ window.ReturnsList = (function () {
                 $(this).toggleClass('active', active).attr('aria-selected', String(active)).attr('tabindex', active ? '0' : '-1');
             });
             $('#returns_panel').attr('aria-labelledby', group === 'merged' ? 'merged_returns_tab' : 'individual_returns_tab');
-            $('#returns_view_help').text(group === 'merged' ? 'One combined return per row. Expand a row to review each property and its approval progress.' : 'Individual returns awaiting approval or payment.');
+            const description = processed
+                ? { individual: 'Processed returns for individual properties.', merged: 'Expand a merged return to see its component properties.' }
+                : { individual: 'Individual returns awaiting approval or payment.', merged: 'One combined return per row. Expand a row to review each property and its approval progress.' };
+            $('#returns_view_help').text(description[group]);
             table.clear(); table.rows.add(records.filter(row => row.group === group)); table.draw(); table.columns.adjust();
         }
         $('[data-return-group]').on('click', function () { showGroup($(this).attr('data-return-group')); });
@@ -133,6 +148,7 @@ window.ReturnsList = (function () {
             property.empty().append($('<option>').val('').text('All properties'));
             (response.properties || []).forEach(p => property.append($('<option>').val(p.code).text(p.name + ' (' + p.code + ')')));
             property.val((response.properties || []).some(p => p.code === previous) ? previous : '').trigger('change.select2');
+            if (processed) return;
             const levels = response.approval_levels || [], level = $('#level_filter'), oldLevel = Number(level.val());
             level.empty().append($('<option>').val('').text('All levels'));
             levels.forEach(number => level.append($('<option>').val(String(number)).text('Level ' + number)));
@@ -145,7 +161,9 @@ window.ReturnsList = (function () {
             $('#search_spinner').prop('hidden', false); $('#search_label').text('Loading...');
             $('#search_btn, #year_select, #month_select').prop('disabled', true); $('#forward_btn').prop('hidden', true); $('#returns_error').prop('hidden', true);
             $('#returns_panel').attr('aria-busy', 'true');
-            $.ajax({ url: config.dataUrl, type: 'GET', data: { year, month, generation: year === config.year && month === config.month ? config.generation : null },
+            const data = { year, month };
+            if (config.generation && year === config.year && month === config.month) data.generation = config.generation;
+            $.ajax({ url: config.dataUrl, type: 'GET', data,
                 success(response) {
                     if (!response.success) { fail(response.message); return; }
                     records = response.data || []; expanded.clear(); fillFilters(response);
