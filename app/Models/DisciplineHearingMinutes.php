@@ -10,6 +10,12 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 class DisciplineHearingMinutes extends Model
 {
     protected $fillable = [
+        'evidence_presented',
+        'employee_heard',
+        'employee_evidence',
+        'witnesses_questioned',
+        'adjourned_at',
+        'absence_reason',
         'hearing_id',
         'attendees',
         'start_time',
@@ -25,6 +31,8 @@ class DisciplineHearingMinutes extends Model
     ];
 
     protected $casts = [
+        'evidence_presented' => 'boolean',
+        'employee_heard' => 'boolean',
         'attendees' => 'array',
         'approved_at' => 'datetime',
         'created_at' => 'datetime',

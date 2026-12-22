@@ -203,6 +203,57 @@ class RiskTargets
         };
     }
 
+    /** The unit written after a number, as the pages show it. */
+    private function unitOf(string $key): string
+    {
+        return ['percent' => '%', 'years' => ' years', 'days' => ' days'][RiskMetricDefinitions::get($key)['unit']] ?? '';
+    }
+
+    private function figure(mixed $number): string
+    {
+        return rtrim(rtrim(number_format((float) $number, 2, '.', ''), '0'), '.');
+    }
+
+    /** The red line in a few words, for a card and for the bell: "over 15%". Null when the metric has none. */
+    public function redLine(string $key): ?string
+    {
+        $shape = RiskMetricDefinitions::get($key)['shape'];
+        $t = $this->effective($key);
+        $unit = $this->unitOf($key);
+
+        return match ($shape) {
+            'lower' => $t['red_high'] !== null ? 'over ' . $this->figure($t['red_high']) . $unit : null,
+            'higher' => $t['red_low'] !== null ? 'under ' . $this->figure($t['red_low']) . $unit : null,
+            'band' => implode(' or ', array_filter([$t['red_low'] !== null ? 'under ' . $this->figure($t['red_low']) . $unit : null, $t['red_high'] !== null ? 'over ' . $this->figure($t['red_high']) . $unit : null])) ?: null,
+            'change' => $t['green_high'] !== null ? 'a monthly change over ' . $this->figure($t['green_high']) . '%' : null,
+            'season' => implode(' or ', array_filter([$t['red_high'] !== null ? 'over ' . $this->figure($t['red_high']) . '%' : null, $t['red_low'] !== null ? 'under ' . $this->figure($t['red_low']) . '% by 30 Sep' : null])) ?: null,
+            default => null,
+        };
+    }
+
+    /** The target and the red line on one line, for the cards: "Target under 10% · red line over 15%". Null for a metric with no numbers. */
+    public function line(string $key): ?string
+    {
+        $shape = RiskMetricDefinitions::get($key)['shape'];
+        $t = $this->effective($key);
+        $unit = $this->unitOf($key);
+        $red = $this->redLine($key);
+        $team = $t['team_red_high'] ?? null;
+        $redText = $red !== null ? 'red line ' . $red . ($team !== null ? ' (any team over ' . $this->figure($team) . $unit . ')' : '') : null;
+
+        $target = match ($shape) {
+            'lower' => $t['green_high'] !== null ? 'Target under ' . $this->figure($t['green_high']) . $unit : null,
+            'higher' => $t['green_low'] !== null ? 'Target over ' . $this->figure($t['green_low']) . $unit : null,
+            'band' => $t['green_low'] !== null && $t['green_high'] !== null ? 'Target ' . $this->figure($t['green_low']) . ' to ' . $this->figure($t['green_high']) . $unit : null,
+            'change' => $t['green_high'] !== null ? 'Monthly change within ' . $this->figure($t['green_high']) . '%' : null,
+            'season' => $t['green_low'] !== null ? 'Target ' . $this->figure($t['green_low']) . '% or more by 30 Nov' : null,
+            default => null,
+        };
+        $line = implode(' · ', array_filter([$target, $shape === 'change' ? null : $redText]));
+
+        return $line !== '' ? $line : null;
+    }
+
     private function rows(): Collection
     {
         if ($this->rows === null) {

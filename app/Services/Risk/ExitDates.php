@@ -3,24 +3,20 @@
 namespace App\Services\Risk;
 
 use App\Models\Staff;
+use App\Services\Exits\ExitTypes;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
-use Illuminate\Validation\ValidationException;
+use Illuminate\Support\Facades\DB;
 
 /**
- * When and how each person marked Terminated left. Where no exit date is recorded the metrics estimate one (the end of the month of the last
- * payslip, else the end of the last contract), and this is where HR confirms or corrects those estimates.
+ * When each person marked Terminated left. Where no exit date is recorded the metrics estimate one (the end of the month of the last payslip,
+ * else the end of the last contract). The backfill command records those estimates once (marked as estimates); HR replaces one with the real
+ * date by recording a past exit in Employee Termination. Dates are never typed in here.
  */
 class ExitDates
 {
-    public const TYPES = [
-        'resigned' => 'Resigned',
-        'terminated' => 'Terminated by the company',
-        'contract_end' => 'Contract ended',
-        'retired' => 'Retired',
-        'died' => 'Died',
-        'other' => 'Other',
-    ];
+    /** The ways of leaving, shared with the staff exit process (Employee Termination). */
+    public const TYPES = ExitTypes::BY_KEY;
 
     public function __construct(private Workforce $workforce)
     {
@@ -49,91 +45,33 @@ class ExitDates
     }
 
     /**
-     * Save what HR entered. Blank rows are skipped. Returns how many people were updated.
-     *
-     * @param  array<int|string, array{exit_date?: ?string, exit_type?: ?string, exit_reason?: ?string}>  $input  by staff id
+     * The start of an active contract that begins after this estimated exit date. The person was still under contract then, so the estimate
+     * (usually from an old last payslip) cannot be right: HR has to record the real date as a past exit.
      */
-    public function save(array $input, ?int $userId): int
+    public function laterContractStart(int $staffId, CarbonImmutable $estimate): ?CarbonImmutable
     {
-        $errors = [];
-        $updates = [];
-        $leavers = $this->workforce->all();
+        $start = DB::table('sys_hr_employee_contracts')->where('staff_id', $staffId)->where('current_status_id', 5)
+            ->whereDate('date_start', '>', $estimate->toDateString())->min('date_start');
 
-        foreach ($input as $id => $values) {
-            $date = trim((string) ($values['exit_date'] ?? ''));
-            $type = trim((string) ($values['exit_type'] ?? ''));
-            $reason = trim((string) ($values['exit_reason'] ?? ''));
-            if ($date === '' && $type === '' && $reason === '') {
-                continue;
-            }
-            $person = $leavers->get((int) $id);
-            if (!$person || !$person['left']) {
-                $errors["rows.{$id}.exit_date"] = 'Only staff marked Terminated can be given an exit date.';
-
-                continue;
-            }
-            if ($date === '') {
-                $errors["rows.{$id}.exit_date"] = 'Enter the exit date.';
-
-                continue;
-            }
-            try {
-                $day = CarbonImmutable::createFromFormat('!Y-m-d', $date);
-            } catch (\Throwable) {
-                $errors["rows.{$id}.exit_date"] = 'Enter the date like 2026-03-31.';
-
-                continue;
-            }
-            if ($day->gt(CarbonImmutable::today())) {
-                $errors["rows.{$id}.exit_date"] = 'The exit date cannot be in the future.';
-
-                continue;
-            }
-            if ($person['start'] !== null && $day->lt($person['start'])) {
-                $errors["rows.{$id}.exit_date"] = 'The exit date is before the start date (' . $person['start']->format('d M Y') . ').';
-
-                continue;
-            }
-            if ($type !== '' && !isset(self::TYPES[$type])) {
-                $errors["rows.{$id}.exit_type"] = 'Choose one of the listed ways of leaving.';
-
-                continue;
-            }
-            $updates[(int) $id] = ['exit_date' => $day->toDateString(), 'exit_type' => $type !== '' ? $type : null, 'exit_reason' => $reason !== '' ? mb_substr($reason, 0, 255) : null, 'exit_date_estimated' => false];
-        }
-
-        if ($errors) {
-            throw ValidationException::withMessages($errors);
-        }
-
-        return $this->write($updates);
+        return $start ? CarbonImmutable::parse($start)->startOfDay() : null;
     }
 
-    /** Record the estimated dates of the people given as proposals for HR to confirm (only those still estimated from a payslip or contract). Returns how many were written. */
+    /**
+     * Record the estimated dates of the people given, marked as estimates (only those still estimated from a payslip or contract, and not one
+     * that a later contract shows to be wrong). Returns how many were written.
+     */
     public function acceptEstimates(array $staffIds): int
     {
         $updates = [];
         foreach ($staffIds as $id) {
             $person = $this->workforce->all()->get((int) $id);
-            if ($person && $person['left'] && in_array($person['end_source'], [Workforce::SOURCE_PAYSLIP, Workforce::SOURCE_CONTRACT], true)) {
+            if ($person && $person['left'] && in_array($person['end_source'], [Workforce::SOURCE_PAYSLIP, Workforce::SOURCE_CONTRACT], true)
+                && $this->laterContractStart((int) $id, $person['end']) === null) {
                 $updates[(int) $id] = ['exit_date' => $person['end']->toDateString(), 'exit_type' => $person['exit_type'], 'exit_reason' => null, 'exit_date_estimated' => true];
             }
         }
 
         return $this->write($updates);
-    }
-
-    /** Confirm the proposed dates of these people as they stand. Returns how many were confirmed. */
-    public function confirm(array $staffIds): int
-    {
-        $count = 0;
-        foreach (Staff::whereIn('id', array_map('intval', $staffIds))->where('current_status_id', 3)->where('exit_date_estimated', true)->whereNotNull('exit_date')->get() as $staff) {
-            $staff->forceFill(['exit_date_estimated' => false])->save();
-            $count++;
-        }
-        $this->workforce->forget();
-
-        return $count;
     }
 
     /** @param array<int, array{exit_date: string, exit_type: ?string, exit_reason: ?string, exit_date_estimated: bool}> $updates */

@@ -83,7 +83,9 @@
         cells += '<td>' + statusBadge(row.status, row.status_label) + appeal + '</td>';
         cells += '<td class="text-nowrap">' + (row.final_score === null || row.final_score === undefined ? '<span class="text-muted">-</span>' : escapeHtml(formatScore(row.final_score))) + '</td>';
         cells += '<td class="text-nowrap">' + (row.deadline ? escapeHtml(row.deadline) : '<span class="text-muted">-</span>') + '</td>';
-        cells += '<td class="text-end"><a class="btn btn-sm btn-outline-primary" href="' + escapeHtml(url) + '">Open</a></td>';
+        // A finalised review has an analysis page (the server decides who may see it)
+        var analysis = row.status === 'finalised' ? '<a class="btn btn-sm btn-light me-1" href="' + escapeHtml(url) + '/analysis">Analysis</a>' : '';
+        cells += '<td class="text-end text-nowrap">' + analysis + '<a class="btn btn-sm btn-outline-primary" href="' + escapeHtml(url) + '">Open</a></td>';
         return '<tr data-id="' + escapeHtml(row.id) + '">' + cells + '</tr>';
     }
 

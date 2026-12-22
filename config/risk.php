@@ -12,6 +12,9 @@ return [
     // exactly as the document words it. Raise it if one person leaving a very small team keeps raising the alarm.
     'team_minimum_headcount' => (float) env('RISK_TEAM_MINIMUM_HEADCOUNT', 1),
 
+    // The NITA levy an employer pays for each employee each month, in KES. It is part of the human capital expenses, worked out from the payslips.
+    'nita_per_employee_month' => (float) env('RISK_NITA_PER_EMPLOYEE_MONTH', 50),
+
     // Staff statuses counted as employed (Active, Suspended, On Leave). Terminated (3) staff have left.
     'employed_statuses' => [1, 2, 4],
 ];

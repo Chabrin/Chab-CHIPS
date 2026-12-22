@@ -62,6 +62,13 @@ trait PostgresReturnFixtures
         }
         DB::statement('CREATE TEMP TABLE sys_pm_recoveries (ref_number text, current_status_id int, offset_invoice_id bigint, property_id bigint,
             tenant_id bigint, unit_id bigint) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE cb_money_recoveries (id bigserial PRIMARY KEY, transaction_number varchar(30), property_id int, client_id int, unit_id int, tenant_id int,
+            return_id int, zone_id int, field_officer_id int, zone_supervisor_id int, zone_manager_id int, unit_code varchar(30), year int, month int, return_period varchar(50),
+            return_type varchar(50), tenant_name varchar(50), tenant_status varchar(50), transaction_type varchar(20), transaction_category varchar(50), transaction_class varchar(20),
+            transaction_source varchar(70), payment_mode varchar(20), transaction_ref varchar(100), transaction_date varchar(50), transaction_description varchar(50),
+            amount_payable numeric, debit_amount numeric(18,2) DEFAULT 0, credit_amount numeric(18,2) DEFAULT 0, amount_returned numeric, balance_amount numeric,
+            is_vatable boolean, is_commissionable boolean, deduction_point_2 varchar(50), processing_status smallint DEFAULT 0, record_status smallint DEFAULT 1,
+            is_locked boolean DEFAULT false, created_at timestamp, updated_at timestamp) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE property_ownership_transfers (id bigint, property_id bigint, from_client_id bigint, status text, effective_date date, old_sla_id bigint, new_sla_id bigint) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE property_transfer_invoice_assignments (id bigint, invoice_id bigint, effective_date date, sla_id bigint) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE sys_pm_clients (id bigint, reference_number text, utility_returns text) ON COMMIT DROP');

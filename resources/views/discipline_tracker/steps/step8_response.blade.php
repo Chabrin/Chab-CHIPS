@@ -65,7 +65,7 @@
                             <ul class="list-group">
                                 @foreach($case->employeeResponse->documents as $doc)
                                     <li class="list-group-item">
-                                        <a href="{{ asset('storage/' . $doc->document_path) }}" target="_blank">{{ $doc->document_name }}</a>
+                                        <a href="{{ route('discipline.tracker.document', ['response', $doc->id]) }}" target="_blank">{{ $doc->document_name }}</a>
                                     </li>
                                 @endforeach
                             </ul>
@@ -77,7 +77,7 @@
                             <small>
                                 Submitted by {{ $case->employeeResponse->submittedBy->name ?? 'Unknown' }} on {{ $case->employeeResponse->submitted_at ? $case->employeeResponse->submitted_at->format('d M Y, h:i A') : '-' }}
                                 <br>
-                                Received by {{ $case->employeeResponse->receivedBy->name ?? 'Unknown' }} on {{ $case->employeeResponse->received_at ? $case->employeeResponse->received_at->format('d M Y, h:i A') : '-' }}
+                                @if($case->employeeResponse->received_by)Recorded by {{ $case->employeeResponse->receivedBy->name ?? 'HR' }} on {{ $case->employeeResponse->received_at?->format('d M Y, h:i A') }}@endif
                             </small>
                         </div>
                     </div>
@@ -111,7 +111,7 @@
                                 </div>
                                 <div class="col-12 mb-3">
                                     <label for="closure_notes_r" class="form-label">Closure Notes</label>
-                                    <textarea class="form-control" id="closure_notes_r" name="closure_notes" rows="2" placeholder="Why the response resolves this case..."></textarea>
+                                    <textarea class="form-control" id="closure_notes_r" name="closure_notes" rows="2" placeholder="Why the explanation is accepted (required)" required></textarea>
                                 </div>
                                 <div class="col-12">
                                     <button type="submit" class="btn btn-success" id="closeAfterResponseBtn">
@@ -164,6 +164,28 @@
                     @endif
                 </div>
             @elseif($case->current_step == 8)
+                @php $deadline = app(\App\Services\Discipline\DisciplineStage::class)->responseDeadline($case); @endphp
+                @if($deadline && $deadline->isPast())
+                    <div class="alert alert-warning d-flex justify-content-between align-items-center flex-wrap gap-2">
+                        <span>The deadline ({{ $deadline->format('d M Y, h:i A') }}) has passed with no response.</span>
+                        <button type="button" class="btn btn-sm btn-warning" id="noResponseBtn">Record that no response came</button>
+                    </div>
+                    <script>
+                    $(document).ready(function() {
+                        $('#noResponseBtn').on('click', function() {
+                            if (!confirm('Record that the employee did not respond by the deadline, and move on to the hearing?')) return;
+                            let $button = $(this).prop('disabled', true);
+                            $.ajax({
+                                url: "{{ route('discipline.tracker.no.response', $case->id) }}",
+                                type: 'POST',
+                                data: { _token: '{{ csrf_token() }}' },
+                                success: function(response) { toastr.success(response.message); window.reloadCasePage(); },
+                                error: function(xhr) { $button.prop('disabled', false); toastr.error(xhr.responseJSON?.error || 'Failed to record it'); }
+                            });
+                        });
+                    });
+                    </script>
+                @endif
                 <!-- Form Mode -->
                 <form id="submitEmployeeResponseForm" enctype="multipart/form-data">
                     @csrf
@@ -216,6 +238,8 @@
                         e.preventDefault();
                         
                         let formData = new FormData(this);
+                        // One click, one send
+                        let $send = $(this).find('button[type=submit]').prop('disabled', true);
                         
                         $.ajax({
                             url: "{{ route('discipline.tracker.submit.response', $case->id) }}",
@@ -230,6 +254,7 @@
                                 }
                             },
                             error: function(xhr) {
+                                $send.prop('disabled', false);
                                 toastr.error(xhr.responseJSON?.error || 'Failed to submit response');
                             }
                         });

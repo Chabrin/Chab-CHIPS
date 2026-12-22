@@ -65,7 +65,7 @@
                                         <ul class="list-group mt-2">
                                             @foreach($witness->documents as $doc)
                                                 <li class="list-group-item">
-                                                    <a href="{{ asset('storage/' . $doc->document_path) }}" target="_blank">{{ $doc->document_name }}</a>
+                                                    <a href="{{ route('discipline.tracker.document', ['witness', $doc->id]) }}" target="_blank">{{ $doc->document_name }}</a>
                                                 </li>
                                             @endforeach
                                         </ul>

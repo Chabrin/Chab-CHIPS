@@ -44,6 +44,8 @@ class RiskMetrics
         private RiskTargets $targets,
         private PerformanceMetrics $performance,
         private RiskFinance $finance,
+        private RiskFinanceSources $sources,
+        private ContractGross $contractGross,
     ) {
     }
 
@@ -62,6 +64,22 @@ class RiskMetrics
         }
 
         return ['period' => $period, 'as_of' => $this->today, 'metrics' => $metrics, 'readiness' => $this->readiness()];
+    }
+
+    /**
+     * How many measures are at each rank, for the counts at the top of the page. The ones with no rank are counted as for information (no target) or
+     * needing data.
+     *
+     * @return array{critical: int, high: int, medium: int, low: int, info: int, grey: int}
+     */
+    public static function rankCounts(array $metrics): array
+    {
+        $counts = [RiskRank::CRITICAL => 0, RiskRank::HIGH => 0, RiskRank::MEDIUM => 0, RiskRank::LOW => 0, self::INFO => 0, self::GREY => 0];
+        foreach ($metrics as $metric) {
+            $counts[$metric['rank'] ?? $metric['status']]++;
+        }
+
+        return $counts;
     }
 
     /** How many metrics are in each state, for the tiles and the bell. @return array{red: int, amber: int, green: int, info: int, grey: int} */
@@ -110,6 +128,8 @@ class RiskMetrics
         if ($value !== null && ($result['force_red'] ?? false)) {
             $status = self::RED;
         }
+        // The rank HR's note speaks of: Low, Medium, High or Critical (none for a figure with no target, or without data)
+        $rank = $value === null ? null : RiskRank::of($definition['shape'], $status, (float) ($result['judged'] ?? $value), $target);
 
         return [
             'key' => $key,
@@ -124,6 +144,10 @@ class RiskMetrics
             'value' => $value,
             'display' => $value === null ? 'Needs data' : $result['display'],
             'status' => $status,
+            'rank' => $rank,
+            'working' => $value === null ? null : ($result['working'] ?? null),
+            'target_line' => $this->targets->line($key),
+            'red_line' => $this->targets->redLine($key),
             'note' => $value === null ? ($result['note'] ?? $definition['needs'] ?? null) : ($result['note'] ?? null),
             'judged_on' => $definition['judged_on'],
             'target_text' => $definition['target_text'],
@@ -178,7 +202,7 @@ class RiskMetrics
         $unknown = $this->workforce->unknownExits()->count();
         $parts = [];
         if ($estimated > 0) {
-            $parts[] = "{$estimated} of {$people->count()} exit dates are estimates (from the last payslip or contract end): confirm them under Exit Dates";
+            $parts[] = "{$estimated} of {$people->count()} exit dates are estimates (from the last payslip or contract end): record a past exit in Employee Termination to replace one";
         }
         if ($unknown > 0) {
             $parts[] = "{$unknown} staff marked Terminated have no exit date at all and are left out";
@@ -219,7 +243,10 @@ class RiskMetrics
             : $this->pct($annual) . ' (' . $departures . ')';
         $notes = array_filter([$over ? 'Teams over the team limit: ' . implode(', ', $over) . '.' : null, $this->estimatedNote($leavers)]);
 
-        return $this->value($annual, $display, ['note' => $notes ? implode(' ', $notes) : null, 'force_red' => (bool) $over]);
+        $working = $leavers->count() . ' ÷ ' . $this->num($hc['avg']) . ' × 100 = ' . $this->pct($rate)
+            . ($this->period->annualFactor() > 1 ? ', × ' . $this->num($this->period->annualFactor(), 2) . ' for a whole year = ' . $this->pct($annual) : '');
+
+        return $this->value($annual, $display, ['note' => $notes ? implode(' ', $notes) : null, 'force_red' => (bool) $over, 'working' => $working]);
     }
 
     private function departmentIds(): array
@@ -236,7 +263,7 @@ class RiskMetrics
         $rate = ($hc['end'] - $this->leavers()->count()) / $hc['start'] * 100;
 
         return $this->value($rate, $this->pct($rate) . ' (end headcount ' . $hc['end'] . ', departures ' . $this->leavers()->count() . ', start headcount ' . $hc['start'] . ')',
-            ['note' => $this->estimatedNote($this->leavers())]);
+            ['note' => $this->estimatedNote($this->leavers()), 'working' => '(' . $hc['end'] . ' − ' . $this->leavers()->count() . ') ÷ ' . $hc['start'] . ' × 100 = ' . $this->pct($rate)]);
     }
 
     private function earlyTurnover(): array
@@ -248,7 +275,8 @@ class RiskMetrics
         $early = $this->leavers()->filter(fn ($p) => $p['start'] !== null && $p['start']->addYear()->gt($p['end']))->count();
         $rate = $early / $hires->count() * 100;
 
-        return $this->value($rate, $this->pct($rate) . " ({$early} leavers with under a year of service, {$hires->count()} hires)", ['note' => $this->estimatedNote($this->leavers())]);
+        return $this->value($rate, $this->pct($rate) . " ({$early} leavers with under a year of service, {$hires->count()} hires)",
+            ['note' => $this->estimatedNote($this->leavers()), 'working' => "{$early} ÷ {$hires->count()} × 100 = " . $this->pct($rate)]);
     }
 
     private function probationFailure(): array
@@ -260,7 +288,8 @@ class RiskMetrics
         $failed = $hires->filter(fn ($p) => $p['left'] && $p['end'] !== null && $p['end']->lte($this->period->to) && $p['end']->lte($p['start']->addDays(180)))->count();
         $rate = $failed / $hires->count() * 100;
 
-        return $this->value($rate, $this->pct($rate) . " ({$failed} of {$hires->count()} hires left within 180 days)", ['note' => $this->estimatedNote($hires->filter(fn ($p) => $p['left']))]);
+        return $this->value($rate, $this->pct($rate) . " ({$failed} of {$hires->count()} hires left within 180 days)",
+            ['note' => $this->estimatedNote($hires->filter(fn ($p) => $p['left'])), 'working' => "{$failed} ÷ {$hires->count()} × 100 = " . $this->pct($rate)]);
     }
 
     private function averageHeadcount(): array
@@ -276,7 +305,7 @@ class RiskMetrics
         $change = $before > 0 ? ($now - $before) / $before * 100 : null;
 
         return $this->value($hc['avg'], $this->num($hc['avg']) . ' (start ' . $hc['start'] . ', end ' . $hc['end'] . ')',
-            ['judged' => $change ?? 0.0, 'note' => $change === null ? 'Month-over-month change cannot be worked out: nobody was on the books two months back.'
+            ['working' => '(' . $hc['start'] . ' + ' . $hc['end'] . ') ÷ 2 = ' . $this->num($hc['avg']), 'judged' => $change ?? 0.0, 'note' => $change === null ? 'Month-over-month change cannot be worked out: nobody was on the books two months back.'
                 : 'Month-over-month change at the end of ' . $monthEnd->format('F Y') . ': ' . ($change >= 0 ? '+' : '') . $this->num($change, 1) . '% (' . $before . ' to ' . $now . ').']);
     }
 
@@ -289,7 +318,8 @@ class RiskMetrics
         $years = $staff->avg(fn ($p) => $p['start']->diffInDays($this->period->to) / 365);
         $missing = $this->workforce->employedStaff($this->period->to)->count() - $staff->count();
 
-        return $this->value($years, $this->num($years, 1) . ' years (average of ' . $staff->count() . ' staff)', ['note' => $missing > 0 ? "{$missing} staff have no hire date and are left out." : null]);
+        return $this->value($years, $this->num($years, 1) . ' years (average of ' . $staff->count() . ' staff)',
+            ['note' => $missing > 0 ? "{$missing} staff have no hire date and are left out." : null, 'working' => 'Average of ' . $staff->count() . ' staff, each (assessment date − hire date) ÷ 365 = ' . $this->num($years, 1) . ' years']);
     }
 
     // ── HR ratio, hours, attendance ─────────────────────────────────────
@@ -318,7 +348,7 @@ class RiskMetrics
         $ratio = $hr / $all * 100;
 
         return $this->value($ratio, $this->num($ratio, 2) . " ({$hr} HR full-time equivalent" . ($hr === 1 ? '' : 's') . " per 100 of {$all} employees)",
-            ['note' => 'Each person counts as one full-time equivalent: no part-time data is held.']);
+            ['note' => 'Each person counts as one full-time equivalent: no part-time data is held.', 'working' => "{$hr} ÷ {$all} × 100 = " . $this->num($ratio, 2)]);
     }
 
     /** The raw attendance and leave figures of everyone employed at the end of the period. @return Collection<int, array> */
@@ -348,7 +378,7 @@ class RiskMetrics
         }
         $hours = $rows->sum('normal_hours');
 
-        return $this->value($hours, number_format($hours, 0) . ' h across ' . $rows->count() . ' staff');
+        return $this->value($hours, number_format($hours, 0) . ' h across ' . $rows->count() . ' staff', ['working' => 'Normal hours of ' . $rows->count() . ' staff added up = ' . number_format($hours, 0) . ' h']);
     }
 
     private function absenteeism(): array
@@ -360,7 +390,8 @@ class RiskMetrics
         }
         $rate = $rows->sum('absent_days') / $scheduled * 100;
 
-        return $this->value($rate, $this->pct($rate) . ' (' . $this->num($rows->sum('absent_days')) . ' of ' . $this->num($scheduled) . ' scheduled days)', ['note' => $this->attendanceCoverage($rows)]);
+        return $this->value($rate, $this->pct($rate) . ' (' . $this->num($rows->sum('absent_days')) . ' of ' . $this->num($scheduled) . ' scheduled days)',
+            ['note' => $this->attendanceCoverage($rows), 'working' => $this->num($rows->sum('absent_days')) . ' ÷ ' . $this->num($scheduled) . ' × 100 = ' . $this->pct($rate)]);
     }
 
     private function overtimeHours(): array
@@ -373,7 +404,8 @@ class RiskMetrics
         $normal = $rows->sum('normal_hours');
         $rate = $overtime / $normal * 100;
 
-        return $this->value($rate, $this->pct($rate) . ' (' . $this->num($overtime) . ' overtime h of ' . number_format($normal, 0) . ' normal h)', ['note' => $this->attendanceCoverage($rows)]);
+        return $this->value($rate, $this->pct($rate) . ' (' . $this->num($overtime) . ' overtime h of ' . number_format($normal, 0) . ' normal h)',
+            ['note' => $this->attendanceCoverage($rows), 'working' => $this->num($overtime) . ' ÷ ' . number_format($normal, 0) . ' × 100 = ' . $this->pct($rate)]);
     }
 
     private function capacity(): array
@@ -384,7 +416,8 @@ class RiskMetrics
         }
         $rate = $rows->sum('worked_hours') / $rows->sum('normal_hours') * 100;
 
-        return $this->value($rate, $this->pct($rate) . ' (' . number_format($rows->sum('worked_hours'), 0) . ' h worked of ' . number_format($rows->sum('normal_hours'), 0) . ' h)', ['note' => $this->attendanceCoverage($rows)]);
+        return $this->value($rate, $this->pct($rate) . ' (' . number_format($rows->sum('worked_hours'), 0) . ' h worked of ' . number_format($rows->sum('normal_hours'), 0) . ' h)',
+            ['note' => $this->attendanceCoverage($rows), 'working' => number_format($rows->sum('worked_hours'), 0) . ' ÷ ' . number_format($rows->sum('normal_hours'), 0) . ' × 100 = ' . $this->pct($rate)]);
     }
 
     private function attendanceCoverage(Collection $rows): string
@@ -402,7 +435,8 @@ class RiskMetrics
         }
         $rate = $rows->sum('leave_taken') / $rows->sum('leave_allocated') * 100;
 
-        return $this->value($rate, $this->pct($rate) . ' (' . $this->num($rows->sum('leave_taken'), 2) . ' of ' . $this->num($rows->sum('leave_allocated'), 2) . ' days, ' . $this->period->to->year . ')');
+        return $this->value($rate, $this->pct($rate) . ' (' . $this->num($rows->sum('leave_taken'), 2) . ' of ' . $this->num($rows->sum('leave_allocated'), 2) . ' days, ' . $this->period->to->year . ')',
+            ['working' => $this->num($rows->sum('leave_taken'), 2) . ' ÷ ' . $this->num($rows->sum('leave_allocated'), 2) . ' × 100 = ' . $this->pct($rate)]);
     }
 
     /** The newest active contract's basic salary of each person employed at the end of the period. @return array<int, float> */
@@ -439,7 +473,8 @@ class RiskMetrics
         $missing = $this->figures()->count() - $rows->count();
 
         return $this->value($percent, 'KES ' . number_format($liability, 0) . ' (' . $this->pct($percent) . ' of annual payroll of KES ' . number_format($annualPayroll, 0) . ')',
-            ['note' => 'Unused days × (monthly basic ÷ ' . $daysInMonth . ' days in the month). ' . ($missing > 0 ? "{$missing} staff with no contract salary or no leave allocation are left out." : '')]);
+            ['note' => 'Unused days × (monthly basic ÷ ' . $daysInMonth . ' days in the month). ' . ($missing > 0 ? "{$missing} staff with no contract salary or no leave allocation are left out." : ''),
+                'working' => 'Unused leave days × daily rate = KES ' . number_format($liability, 0) . ', ÷ annual payroll KES ' . number_format($annualPayroll, 0) . ' × 100 = ' . $this->pct($percent)]);
     }
 
     // ── money: payroll and the finance inputs ───────────────────────────
@@ -461,43 +496,95 @@ class RiskMetrics
         return $this->memo['finance'] ??= $this->finance->forPeriod($this->period);
     }
 
-    private function revenuePerEmployee(): array
+    /**
+     * Income for the months of the period: the commission the Returns module records, and for a month where a figure is typed under Finance
+     * Inputs, that figure instead.
+     *
+     * @return array{total: float, from_returns: float, typed_months: int}|null null when neither the system nor Finance Inputs has income for any month
+     */
+    private function revenue(): ?array
     {
-        $revenue = RiskFinance::sum($this->finance(), 'gross_revenue');
-        $hc = $this->headcount();
-        if ($revenue === null || $hc['avg'] <= 0) {
-            return $this->needs('Gross revenue is entered under Finance Inputs for the months of the period.');
-        }
+        return $this->memo['revenue'] ??= (function () {
+            $typed = $this->finance()->map(fn ($row) => $row->gross_revenue)->filter(fn ($value) => $value !== null);
+            $pulled = $this->sources->commissionByMonth($this->period->from->startOfMonth(), $this->period->to);
+            $total = 0.0;
+            $fromReturns = 0.0;
+            foreach (array_unique(array_merge($typed->keys()->all(), array_keys($pulled))) as $month) {
+                if ($typed->has($month)) {
+                    $total += (float) $typed[$month];
+                } else {
+                    $total += $pulled[$month];
+                    $fromReturns += $pulled[$month];
+                }
+            }
 
-        return $this->value($revenue / $hc['avg'], 'KES ' . number_format($revenue / $hc['avg'], 0) . ' (revenue KES ' . number_format($revenue, 0) . ' over an average headcount of ' . $this->num($hc['avg']) . ')');
+            return $total > 0 || $typed->isNotEmpty() ? ['total' => $total, 'from_returns' => $fromReturns, 'typed_months' => $typed->count()] : null;
+        })();
     }
 
-    /** Total human capital expenses: the figure entered, or payroll gross pay plus health and WIBA premiums plus training costs. */
-    private function humanCapitalExpenses(): ?float
+    private function revenueNote(array $revenue): string
     {
-        $entered = RiskFinance::sum($this->finance(), 'human_capital_expenses');
-        if ($entered !== null) {
-            return $entered;
-        }
-        $payroll = $this->grossPayroll();
-        if ($payroll === null) {
-            return null;
+        $note = 'Income is the commission on approved and paid returns from the Returns module (master returns left out)';
+
+        return $note . ($revenue['typed_months'] > 0 ? ', except for ' . $revenue['typed_months'] . ' month(s) where a figure was typed under Finance Inputs instead.' : '.');
+    }
+
+    private function revenuePerEmployee(): array
+    {
+        $revenue = $this->revenue();
+        $hc = $this->headcount();
+        if ($revenue === null || $hc['avg'] <= 0) {
+            return $this->needs('The Returns module has recorded no commission for these months, and no income is typed under Finance Inputs.');
         }
 
-        return $payroll + (RiskFinance::sum($this->finance(), 'health_insurance_premiums') ?? 0) + (RiskFinance::sum($this->finance(), 'wiba_premiums') ?? 0) + (RiskFinance::sum($this->finance(), 'training_costs') ?? 0);
+        return $this->value($revenue['total'] / $hc['avg'], 'KES ' . number_format($revenue['total'] / $hc['avg'], 0) . ' (income KES ' . number_format($revenue['total'], 0) . ' over an average headcount of ' . $this->num($hc['avg']) . ')',
+            ['note' => $this->revenueNote($revenue), 'working' => 'KES ' . number_format($revenue['total'], 0) . ' ÷ ' . $this->num($hc['avg']) . ' = KES ' . number_format($revenue['total'] / $hc['avg'], 0)]);
+    }
+
+    /**
+     * Total human capital expenses for the months of the period. The figure typed under Finance Inputs when there is one; otherwise payroll's gross pay
+     * plus the employer's NSSF, Housing Levy and NITA (worked out from payroll), plus the premiums and training costs typed under Finance Inputs.
+     *
+     * @return array{total: float, entered: bool, note: string}|null
+     */
+    private function humanCapital(): ?array
+    {
+        return $this->memo['humanCapital'] ??= (function () {
+            $entered = RiskFinance::sum($this->finance(), 'human_capital_expenses');
+            if ($entered !== null) {
+                return ['total' => $entered, 'entered' => true, 'note' => 'Human capital expenses are the figure typed under Finance Inputs.'];
+            }
+            $costs = $this->sources->staffCosts($this->period->from->startOfMonth(), $this->period->to);
+            if ($costs === null) {
+                return null;
+            }
+            $premiums = (RiskFinance::sum($this->finance(), 'health_insurance_premiums') ?? 0) + (RiskFinance::sum($this->finance(), 'wiba_premiums') ?? 0);
+            $training = RiskFinance::sum($this->finance(), 'training_costs') ?? 0;
+            $kes = fn (float $amount) => 'KES ' . number_format($amount, 0);
+
+            return ['total' => $costs['total'] + $premiums + $training, 'entered' => false,
+                'note' => 'Human capital expenses: gross pay ' . $kes($costs['gross']) . ' + employer NSSF ' . $kes($costs['employer_nssf']) . ' + employer Housing Levy ' . $kes($costs['employer_housing_levy'])
+                    . ' + NITA ' . $kes($costs['nita']) . ' (all from payroll)' . ($premiums > 0 ? ' + premiums ' . $kes($premiums) : '') . ($training > 0 ? ' + training ' . $kes($training) : '')
+                    . ' (typed under Finance Inputs).'];
+        })();
     }
 
     private function hcRoi(): array
     {
-        $revenue = RiskFinance::sum($this->finance(), 'gross_revenue');
+        $revenue = $this->revenue();
         $opex = RiskFinance::sum($this->finance(), 'total_operating_expenses');
-        $hce = $this->humanCapitalExpenses();
-        if ($revenue === null || $opex === null || $hce === null || $hce <= 0) {
-            return $this->needs('Gross revenue and total operating expenses are entered under Finance Inputs, and payroll for the period is needed for the human capital expenses.');
+        $hce = $this->humanCapital();
+        if ($opex === null) {
+            return $this->needs('Total operating expenses are typed under Finance Inputs, because the system does not record the company\'s expenses (the accounts ledger has expense accounts, but nothing is posted to them).');
         }
-        $roi = ($revenue - ($opex - $hce)) / $hce;
+        if ($revenue === null || $hce === null || $hce['total'] <= 0) {
+            return $this->needs('Needs income (from the Returns module, or typed under Finance Inputs) and payroll for the period, for the human capital expenses.');
+        }
+        $roi = ($revenue['total'] - ($opex - $hce['total'])) / $hce['total'];
 
-        return $this->value($roi, $this->num($roi, 2) . ' (revenue KES ' . number_format($revenue, 0) . ', operating expenses KES ' . number_format($opex, 0) . ', human capital expenses KES ' . number_format($hce, 0) . ')');
+        return $this->value($roi, $this->num($roi, 2) . ' (income KES ' . number_format($revenue['total'], 0) . ', operating expenses KES ' . number_format($opex, 0) . ', human capital expenses KES ' . number_format($hce['total'], 0) . ')',
+            ['note' => $this->revenueNote($revenue) . ' ' . $hce['note'],
+                'working' => '(' . number_format($revenue['total'], 0) . ' − (' . number_format($opex, 0) . ' − ' . number_format($hce['total'], 0) . ')) ÷ ' . number_format($hce['total'], 0) . ' = ' . $this->num($roi, 2)]);
     }
 
     private function hrCost(): array
@@ -512,7 +599,9 @@ class RiskMetrics
         $perHead = ($salaries + ($operating ?? 0)) / $hc['avg'] * $this->period->annualFactor();
 
         return $this->value($perHead, 'KES ' . number_format($perHead, 0) . ' per employee, annualised',
-            ['note' => $operating === null ? 'HR operating expenses are not entered under Finance Inputs: only HR salaries are counted.' : null]);
+            ['working' => '(HR salaries KES ' . number_format($salaries, 0) . ' + HR expenses KES ' . number_format($operating ?? 0, 0) . ') ÷ ' . $this->num($hc['avg']) . ' staff'
+                . ($this->period->annualFactor() > 1 ? ' × ' . $this->num($this->period->annualFactor(), 2) . ' for a year' : '') . ' = KES ' . number_format($perHead, 0),
+                'note' => $operating === null ? 'HR operating expenses are typed under Finance Inputs (the system does not record the company\'s expenses) and none are typed: only HR salaries, from payroll, are counted.' : null]);
     }
 
     private function healthCost(): array
@@ -520,11 +609,12 @@ class RiskMetrics
         $premiums = (RiskFinance::sum($this->finance(), 'health_insurance_premiums') ?? 0) + (RiskFinance::sum($this->finance(), 'wiba_premiums') ?? 0);
         $covered = $this->finance()->pluck('employees_covered')->filter()->last();
         if ($premiums <= 0 || !$covered) {
-            return $this->needs('Premiums and the number of employees covered are entered under Finance Inputs.');
+            return $this->needs('Premiums and the number of employees covered are typed under Finance Inputs: no insurance policy or premium is recorded anywhere in the system.');
         }
         $perHead = $premiums / $covered * $this->period->annualFactor();
 
-        return $this->value($perHead, 'KES ' . number_format($perHead, 0) . ' per covered employee, annualised (' . $covered . ' covered)');
+        return $this->value($perHead, 'KES ' . number_format($perHead, 0) . ' per covered employee, annualised (' . $covered . ' covered)',
+            ['working' => 'KES ' . number_format($premiums, 0) . ' ÷ ' . $covered . ' covered' . ($this->period->annualFactor() > 1 ? ' × ' . $this->num($this->period->annualFactor(), 2) . ' for a year' : '') . ' = KES ' . number_format($perHead, 0)]);
     }
 
     private function trainingSpend(): array
@@ -532,11 +622,12 @@ class RiskMetrics
         $cost = RiskFinance::sum($this->finance(), 'training_costs');
         $hc = $this->headcount();
         if ($cost === null || $hc['avg'] <= 0) {
-            return $this->needs('Training costs are entered under Finance Inputs for the months of the period.');
+            return $this->needs('Training costs are typed under Finance Inputs: training sessions are recorded, but what each one cost is not.');
         }
         $perHead = $cost / $hc['avg'] * $this->period->annualFactor();
 
-        return $this->value($perHead, 'KES ' . number_format($perHead, 0) . ' per employee, annualised (training costs KES ' . number_format($cost, 0) . ')');
+        return $this->value($perHead, 'KES ' . number_format($perHead, 0) . ' per employee, annualised (training costs KES ' . number_format($cost, 0) . ')',
+            ['working' => 'KES ' . number_format($cost, 0) . ' ÷ ' . $this->num($hc['avg']) . ' staff' . ($this->period->annualFactor() > 1 ? ' × ' . $this->num($this->period->annualFactor(), 2) . ' for a year' : '') . ' = KES ' . number_format($perHead, 0)]);
     }
 
     private function trainingRoi(): array
@@ -544,11 +635,12 @@ class RiskMetrics
         $cost = RiskFinance::sum($this->finance(), 'training_costs');
         $benefit = RiskFinance::sum($this->finance(), 'training_benefits');
         if ($cost === null || $cost <= 0 || $benefit === null) {
-            return $this->needs('Training costs and the financial benefits of training are entered under Finance Inputs.');
+            return $this->needs('Training costs and the financial benefits of training are typed under Finance Inputs. The benefit is a judgement, not something the system records, so this stays "Needs data" until it is typed.');
         }
         $roi = ($benefit - $cost) / $cost * 100;
 
-        return $this->value($roi, $this->pct($roi) . ' (benefits KES ' . number_format($benefit, 0) . ', cost KES ' . number_format($cost, 0) . ')');
+        return $this->value($roi, $this->pct($roi) . ' (benefits KES ' . number_format($benefit, 0) . ', cost KES ' . number_format($cost, 0) . ')',
+            ['working' => '(' . number_format($benefit, 0) . ' − ' . number_format($cost, 0) . ') ÷ ' . number_format($cost, 0) . ' × 100 = ' . $this->pct($roi)]);
     }
 
     private function costPerHire(): array
@@ -556,20 +648,29 @@ class RiskMetrics
         $hires = $this->hired();
         $cost = (RiskFinance::sum($this->finance(), 'recruitment_internal') ?? 0) + (RiskFinance::sum($this->finance(), 'recruitment_external') ?? 0);
         if ($hires->isEmpty() || $cost <= 0) {
-            return $this->needs('Recruitment costs are entered under Finance Inputs, and someone was hired in the period.');
+            return $this->needs('Recruitment costs are typed under Finance Inputs, because the system has no recruitment record to read them from, and someone must have been hired in the period.');
         }
-        $salaries = [];
-        foreach (DB::table('sys_hr_employee_contracts')->whereIn('staff_id', $hires->pluck('id')->all())->where('current_status_id', 5)->orderByDesc('date_start')->get(['staff_id', 'basic_salary']) as $row) {
-            $salaries[(int) $row->staff_id] ??= (float) $row->basic_salary;
+        $contracts = [];
+        foreach (DB::table('sys_hr_employee_contracts')->whereIn('staff_id', $hires->pluck('id')->all())->where('current_status_id', 5)->orderByDesc('date_start')->get(['id', 'staff_id', 'basic_salary']) as $row) {
+            $contracts[(int) $row->staff_id] ??= $row;
         }
+        $basics = [];
+        foreach ($contracts as $row) {
+            $basics[(int) $row->id] = (float) $row->basic_salary;
+        }
+        $salaries = array_filter($this->contractGross->monthly($basics), fn (float $gross) => $gross > 0);
         if (!$salaries) {
             return $this->needs('The new hires have no contract salary on record to compare the cost with.');
         }
         $perHire = $cost / $hires->count();
         $annual = array_sum($salaries) / count($salaries) * 12;
         $share = $perHire / $annual * 100;
+        $without = $hires->count() - count($salaries);
 
-        return $this->value($share, $this->pct($share) . ' of annual salary (KES ' . number_format($perHire, 0) . ' per hire, ' . $hires->count() . ' hires)');
+        return $this->value($share, $this->pct($share) . ' of gross annual salary (KES ' . number_format($perHire, 0) . ' per hire, ' . $hires->count() . ' hires; average gross salary KES ' . number_format($annual, 0) . ' a year)',
+            ['working' => 'KES ' . number_format($cost, 0) . ' ÷ ' . $hires->count() . ' hires = KES ' . number_format($perHire, 0) . ' each, ÷ yearly gross salary KES ' . number_format($annual, 0) . ' × 100 = ' . $this->pct($share),
+                'note' => 'Gross salary is each new hire\'s basic salary plus the earnings paid every month, from the contract and those paid to all staff, × 12. One-off items are left out.'
+                . ($without > 0 ? " {$without} of the {$hires->count()} new hires have no contract salary and are left out of the average." : '')]);
     }
 
     // ── the data behind each figure ─────────────────────────────────────
@@ -595,7 +696,7 @@ class RiskMetrics
 
         $out = match ($key) {
             'turnover', 'retention' => [
-                'intro' => 'The people who left between ' . $period->label() . '. Dates marked "estimate" are worked out from the last payslip or contract end and need confirming under Exit Dates.',
+                'intro' => 'The people who left between ' . $period->label() . '. Dates marked "estimate" are worked out from the last payslip or contract end; recording a past exit in Employee Termination replaces one.',
                 'columns' => array_merge($base, ['Left on', 'Date from']),
                 'rows' => $people($this->leavers(), fn ($p) => [$date($p['end']), $p['end_source'] === Workforce::SOURCE_RECORDED ? 'recorded' : 'estimate: ' . $p['end_source']]),
             ],
@@ -673,7 +774,8 @@ class RiskMetrics
         $leavers = $this->workforce->all()->filter(fn ($p) => $p['left']);
         $estimated = $leavers->filter(fn ($p) => $p['end'] !== null && $p['end_source'] !== Workforce::SOURCE_RECORDED)->count();
         $unknown = $leavers->filter(fn ($p) => $p['end'] === null)->count();
-        $items[] = ['label' => 'Exit dates', 'level' => ($estimated || $unknown) ? 'warning' : 'ok', 'where' => 'risk.exits',
+        $items[] = ['label' => 'Exit dates', 'level' => ($estimated || $unknown) ? 'warning' : 'ok', 'where' => null,
+            'url' => ($estimated || $unknown) && \Illuminate\Support\Facades\Route::has('employee.termination.create') ? route('employee.termination.create', ['past' => 1]) : null,
             'detail' => $leavers->isEmpty() ? 'No one is marked as having left.' : "{$leavers->count()} staff marked Terminated: " . ($leavers->count() - $estimated - $unknown) . " with a recorded exit date, {$estimated} estimated from the last payslip or contract end, {$unknown} with none."];
 
         $withAttendance = $this->figures()->filter(fn ($f) => $f['has_attendance'])->count();
@@ -688,9 +790,15 @@ class RiskMetrics
         $items[] = ['label' => 'Contract salaries', 'level' => $salaries < $employed->count() ? 'info' : 'ok', 'where' => null,
             'detail' => "{$salaries} of {$employed->count()} staff employed have an active contract with a salary (used for leave liability)."];
 
+        $commission = count($this->sources->commissionByMonth($this->period->from->startOfMonth(), $this->period->to));
+        $items[] = ['label' => 'Income and staff costs', 'level' => $commission === 0 && $this->revenue() === null ? 'warning' : 'ok', 'where' => null,
+            'detail' => $commission === 0 && $this->revenue() === null
+                ? 'The Returns module has recorded no commission for these months, so income-based figures stay "Needs data". Staff costs come from payroll.'
+                : 'Income is read from the Returns module (' . $commission . ' month(s) with commission) and staff costs from payroll: nothing to type.'];
+
         $months = $this->finance()->count();
         $items[] = ['label' => 'Finance inputs', 'level' => $months === 0 ? 'warning' : 'ok', 'where' => 'risk.finance',
-            'detail' => $months === 0 ? 'No finance figures are entered for the months of the period: revenue, HC-ROI, training and health costs and cost per hire stay "Needs data".' : "{$months} month(s) of finance figures are entered."];
+            'detail' => $months === 0 ? 'Nothing is typed under Finance Inputs for these months. The system holds no company expenses, premiums, training or recruitment costs, so HC-ROI, health care cost, training spend and ROI and cost per hire stay "Needs data" until they are typed.' : "{$months} month(s) of figures are typed under Finance Inputs (the ones the system cannot supply)."];
 
         return $items;
     }

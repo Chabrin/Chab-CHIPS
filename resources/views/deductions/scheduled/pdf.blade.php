@@ -101,6 +101,8 @@
 <h2>Signed consent form</h2>
 @if($deduction->hasConsent())
     <p>{{ $deduction->consent_name }}, added {{ $deduction->consent_at?->format('d M Y H:i') }}{{ $deduction->consenter ? ' by ' . $deduction->consenter->name : '' }}.</p>
+@elseif($deduction->consent_at)
+    <p>The staff member's declaration when applying for the salary advance, on {{ $deduction->consent_at->format('d M Y H:i') }}, stands as their consent.</p>
 @else
     <p class="muted">No signed consent form has been added.</p>
 @endif

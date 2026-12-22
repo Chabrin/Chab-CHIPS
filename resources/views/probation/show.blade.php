@@ -4,13 +4,22 @@
     use App\Services\ProbationReviews as Probation;
     $outcome = $review?->outcome;
     $isOpen = !$outcome;
-    $decidable = $isOpen && $state['meeting_at'] !== null && in_array($state['stage'], [Probation::STAGE_MEETING_HELD, Probation::STAGE_OVERDUE], true);
+    // The decision waits for HR to record that the meeting really took place (see the meeting step on the right)
+    $held = $state['held_at'] !== null;
+    // Started: the planned time has come, not just the day (a meeting at 15:40 is not due at 15:39)
+    $started = $state['meeting_at'] !== null && $state['meeting_at']->lte(\Carbon\CarbonImmutable::now());
+    $decidable = $isOpen && $held;
+    $minutesDocument = $review?->meeting_minutes_document_id ? $documents->firstWhere('id', $review->meeting_minutes_document_id) : null;
     $profileUrl = route('staff.show', \Illuminate\Support\Facades\Crypt::encrypt($staff->id));
     $months = (int) $contract->probation_months;
     $room = max(0, $maxTotal - $months);
     $allowed = min($maxStep, $room);
     $pane = old('pane', $errors->hasAny(['months', 'agreement']) ? 'extend' : ($errors->hasAny(['reasons', 'notice_date', 'response', 'letter']) ? 'terminate' : 'confirm'));
-    $chosen = collect(old('attendees', $review?->meeting_attendees ? array_column($review->meeting_attendees, 'staff_id') : $defaultAttendees))->map(fn ($id) => (int) $id)->all();
+    $invited = $review?->meeting_attendees ? array_column($review->meeting_attendees, 'staff_id') : $defaultAttendees;
+    // The two forms that pick people share a field name, so what was typed in one is not copied into the other after an error
+    $chosen = collect(old('pane') === 'held' ? $invited : old('attendees', $invited))->map(fn ($id) => (int) $id)->all();
+    $heldChosen = collect(old('pane') === 'held' ? old('attendees', []) : $invited)->map(fn ($id) => (int) $id)->all();
+    $heldDefault = $state['meeting_at'] !== null && $started ? $state['meeting_at'] : $today;
     $fieldError = fn ($field) => $errors->first($field);
     $fileNote = 'A PDF or an image (PNG or JPG), up to 5 MB.';
 @endphp
@@ -42,16 +51,18 @@
                             <div class="alert alert-danger py-2"><strong>Probation ended on {{ $state['end']->format('d M Y') }} and no decision has been recorded.</strong> Record the outcome as soon as the review meeting has been held. HR is reminded every {{ config('probation.repeat_days') }} days until then.</div>
                         @elseif($state['stage'] === Probation::STAGE_NEEDS_MEETING)
                             <div class="alert alert-warning py-2"><strong>Schedule the review meeting.</strong> Probation ends on {{ $state['end']->format('d M Y') }}. The reminders continue until a meeting date is entered.</div>
+                        @elseif($state['stage'] === Probation::STAGE_MEETING_DUE)
+                            <div class="alert alert-warning py-2" id="meetingDueNotice"><strong>The review meeting was due on {{ $state['meeting_at']->format('d M Y \a\t H:i') }}.</strong> Record that it was held, with who attended and the minutes, or that it did not take place. The decision stays locked until then.</div>
                         @endif
 
                         <div class="row g-2">
                             @foreach([
-                                ['Contract started', $contract->date_start?->format('d M Y') ?? '-'],
+                                [$contract->date_start && $contract->date_start->copy()->startOfDay()->gt($today) ? 'Contract starts' : 'Contract started', $contract->date_start?->format('d M Y') ?? '-'],
                                 ['Probation period', $months ? $months . ($months === 1 ? ' month' : ' months') : '-'],
                                 ['Probation ends', $state['end']?->format('d M Y') ?? '-'],
                                 [$state['days_left'] !== null && $state['days_left'] < 0 ? 'Days over' : 'Days left', $state['days_left'] === null ? '-' : abs($state['days_left'])],
                                 ['Line manager', $manager?->full_names ?? 'None, so HR handles it'],
-                                ['Review meeting', $state['meeting_at']?->format('d M Y, H:i') ?? 'Not scheduled'],
+                                ['Review meeting', $held ? 'Held ' . $state['held_at']->format('d M Y, H:i') : ($state['meeting_at']?->format('d M Y, H:i') ?? 'Not scheduled')],
                             ] as [$label, $value])
                                 <div class="col-6 col-md-4 col-xl-2">
                                     <div class="border rounded p-2 h-100" style="background:#fff;color:#24352c;">
@@ -100,6 +111,9 @@
                         <div class="card-header card-no-border"><h5 class="mb-0">{{ $review?->meeting_at ? 'Move the review meeting' : 'Schedule the review meeting' }}</h5>
                             <small class="text-muted">Entering the date stops the reminders. Each attendee with a login is told in the bell.</small></div>
                         <div class="card-body">
+                            @if($held)
+                                <p class="text-muted mb-0" id="meetingLockedNote">The meeting was held on {{ $state['held_at']->format('d M Y') }} and has been recorded, so its date can no longer be moved. Record the decision on the right.</p>
+                            @else
                             <form method="POST" action="{{ route('probation.meeting', $encryptedId) }}">
                                 @csrf
                                 <div class="row g-2">
@@ -132,24 +146,88 @@
                                     <button type="submit" class="btn btn-primary">{{ $review?->meeting_at ? 'Move the meeting' : 'Set the meeting' }}</button>
                                 </div>
                             </form>
+                            @endif
                         </div>
                     </div>
                 </div>
 
                 <div class="col-lg-7">
                     <div class="card h-100">
-                        <div class="card-header card-no-border"><h5 class="mb-0">Record the decision</h5>
-                            <small class="text-muted">Recorded after the review meeting. Every decision needs your comments and the signed evaluation form.</small></div>
+                        <div class="card-header card-no-border"><h5 class="mb-0">Meeting and decision</h5>
+                            <small class="text-muted">First record that the review meeting took place, then the decision. Every decision needs your comments and the signed evaluation form.</small></div>
                         <div class="card-body">
                             @if(!$decidable)
-                                <div class="alert alert-secondary py-2 mb-0">
-                                    @if($state['meeting_at'] === null)
-                                        Enter the review meeting date first. The decision is recorded after the meeting.
-                                    @else
-                                        The review meeting is on {{ $state['meeting_at']->format('d M Y') }}. Record the decision on or after that day.
+                                @if($state['meeting_at'] === null)
+                                    <div class="alert alert-secondary py-2 mb-0">Enter the review meeting date first. The meeting is recorded, and then the decision made, after it.</div>
+                                @elseif(!$started)
+                                    <div class="alert alert-secondary py-2 mb-0" id="meetingNotYet">The review meeting is on {{ $state['meeting_at']->format('d M Y \a\t H:i') }}. Once it has taken place, record here that it was held: who attended, and the minutes. Then the decision unlocks.</div>
+                                @else
+                                    <div class="alert alert-warning py-2">The meeting was planned for {{ $state['meeting_at']->format('d M Y \a\t H:i') }}. Record what really happened. The decision stays locked until you do.</div>
+                                    <form method="POST" action="{{ route('probation.meeting-held', $encryptedId) }}" enctype="multipart/form-data" id="meetingHeldForm">
+                                        @csrf
+                                        <input type="hidden" name="pane" value="held">
+                                        <div class="row g-2">
+                                            <div class="col-7">
+                                                <label class="form-label" for="held_date">Date it took place</label>
+                                                <input type="date" class="form-control @if($fieldError('held_date') || $fieldError('held_at')) is-invalid @endif" id="held_date" name="held_date" max="{{ $today->format('Y-m-d') }}" value="{{ old('held_date', $heldDefault->format('Y-m-d')) }}" required>
+                                            </div>
+                                            <div class="col-5">
+                                                <label class="form-label" for="held_time">Time</label>
+                                                <input type="time" class="form-control @if($fieldError('held_time')) is-invalid @endif" id="held_time" name="held_time" value="{{ old('held_time', $state['meeting_at']->format('H:i')) }}" required>
+                                            </div>
+                                            <div class="col-12">
+                                                <label class="form-label" for="heldAttendees">Who attended</label>
+                                                <select class="form-select @if($fieldError('attendees')) is-invalid @endif" id="heldAttendees" name="attendees[]" multiple required>
+                                                    @foreach($attendeeChoices as $choice)
+                                                        <option value="{{ $choice->id }}" @selected(in_array((int) $choice->id, $heldChosen, true))>{{ $choice->full_names }} ({{ $choice->staff_number }})</option>
+                                                    @endforeach
+                                                </select>
+                                                <small class="text-muted">The people invited are listed. Take off anyone who did not come, and add anyone else who did. {{ $staff->full_names }} has to be there for the meeting to count.</small>
+                                            </div>
+                                            <div class="col-12">
+                                                <label class="form-label" for="held_minutes">Minutes, or an attendance sheet signed by those who attended</label>
+                                                <input type="file" class="form-control @if($fieldError('minutes')) is-invalid @endif" id="held_minutes" name="minutes" accept=".pdf,.png,.jpg,.jpeg" required>
+                                                <small class="text-muted">{{ $fileNote }}</small>
+                                            </div>
+                                            <div class="col-12">
+                                                <label class="form-label" for="held_notes">Notes <span class="text-muted small">- optional</span></label>
+                                                <textarea class="form-control" id="held_notes" name="notes" rows="2" maxlength="2000">{{ old('pane') === 'held' ? old('notes') : '' }}</textarea>
+                                            </div>
+                                            <div class="col-12">
+                                                <div class="form-check">
+                                                    <input class="form-check-input @if($fieldError('confirmed')) is-invalid @endif" type="checkbox" id="held_confirmed" name="confirmed" value="1" required @checked(old('pane') === 'held' && old('confirmed'))>
+                                                    <label class="form-check-label" for="held_confirmed">I confirm the review meeting took place with the people listed.</label>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        @foreach(['held_date', 'held_time', 'held_at', 'attendees', 'minutes', 'confirmed', 'notes'] as $field)
+                                            @if($fieldError($field))<div class="text-danger small mt-2">{{ $fieldError($field) }}</div>@endif
+                                        @endforeach
+                                        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-3">
+                                            <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="collapse" data-bs-target="#meetingNotHeldBox" id="meetingNotHeldToggle">The meeting did not take place</button>
+                                            <button type="submit" class="btn btn-primary">Record the meeting as held</button>
+                                        </div>
+                                    </form>
+                                    <div class="collapse mt-3 {{ $errors->has('reason') ? 'show' : '' }}" id="meetingNotHeldBox">
+                                        <form method="POST" action="{{ route('probation.meeting-not-held', $encryptedId) }}" class="border rounded p-3" onsubmit="return confirm('Record that the meeting did not take place? The date is cleared and a new one has to be set.')">
+                                            @csrf
+                                            <label class="form-label" for="not_held_reason">Why did it not take place?</label>
+                                            <textarea class="form-control @if($fieldError('reason')) is-invalid @endif" id="not_held_reason" name="reason" rows="2" minlength="5" maxlength="2000" required>{{ old('reason') }}</textarea>
+                                            @if($fieldError('reason'))<div class="text-danger small mt-1">{{ $fieldError('reason') }}</div>@endif
+                                            <small class="text-muted d-block mt-1">The date is cleared and you set a new one. The history keeps what was planned and why it did not happen.</small>
+                                            <div class="d-flex justify-content-end mt-2"><button type="submit" class="btn btn-danger btn-sm">Record that it did not take place</button></div>
+                                        </form>
+                                    </div>
+                                @endif
+                            @else
+                                <div class="alert alert-success py-2" id="meetingHeldSummary">
+                                    <strong>Meeting held on {{ $state['held_at']->format('d M Y \a\t H:i') }}.</strong>
+                                    Attended: {{ implode(', ', array_column((array) $review->meeting_held_attendees, 'name')) }}.
+                                    Recorded by {{ $review->heldBy?->name ?? 'unknown' }} on {{ $review->meeting_held_recorded_at?->format('d M Y') }}.
+                                    @if($minutesDocument && $canOpenDocuments)
+                                        <a href="{{ route('documents.view', $minutesDocument->id) }}" target="_blank" class="alert-link">View the minutes</a>
                                     @endif
                                 </div>
-                            @else
                                 <ul class="nav nav-pills mb-3" role="tablist">
                                     @foreach(['confirm' => 'Confirm', 'extend' => 'Extend', 'terminate' => 'Terminate'] as $key => $label)
                                         <li class="nav-item" role="presentation">
@@ -255,7 +333,7 @@
                                 @endif
                             </div>
                         @empty
-                            <p class="text-muted mb-0">Nothing is attached yet. The signed evaluation form, the extension agreement and the letter appear here once a decision is recorded.</p>
+                            <p class="text-muted mb-0">Nothing is attached yet. The meeting minutes appear here once the meeting is recorded as held, and the signed evaluation form, the extension agreement and the letter once a decision is recorded.</p>
                         @endforelse
                     </div>
                 </div>
@@ -269,6 +347,8 @@
                                 <div class="small text-muted">{{ $event->created_at?->format('d M Y, H:i') }} &middot; {{ $event->user?->name ?? 'System' }}</div>
                                 <div>{{ $event->summary }}</div>
                                 @if(!empty($event->data['comments']))<div class="small text-muted" style="white-space:pre-line;">Comments: {{ $event->data['comments'] }}</div>@endif
+                                @if(!empty($event->data['reason']))<div class="small text-muted" style="white-space:pre-line;">Reason: {{ $event->data['reason'] }}</div>@endif
+                                @if(!empty($event->data['notes']))<div class="small text-muted" style="white-space:pre-line;">Notes: {{ $event->data['notes'] }}</div>@endif
                             </div>
                         @empty
                             <p class="text-muted mb-0">Nothing has happened yet. The reminders start {{ config('probation.reminder_lead_months') }} {{ config('probation.reminder_lead_months') == 1 ? 'month' : 'months' }} before probation ends{{ $state['starts_on'] ? ' (' . $state['starts_on']->format('d M Y') . ')' : '' }}.</p>
@@ -286,6 +366,7 @@
     (function () {
         if (window.jQuery && jQuery.fn.select2) {
             jQuery('#probationAttendees').select2({ width: '100%', placeholder: 'Choose who attends' });
+            jQuery('#heldAttendees').select2({ width: '100%', placeholder: 'Choose who attended' });
         }
     })();
 </script>

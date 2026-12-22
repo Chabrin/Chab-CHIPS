@@ -22,6 +22,9 @@
             </div>
         </div>
         <div class="card-body">
+            @if($case->current_step >= 11 || $case->closure)
+                @include('discipline_tracker.partials.file-checklist', ['case' => $case])
+            @endif
             @if($case->closure)
                 <!-- View Mode - Case Closed -->
                 <div class="alert alert-success mb-4">

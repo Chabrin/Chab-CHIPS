@@ -17,6 +17,17 @@ class PerformanceKpi extends Model
         static::observe(AuditLogsObserver::class);
     }
 
+    /**
+     * A criterion's weight is its share of the score in percent, so the switched-on criteria of a position have to add up to
+     * this before reviews are made from them (HR's requirements document, section 3.2).
+     */
+    public const WEIGHT_TOTAL = 100;
+
+    public static function weightsAddUp(float $total): bool
+    {
+        return abs($total - self::WEIGHT_TOTAL) < 0.005;
+    }
+
     protected $table = 'performance_kpis';
 
     protected $fillable = ['position_id', 'name', 'description', 'weight', 'sort_order', 'is_active', 'created_by'];

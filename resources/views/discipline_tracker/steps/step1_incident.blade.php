@@ -140,7 +140,7 @@
                         <div class="col-md-12">
                             <div class="list-group">
                                 @foreach($case->incidentReports->first()->documents as $document)
-                                    <a href="{{ asset('storage/' . $document->document_path) }}" 
+                                    <a href="{{ route('discipline.tracker.document', ['incident', $document->id]) }}" 
                                        target="_blank" 
                                        class="list-group-item list-group-item-action d-flex justify-content-between align-items-center">
                                         <div>

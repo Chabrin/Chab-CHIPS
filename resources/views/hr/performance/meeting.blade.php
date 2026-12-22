@@ -64,6 +64,14 @@
             return html;
         }
 
+        // HR's list of skill areas, ticked under "Skill gaps" so that the gaps can be counted across staff
+        function skillTicks(key) {
+            if (key !== 'skill_gaps' || !(page.skill_areas || []).length) return '';
+            return '<div class="d-flex flex-wrap gap-3 mt-2">' + page.skill_areas.map(function(skill, i) {
+                return '<div class="form-check"><input class="form-check-input pm-skill" type="checkbox" id="pmSkill' + i + '" value="' + esc(skill) + '"><label class="form-check-label small" for="pmSkill' + i + '">' + esc(skill) + '</label></div>';
+            }).join('') + '</div>';
+        }
+
         function recordHtml() {
             if (!page.actions.record || !page.meeting) return '';
             const sections = Object.keys(page.sections).map(function(key) {
@@ -72,7 +80,7 @@
                     ? '<div class="form-check mt-1"><input class="form-check-input" type="checkbox" id="pmApp_' + key + '"><label class="form-check-label" for="pmApp_' + key + '">Approved by the committee</label></div>'
                     : '';
                 return '<div class="mb-3"><label class="form-label" for="pmSec_' + key + '">' + esc(page.sections[key]) + (required ? ' <span class="text-danger">*</span>' : '') + '</label>'
-                    + '<textarea class="form-control" id="pmSec_' + key + '" rows="3" maxlength="4000"></textarea>' + approve + '</div>';
+                    + '<textarea class="form-control" id="pmSec_' + key + '" rows="3" maxlength="4000"></textarea>' + approve + skillTicks(key) + '</div>';
             }).join('');
             return '<div class="card mb-3"><div class="card-body" id="pmRecordBox">'
                 + '<h2 class="pr-h">' + PM.icon('fact_check') + 'Record the meeting</h2>'
@@ -141,7 +149,8 @@
                 sections[key] = { notes: $('#pmSec_' + key).val() || '', approved: $('#pmApp_' + key).is(':checked') ? 1 : 0 };
             });
             const box = $('#pmRecordBox');
-            post('/meeting/record', { attendance: PM.readAttendance(box), sections: sections, extras: PM.readExtras(box) }, 'The meeting is recorded.');
+            const skills = box.find('.pm-skill:checked').map(function() { return this.value; }).get();
+            post('/meeting/record', { attendance: PM.readAttendance(box), sections: sections, extras: PM.readExtras(box), skill_areas: skills }, 'The meeting is recorded.');
         });
 
         render();

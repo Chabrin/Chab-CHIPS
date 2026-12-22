@@ -11,6 +11,10 @@ class ProbationEvent extends Model
 
     public const MEETING_RESCHEDULED = 'meeting_rescheduled';
 
+    public const MEETING_HELD = 'meeting_held';
+
+    public const MEETING_NOT_HELD = 'meeting_not_held';
+
     public const EXTENDED = 'extended';
 
     public const CONFIRMED = 'confirmed';

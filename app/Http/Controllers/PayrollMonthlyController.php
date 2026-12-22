@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\BonusRequest;
 use App\Models\Contract;
 use App\Models\ContractChange;
 use App\Models\ContractElement;
@@ -181,6 +182,10 @@ class PayrollMonthlyController extends Controller
         $this->requirePermission('create_payroll_processing');
         $item = PayrollPeriodItem::findOrFail($itemId);
 
+        if (BonusRequest::fixesItem($item->id)) {
+            return $this->fail('This item comes from an approved bonus request. Cancel the request on the Bonus Requests page to take it off the payroll.');
+        }
+
         if ($locked = $this->lockedResponse(PayrollPeriod::findOrFail($item->period_id))) {
             return $locked;
         }
@@ -202,6 +207,10 @@ class PayrollMonthlyController extends Controller
     {
         $this->requirePermission('create_payroll_processing');
         $item = PayrollPeriodItem::findOrFail($itemId);
+
+        if (BonusRequest::fixesItem($item->id)) {
+            return $this->fail('This item comes from an approved bonus request. Cancel the request on the Bonus Requests page to take it off the payroll.');
+        }
 
         if ($locked = $this->lockedResponse(PayrollPeriod::findOrFail($item->period_id))) {
             return $locked;

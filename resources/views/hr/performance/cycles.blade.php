@@ -224,6 +224,12 @@
                 let html = '<p><strong>' + counts.reviews + '</strong> ' + (counts.reviews === 1 ? 'review' : 'reviews') + ' would be made: '
                     + counts.with_supervisor + ' start with a supervisor after the staff member, and ' + counts.straight_to_hr + ' go straight to HR. '
                     + '<span class="text-muted">' + counts.left_out + ' active staff are left out.</span></p>';
+                const wrong = res.weight_problems || [];
+                if (wrong.length) {
+                    html += '<div class="alert alert-danger py-2"><strong>Cannot publish yet.</strong> The weights of each position must total 100%: '
+                        + wrong.map(function(row) { return esc(row.position) + ' totals ' + esc(row.total) + '%'; }).join(', ')
+                        + '. <a href="{{ route('performance.kpis') }}">Change them on the KPIs page</a>.</div>';
+                }
                 const warnings = res.include.filter(function(row) { return row.route === 'hr' && row.reason !== 'no_boss_position' && row.reason !== 'no_position'; });
                 if (warnings.length) {
                     html += '<div class="alert alert-warning py-2">' + warnings.length + ' will go to HR because no supervisor could be used. '
@@ -239,7 +245,7 @@
                         + res.exclude.map(function(row) { return '<tr><td>' + esc(row.name) + '</td><td>' + esc(row.position) + '</td><td class="text-muted">' + esc(row.reason) + '</td></tr>'; }).join('') + '</tbody></table></div>';
                 }
                 $('#pcPreviewBody').html(html);
-                $('#pcPublish').prop('disabled', counts.reviews === 0);
+                $('#pcPublish').prop('disabled', counts.reviews === 0 || wrong.length > 0);
             }).fail(function(xhr) { $('#pcPreviewBody').html('<div class="text-danger">' + esc(message(xhr, 'The preview could not be made.')) + '</div>'); });
         });
 

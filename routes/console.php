@@ -35,6 +35,10 @@ Schedule::command('hr:check-expiring-disability-certificates')
 Schedule::command('hr:check-probation-reviews')
     ->dailyAt('08:00')->timezone('Africa/Nairobi')->withoutOverlapping();
 
+// Staff exits: switch off the login the day after the last working day, and tell HR once an exit is ready to complete (bell only)
+Schedule::command('hr:check-staff-exits')
+    ->dailyAt('00:30')->timezone('Africa/Nairobi')->withoutOverlapping();
+
 // Risk and Compliance: a bell alert for red metrics (HR Manager and Directors), and last month's figures saved once (bell only)
 Schedule::command('risk:check-metrics')
     ->dailyAt('07:30')->timezone('Africa/Nairobi')->withoutOverlapping();

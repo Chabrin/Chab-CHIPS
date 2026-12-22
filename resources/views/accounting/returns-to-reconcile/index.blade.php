@@ -96,17 +96,19 @@ $(document).ready(function () {
         if (row.needs_reconcile) {
             return '<span class="badge badge-light-warning">Needs reconcile (' + esc(row.late_count) + ', ' + money(row.late_total) + ')</span>';
         }
+        var older = row.older_count > 0 ? '<div class="mt-1"><span class="badge badge-light-info">Older expenses on the account (' + esc(row.older_count) + ', ' + money(row.older_total) + ')</span></div>' : '';
         if (row.reconciled) {
-            return '<span class="badge badge-light-success">Reconciled</span>';
+            return '<span class="badge badge-light-success">Reconciled</span>' + older;
         }
-        return '<span class="badge badge-light-primary">Ready</span>';
+        return '<span class="badge badge-light-primary">Ready</span>' + older;
     }
 
     // Each button sits in a span that carries the tooltip, because a disabled button does not show its own title
     function actionButtons(row) {
-        var reconcileOn = row.needs_reconcile && canReconcile;
+        // Reconcile is also open when older expenses are on the account, so they can be added to the return
+        var reconcileOn = (row.needs_reconcile || row.older_count > 0) && canReconcile;
         var voucherOn = !row.needs_reconcile && canCreateVoucher;
-        var reconcileWhy = !canReconcile ? 'You do not have permission to reconcile returns' : 'Nothing was posted to the client account after this return was generated';
+        var reconcileWhy = !canReconcile ? 'You do not have permission to reconcile returns' : 'Nothing was posted to the client account after this return was generated, and no older expense is waiting';
         var voucherWhy = row.needs_reconcile ? 'Reconcile this return first: expenses were posted after it was generated' : 'You do not have permission to create vouchers';
 
         var reconcileBtn = reconcileOn

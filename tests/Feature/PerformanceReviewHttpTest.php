@@ -110,6 +110,7 @@ class PerformanceReviewHttpTest extends TestCase
 
         $this->assertSame('Zone Manager', $positions[self::POS_FIELD_OFFICER]['reports_to']);
         $this->assertSame(2, $positions[self::POS_FIELD_OFFICER]['kpi_count']);
+        $this->assertEquals(100, $positions[self::POS_FIELD_OFFICER]['weight_total']);
         $this->assertSame(3, $positions[self::POS_FIELD_OFFICER]['staff_count'], 'the field officer who left is not counted');
         $this->assertNull($positions[self::POS_MD]['reports_to']);
         $this->assertFalse($positions->has(self::POS_LONE), 'a switched-off position is not offered');
@@ -125,12 +126,12 @@ class PerformanceReviewHttpTest extends TestCase
         $kpi = PerformanceKpi::firstOrFail();
         $this->assertSame('Attendance', $kpi->name);
         $this->assertSame(2.0, $kpi->weight);
-        $this->assertSame(10, $kpi->sort_order);
+        $this->assertSame(1, $kpi->sort_order, 'the first one is number 1');
         $this->assertTrue($kpi->is_active);
 
         $this->postJson(route('ajax.performance.kpis.store'), ['position_id' => self::POS_FIELD_OFFICER, 'name' => 'Teamwork'])->assertOk();
         $this->assertSame(1.0, PerformanceKpi::where('name', 'Teamwork')->value('weight'), 'weight defaults to 1');
-        $this->assertSame(20, (int) PerformanceKpi::where('name', 'Teamwork')->value('sort_order'), 'it goes last');
+        $this->assertSame(2, (int) PerformanceKpi::where('name', 'Teamwork')->value('sort_order'), 'it goes last');
     }
 
     public function test_a_criterion_needs_a_name_a_real_position_and_a_sensible_weight(): void
@@ -189,7 +190,7 @@ class PerformanceReviewHttpTest extends TestCase
 
     public function test_a_switched_off_criterion_is_not_in_the_next_cycle(): void
     {
-        [$attendance] = $this->criteria(3);
+        [$attendance] = $this->criteria(3, [['Attendance', 40], ['Quality of work', 100]]);
         $attendance->update(['is_active' => false]);
         app(PerformanceCycleService::class)->publish($this->draftCycle(), $this->hrUser());
 
@@ -224,6 +225,38 @@ class PerformanceReviewHttpTest extends TestCase
         $this->assertSame([true, true], array_column($res->json('kpis'), 'used'));
         $this->assertSame([false], array_column($this->getJson(route('ajax.performance.kpis.list', ['position_id' => 4]))->json('kpis'), 'used'));
         $this->getJson(route('ajax.performance.kpis.list'))->assertStatus(422);
+    }
+
+    public function test_criteria_added_without_an_order_are_numbered_1_2_3_and_a_typed_order_is_kept(): void
+    {
+        $this->asHr();
+        $add = fn (string $name, array $extra = []) => $this->postJson(route('ajax.performance.kpis.store'), ['position_id' => self::POS_FIELD_OFFICER, 'name' => $name, 'weight' => 10] + $extra)->assertOk();
+        $order = fn (string $name) => (int) PerformanceKpi::where('name', $name)->value('sort_order');
+
+        $add('One');
+        $add('Two');
+        $add('Three');
+        $this->assertSame([1, 2, 3], [$order('One'), $order('Two'), $order('Three')], 'no jumps of ten');
+
+        $add('Typed', ['sort_order' => 8]);
+        $add('After typed');
+        $this->assertSame(8, $order('Typed'), 'a number HR types is kept');
+        $this->assertSame(9, $order('After typed'), 'and the next one carries on from the highest');
+        $this->assertSame(['One', 'Two', 'Three', 'Typed', 'After typed'], PerformanceKpi::where('position_id', self::POS_FIELD_OFFICER)->ordered()->pluck('name')->all());
+    }
+
+    public function test_copied_criteria_carry_on_numbering_by_one_after_the_highest_on_the_position_they_go_to(): void
+    {
+        $this->criteria(3, [['Attendance', 2], ['Teamwork', 1], ['Quality of work', 1]]);
+        PerformanceKpi::where('position_id', 3)->update(['sort_order' => 0]);
+        PerformanceKpi::where('name', 'Attendance')->update(['sort_order' => 1]);
+        PerformanceKpi::where('name', 'Teamwork')->update(['sort_order' => 2]);
+        PerformanceKpi::where('name', 'Quality of work')->update(['sort_order' => 3]);
+        $this->asHr();
+
+        $this->postJson(route('ajax.performance.kpis.copy'), ['from_position_id' => 3, 'to_position_id' => 4])->assertOk()->assertJsonPath('copied', 3);
+
+        $this->assertSame([['Attendance', 1], ['Teamwork', 2], ['Quality of work', 3]], PerformanceKpi::where('position_id', 4)->ordered()->get()->map(fn ($kpi) => [$kpi->name, $kpi->sort_order])->all());
     }
 
     public function test_criteria_are_copied_between_positions_skipping_the_ones_already_there(): void

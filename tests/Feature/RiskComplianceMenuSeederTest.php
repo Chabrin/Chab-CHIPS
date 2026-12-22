@@ -94,8 +94,8 @@ class RiskComplianceMenuSeederTest extends TestCase
         $this->seed(RiskComplianceMenuSeeder::class);
 
         $pages = DB::table('cb_sub_modules')->where('module_id', $this->module()->id)->orderBy('order')->get();
-        $this->assertSame(['Risk Scorecard', 'Compliance Checklist', 'Targets and Definitions', 'Finance Inputs', 'Exit Dates'], $pages->pluck('sub_module_name')->all());
-        $this->assertSame(['/hr/risk-compliance', '/hr/risk-compliance/checklist', '/hr/risk-compliance/targets', '/hr/risk-compliance/finance', '/hr/risk-compliance/exits'], $pages->pluck('sub_module_url')->all());
+        $this->assertSame(['Risk Scorecard', 'Compliance Checklist', 'Targets and Definitions', 'Finance Inputs', 'Risk Committee'], $pages->pluck('sub_module_name')->all());
+        $this->assertSame(['/hr/risk-compliance', '/hr/risk-compliance/checklist', '/hr/risk-compliance/targets', '/hr/risk-compliance/finance', '/hr/risk-compliance/committee'], $pages->pluck('sub_module_url')->all());
         foreach ($pages as $page) {
             $this->assertEqualsCanonicalizing(
                 [$this->roleId('hr_manager'), $this->roleId('directors')],
@@ -155,7 +155,7 @@ class RiskComplianceMenuSeederTest extends TestCase
     {
         $this->assertSame(
             collect(RiskComplianceMenuSeeder::PAGES)->pluck(1)->all(),
-            [route('risk.scorecard', [], false), route('risk.checklist', [], false), route('risk.targets', [], false), route('risk.finance', [], false), route('risk.exits', [], false)]
+            [route('risk.scorecard', [], false), route('risk.checklist', [], false), route('risk.targets', [], false), route('risk.finance', [], false), route('risk.committee', [], false)]
         );
     }
 }

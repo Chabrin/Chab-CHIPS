@@ -8,6 +8,7 @@
     $periodUnit = old('period_unit', $contract?->period_unit ?: 'months');
     $dateEnd = old('date_end', $contract?->date_end?->format('Y-m-d'));
     $probationMonths = old('probation_months', $contract?->probation_months);
+    $probationMax = (int) config('probation.max_total_months', 12);
     $probationEnd = $contract?->probation_end?->format('Y-m-d');
 @endphp
 <div class="mb-3 col-6 {{ $openEnded ? 'd-none' : '' }}" data-end-date-field>
@@ -33,10 +34,11 @@
 <div class="mb-3 col-6">
     <label for="probation_months" class="form-label">Probation Period <span class="text-muted small">- optional</span></label>
     <div class="input-group">
-        <input type="number" class="form-control @error('probation_months') is-invalid @enderror" name="probation_months" id="probation_months" min="1" max="60" step="1" value="{{ $probationMonths }}" placeholder="e.g. 3">
+        <input type="number" class="form-control @error('probation_months') is-invalid @enderror" name="probation_months" id="probation_months" min="1" max="{{ $probationMax }}" step="1" value="{{ $probationMonths }}" placeholder="e.g. 3">
         <span class="input-group-text">months</span>
         @error('probation_months')<div class="invalid-feedback">{{ $message }}</div>@enderror
     </div>
+    <small class="text-muted">At most {{ $probationMax }} months, including any extension.</small>
     @if ($openEnded)
         <small class="text-muted">This contract has no end date. Only the probation period is recorded.</small>
     @endif

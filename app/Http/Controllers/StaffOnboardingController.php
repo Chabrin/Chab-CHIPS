@@ -2,13 +2,12 @@
 
 namespace App\Http\Controllers;
 
-use App\Mail\StaffOnboardingInvitationMail;
+use App\Jobs\SendStaffOnboardingInvitation;
 use App\Models\Bank;
 use App\Models\Staff;
 use App\Models\StaffOnboardingInvitation;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -47,17 +46,29 @@ class StaffOnboardingController extends Controller
         $data = $request->validate([
             'recipient_email' => 'required|email|max:255|same:recipient_email_confirmation',
             'recipient_email_confirmation' => 'required|email|max:255',
+        ], [
+            'recipient_email.required' => 'Enter the email address to send the link to.',
+            'recipient_email.email' => 'Enter a valid email address, for example name@example.com.',
+            'recipient_email.same' => 'The two email addresses do not match. Check the spelling and try again.',
+            'recipient_email_confirmation.required' => 'Type the email address again to confirm it.',
+            'recipient_email_confirmation.email' => 'The confirmation is not a valid email address.',
         ]);
         $normalizedEmail = strtolower($data['recipient_email']);
         if (Staff::whereRaw('LOWER(email_address) = ? OR LOWER(personal_email) = ?', [$normalizedEmail, $normalizedEmail])->exists()) {
-            throw ValidationException::withMessages(['recipient_email' => 'This email is already attached to a staff record.']);
+            throw ValidationException::withMessages(['recipient_email' => 'This email is already attached to a staff record, so it cannot be invited again.']);
         }
         $hasActiveInvite = StaffOnboardingInvitation::where('recipient_email', $normalizedEmail)
             ->where(fn ($query) => $query->where('status', 'reviewed')
-                ->orWhere(fn ($query) => $query->whereIn('status', ['sent', 'submitted'])->where('expires_at', '>', now())))
+                ->orWhere(fn ($query) => $query->whereIn('status', ['sending', 'sent', 'submitted'])->where('expires_at', '>', now())))
             ->exists();
         if ($hasActiveInvite) {
-            throw ValidationException::withMessages(['recipient_email' => 'An active onboarding invitation already exists for this email.']);
+            throw ValidationException::withMessages(['recipient_email' => 'An active onboarding invitation already exists for this email. Find it under Invitations, and cancel it there if you want to start again.']);
+        }
+
+        // Checked first so nothing is created: a mailer that writes to the log would put the private link in a file
+        if ($this->mailerMayExposeLinksInLogs()) {
+            Log::error('Staff onboarding invitation refused: the mailer writes to the log.');
+            return back()->withInput()->with('error', 'The invitation was not sent. The system is set to write emails to a log file instead of sending them, which would expose the private link. Ask IT to check the mail settings.');
         }
 
         $token = Str::random(64);
@@ -66,22 +77,29 @@ class StaffOnboardingController extends Controller
             'token_hash' => hash('sha256', $token),
             'invited_by' => auth()->id(),
             'expires_at' => now()->addHours(72),
-            'status' => 'sent',
+            'status' => 'sending',
         ]);
 
+        // The email goes out in the background so the page does not wait on the mail server; the job marks it sent or failed.
+        // On a sync queue (local work) it runs here, so allow it the time a slow mail server needs.
+        @set_time_limit(120);
         try {
-            if ($this->mailerMayExposeLinksInLogs()) {
-                throw new \RuntimeException('A mailer that writes private links to logs is not allowed.');
-            }
-            $url = route('staff.onboarding.complete', ['token' => $token]);
-            Mail::to($invitation->recipient_email)->send(new StaffOnboardingInvitationMail($url));
+            SendStaffOnboardingInvitation::dispatch($invitation->id, route('staff.onboarding.complete', ['token' => $token]));
         } catch (\Throwable $e) {
-            $invitation->update(['status' => 'mail_failed']);
-            Log::error('Staff onboarding invitation delivery failed.', ['invitation_id' => $invitation->id, 'exception' => get_class($e)]);
-            return back()->withInput()->with('error', 'The invitation could not be sent. Check the mail service and try again.');
+            // The queue refused the job, or (on a sync queue) the send itself failed and the job has already recorded that
+            if ($invitation->fresh()->status === 'sending') {
+                $invitation->update(['status' => 'mail_failed']);
+                Log::error('Staff onboarding invitation could not be queued.', ['invitation_id' => $invitation->id, 'exception' => get_class($e)]);
+            }
+
+            return back()->withInput()->with('error', 'The email to ' . $invitation->recipient_email . ' could not be sent, so no link was issued. It is listed under Cancelled or failed as Email failed. Check the mail settings and try again.');
         }
 
-        return redirect()->route('staff.onboarding.index')->with('success', 'A private onboarding link was sent to ' . $invitation->recipient_email . '.');
+        $message = $invitation->fresh()->status === 'sent'
+            ? 'A private onboarding link was sent to ' . $invitation->recipient_email . '.'
+            : 'The onboarding link for ' . $invitation->recipient_email . ' is being sent. It shows as Sending below until the email goes out, and you will get a notification if it cannot be delivered.';
+
+        return redirect()->route('staff.onboarding.index')->with('success', $message);
     }
 
     /**
@@ -99,12 +117,22 @@ class StaffOnboardingController extends Controller
             ? $request->query('show')
             : StaffOnboardingTracker::GROUP_IN_PROGRESS;
 
-        $list = StaffOnboardingTracker::inGroup($rows, $show);
+        // Filters: what was typed, how it started, and which status. The status chips count what the other two leave in the tab.
+        $search = mb_substr(trim((string) $request->query('q', '')), 0, 100);
+        $source = array_key_exists((string) $request->query('source'), StaffOnboardingTracker::SOURCES) ? (string) $request->query('source') : null;
+        $statuses = StaffOnboardingTracker::statusOptions($show);
+        $status = array_key_exists((string) $request->query('status'), $statuses) ? (string) $request->query('status') : null;
+
+        $narrowed = StaffOnboardingTracker::filter(StaffOnboardingTracker::inGroup($rows, $show), $search, $source);
+        $statusCounts = StaffOnboardingTracker::statusCounts($narrowed);
+        $list = $status === null ? $narrowed : $narrowed->where('status_key', $status)->values();
+        $filtered = $search !== '' || $source !== null || $status !== null;
+
         $perPage = 25;
         $page = LengthAwarePaginator::resolveCurrentPage();
         $onboardings = new LengthAwarePaginator($list->forPage($page, $perPage)->values(), $list->count(), $perPage, $page, ['path' => $request->url(), 'query' => $request->query()]);
 
-        return view('staff.onboarding.index', compact('onboardings', 'counts', 'show'));
+        return view('staff.onboarding.index', compact('onboardings', 'counts', 'show', 'search', 'source', 'status', 'statuses', 'statusCounts', 'narrowed', 'filtered'));
     }
 
     public function show(string $token)
@@ -197,7 +225,7 @@ class StaffOnboardingController extends Controller
             }
             DB::transaction(function () use ($invitation, $data) {
                 $lockedInvite = StaffOnboardingInvitation::whereKey($invitation->id)->lockForUpdate()->firstOrFail();
-                abort_unless($lockedInvite->status === 'sent' && $lockedInvite->expires_at->isFuture(), 410);
+                if (!($lockedInvite->status === 'sent' && $lockedInvite->expires_at->isFuture())) { $this->linkUnavailable(); }
                 $lockedInvite->update(['submission' => $data, 'status' => 'submitted', 'submitted_at' => now()]);
             });
         } catch (\Throwable $e) {
@@ -281,7 +309,7 @@ class StaffOnboardingController extends Controller
     public function revoke(StaffOnboardingInvitation $invitation)
     {
         $this->authorizeStaffCreation();
-        abort_unless(in_array($invitation->status, ['sent', 'submitted', 'reviewed'], true), 409);
+        abort_unless(in_array($invitation->status, ['sending', 'sent', 'submitted', 'reviewed'], true), 409);
         $invitation->update(['status' => 'revoked', 'reviewed_by' => auth()->id(), 'reviewed_at' => now(), 'submission' => null]);
         Storage::disk('local')->deleteDirectory("staff_onboarding/{$invitation->id}");
         return redirect()->route('staff.onboarding.index')->with('success', 'The onboarding was cancelled and any submitted details and files were removed.');
@@ -291,7 +319,7 @@ class StaffOnboardingController extends Controller
     {
         abort_unless(strlen($token) === 64, 404);
         $invitation = StaffOnboardingInvitation::where('token_hash', hash('sha256', $token))->firstOrFail();
-        abort_unless($invitation->status === 'sent' && $invitation->expires_at->isFuture(), 410);
+        if (!($invitation->status === 'sent' && $invitation->expires_at->isFuture())) { $this->linkUnavailable(); }
         return $invitation;
     }
 
@@ -306,6 +334,12 @@ class StaffOnboardingController extends Controller
             }
         }
         return false;
+    }
+
+    /** The page for a link that has expired, was used already or was cancelled: still a 410, but a page that says what to do. */
+    private function linkUnavailable(): never
+    {
+        throw new \Illuminate\Http\Exceptions\HttpResponseException($this->privatePage('staff.onboarding.unavailable')->setStatusCode(410));
     }
 
     private function privatePage(string $view, array $data = [])

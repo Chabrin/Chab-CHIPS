@@ -110,6 +110,8 @@
                                             <td>
                                                 @if($deduction->hasConsent())
                                                     <span class="text-success">Added</span>
+                                                @elseif($deduction->consent_at)
+                                                    <span class="text-success">Declaration</span>
                                                 @else
                                                     <span class="text-danger">Not yet</span>
                                                 @endif

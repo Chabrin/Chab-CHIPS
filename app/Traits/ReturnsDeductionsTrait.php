@@ -20,6 +20,14 @@ use Illuminate\Support\Facades\Log;
 trait ReturnsDeductionsTrait
 {
     /**
+     * The money recovery rows each return generated in this request has taken, by return code. They are linked to the
+     * return's summary once the summary exists (linkTakenRecoveries).
+     *
+     * @var array
+     */
+    protected array $takenRecoveryRows = [];
+
+    /**
      * Propose the deductions of a return: the client's unrecovered debits (advances, registration fee and the other
      * deduction types) as DR lines, oldest first, up to what the return owes the client after commission and VAT.
      *
@@ -237,8 +245,14 @@ trait ReturnsDeductionsTrait
     }
 
     /**
-     * Insert Recoveries from cb_money_recoveries as DR lines.
-     * These are amounts being recovered from tenants (SAT Deposit, Overpaid, etc.)
+     * Insert the recoveries a return takes from cb_money_recoveries as DR lines (Paid Owner, Sat Deposit, Overpaid and the
+     * others: money the tenant paid or got back outside the company, so it is taken off what the client is paid).
+     *
+     * A recovery is taken once: its row is marked with the return it went on (linkTakenRecoveries), and regenerating a
+     * draft return frees it again. A main return takes the recoveries of its own month, and a confirmed recovery (REC-year-number
+     * reference) that no return has taken yet from an earlier month; a mini return, which is for what comes in after the main
+     * return was approved, takes any such recovery of any month. A return never takes more than it owes the client: a recovery that does
+     * not fit is split, the part that fits goes on the return and the rest stays free for the next one.
      *
      * @param string $returnPeriod YYYYMM format
      * @param string $transactionDate Display date (DD-Mon-YYYY)
@@ -246,82 +260,152 @@ trait ReturnsDeductionsTrait
      * @param int $returnYear
      * @param int $returnMonth
      * @param int|null $propertyId Optional: Generate for single property only
+     * @param string|null $returnCode Optional: the one return (a mini return) the recoveries go on; without it the rent return (R1) of the period
      * @return int Lines inserted
      */
-    protected function insertRecoveryLines(
-        string $returnPeriod,
-        string $transactionDate,
-        int $generatedBy,
-        int $returnYear,
-        int $returnMonth,
-        ?int $propertyId = null
-    ): int {
-        $propertyFilter = $propertyId ? "AND mr.property_id = ?" : "";
+    protected function insertRecoveryLines(string $returnPeriod, string $transactionDate, int $generatedBy, int $returnYear, int $returnMonth, ?int $propertyId = null, ?string $returnCode = null): int {
+        $period = $returnYear * 100 + $returnMonth;
+        $propertyFilter = $propertyId ? 'AND mr.property_id = ?' : '';
 
-        $bindings = [$returnPeriod, $transactionDate, $generatedBy, $returnPeriod, $returnYear, $returnMonth];
+        if ($returnCode !== null) {
+            // A mini return takes only confirmed recoveries: the old rows of its month are already on the return of that month
+            $timing = "mr.transaction_number LIKE 'REC-%'";
+            $bindings = [];
+        } else {
+            $timing = "(mr.year * 100 + mr.month = ? OR (mr.year * 100 + mr.month < ? AND mr.transaction_number LIKE 'REC-%'))";
+            $bindings = [$period, $period];
+        }
+
         if ($propertyId) {
             $bindings[] = $propertyId;
         }
 
-        $recoveriesInserted = DB::affectingStatement("
-            INSERT INTO cb_returns_clients (
-                return_code, return_period, transaction_number, transaction_date,
-                entry_description, entry_type, dr_cr,
-                property_code, unit_code, tenant_name,
-                net_amount, narration,
-                property_id, client_id, zone_id, field_officer_id,
-                zone_supervisor_id, zone_manager_id, unit_id, tenant_id,
-                return_id, deduction_point_2, is_commissionable,
-                server_time, user_id
-            )
-            SELECT
-                rc_base.return_code,
-                ?::integer,
-                COALESCE(mr.transaction_number, ''),
-                ?,
-                mr.transaction_description,
-                'Recoveries',
-                'DR',
-                rc_base.property_code,
-                mr.unit_code,
-                mr.tenant_name,
-                mr.debit_amount,
-                mr.transaction_description,
-                mr.property_id,
-                mr.client_id,
-                mr.zone_id,
-                mr.field_officer_id,
-                mr.zone_supervisor_id,
-                mr.zone_manager_id,
-                mr.unit_id,
-                mr.tenant_id,
-                rc_base.return_id,
-                'After Comm',
-                'No',
-                NOW(),
-                ?
+        $rows = DB::select("
+            SELECT mr.*
             FROM cb_money_recoveries mr
-            JOIN LATERAL (
-                -- A recovery is a deduction: it goes on the rent return, never on a utility return (RU)
-                SELECT return_code, return_id, property_code
-                FROM cb_returns_clients
-                WHERE return_period = ? AND property_id = mr.property_id AND return_code NOT LIKE 'RU%'
-                ORDER BY id
-                LIMIT 1
-            ) rc_base ON true
             WHERE mr.transaction_class = 'DR'
-              AND mr.year = ?
-              AND mr.month = ?
               AND mr.return_id IS NULL
+              AND mr.debit_amount > 0
+              AND {$timing}
               {$propertyFilter}
+            ORDER BY mr.property_id, mr.id
+            FOR UPDATE
         ", $bindings);
 
-        Log::info("ReturnsDeductionsTrait: Recovery DR lines inserted", [
-            'count' => $recoveriesInserted,
-            'property_id' => $propertyId
-        ]);
+        $inserted = 0;
+        // A property can have more than one rent return in one run (a mini return for each owner): a row taken by one is not taken by the next
+        $alreadyTaken = array_merge([], ...array_values($this->takenRecoveryRows));
 
-        return $recoveriesInserted;
+        foreach (collect($rows)->reject(fn ($row) => in_array((int) $row->id, $alreadyTaken, true))->groupBy('property_id') as $rowProperty => $group) {
+            $base = $this->recoveryBaseLine((int) $returnPeriod, (int) $rowProperty, $returnCode);
+
+            if (!$base) {
+                continue;
+            }
+
+            $room = $this->recoveryRoom((string) $base->return_code);
+
+            foreach ($group as $row) {
+                $amount = round((float) $row->debit_amount, 2);
+                $take = round(min($amount, $room), 2);
+
+                if ($take <= 0) {
+                    break;
+                }
+
+                if ($take < $amount) {
+                    $this->splitRecoveryRow($row, $take);
+                }
+
+                DB::table('cb_returns_clients')->insert([
+                    'return_code' => $base->return_code, 'return_period' => (int) $returnPeriod, 'transaction_number' => (string) ($row->transaction_number ?? ''),
+                    'transaction_date' => $transactionDate, 'entry_description' => $row->transaction_description, 'entry_type' => 'Recoveries', 'dr_cr' => 'DR',
+                    'property_code' => $base->property_code, 'unit_code' => $row->unit_code, 'tenant_name' => $row->tenant_name,
+                    'net_amount' => $take, 'narration' => $row->transaction_description,
+                    'property_id' => $row->property_id, 'client_id' => $base->client_id, 'zone_id' => $row->zone_id, 'field_officer_id' => $row->field_officer_id,
+                    'zone_supervisor_id' => $row->zone_supervisor_id, 'zone_manager_id' => $row->zone_manager_id, 'unit_id' => $row->unit_id, 'tenant_id' => $row->tenant_id,
+                    'return_id' => $base->return_id, 'deduction_point_2' => 'After Comm', 'is_commissionable' => 'No',
+                    'server_time' => now(), 'user_id' => $generatedBy,
+                ]);
+
+                $this->takenRecoveryRows[$base->return_code][] = (int) $row->id;
+                $room = round($room - $take, 2);
+                $inserted++;
+            }
+        }
+
+        Log::info('ReturnsDeductionsTrait: Recovery DR lines inserted', ['count' => $inserted, 'property_id' => $propertyId]);
+
+        return $inserted;
+    }
+
+    /**
+     * The first line of the return a property's recoveries go on: the rent return (R1) of the period, or the given mini return.
+     *
+     * @param int $period YYYYMM
+     * @param int $propertyId
+     * @param string|null $returnCode the mini return, when it is one
+     */
+    protected function recoveryBaseLine(int $period, int $propertyId, ?string $returnCode): ?object {
+        $query = DB::table('cb_returns_clients')->where('return_period', $period)->where('property_id', $propertyId)->orderBy('id');
+
+        if ($returnCode !== null) {
+            $query->where('return_code', $returnCode);
+        } else {
+            $query->where('return_code', 'like', 'R1%');
+        }
+
+        return $query->first(['return_code', 'return_id', 'property_code', 'client_id']);
+    }
+
+    /**
+     * What a return still owes the client, so how much more it can take off: its credits less commission, VAT and the
+     * deductions already on it (the same sum the net of the return is made of).
+     *
+     * @param string $returnCode
+     */
+    protected function recoveryRoom(string $returnCode): float {
+        $row = DB::selectOne("
+            SELECT
+                COALESCE(SUM(CASE WHEN dr_cr = 'CR' THEN net_amount END), 0) AS credits,
+                COALESCE(SUM(CASE WHEN COALESCE(entry_type, '') <> 'COMMISSION' THEN commission_amount END), 0) AS commission,
+                COALESCE(SUM(CASE WHEN COALESCE(entry_type, '') <> 'COMMISSION' THEN vat_amount END), 0) AS vat,
+                COALESCE(SUM(CASE WHEN dr_cr = 'DR' AND COALESCE(entry_type, '') <> 'COMMISSION' THEN net_amount END), 0) AS deductions
+            FROM cb_returns_clients
+            WHERE return_code = ?
+        ", [$returnCode]);
+
+        return max(0, round((float) $row->credits - (float) $row->commission - (float) $row->vat - (float) $row->deductions, 2));
+    }
+
+    /**
+     * Split a recovery row in two: the row keeps the part a return takes now and a new free row holds the rest.
+     *
+     * @param object $row the cb_money_recoveries row
+     * @param float $take the part that goes on the return
+     */
+    protected function splitRecoveryRow(object $row, float $take): void {
+        \App\Services\RecoveryService::splitMoneyRow($row, $take);
+    }
+
+    /**
+     * Mark the recoveries the returns of this request took with the summary of the return they went on, so no other return
+     * takes them. Call it once the summaries exist.
+     *
+     * @throws \RuntimeException when a return that took a recovery has no draft summary
+     */
+    protected function linkTakenRecoveries(): void {
+        foreach ($this->takenRecoveryRows as $code => $ids) {
+            $summaryId = DB::table('cb_returns_summary')->where('return_code', $code)->where('approved_status', 0)->orderByDesc('id')->value('id');
+
+            if (!$summaryId) {
+                throw new \RuntimeException("Return {$code} took recoveries but has no summary to link them to.");
+            }
+
+            DB::table('cb_money_recoveries')->whereIn('id', $ids)->update(['return_id' => $summaryId, 'is_locked' => true]);
+        }
+
+        $this->takenRecoveryRows = [];
     }
 
     /**
@@ -470,8 +554,7 @@ trait ReturnsDeductionsTrait
             $bindings[] = $propertyId;
         }
 
-        // A property can have a rent return and a utility return: link to the rent return when there is one. A recovery
-        // is a deduction, so it links only to a rent return (it waits when the property has only a utility return).
+        // Only the collections (CR) are linked this way. A recovery (DR) is linked by linkTakenRecoveries, to the return that took it.
         DB::statement("
             UPDATE cb_money_recoveries mr
             SET return_id = (
@@ -481,7 +564,6 @@ trait ReturnsDeductionsTrait
                     WHERE p.id = mr.property_id
                       AND rs.return_period = ?
                       AND rs.approved_status = 0
-                      AND (mr.transaction_class <> 'DR' OR rs.return_code NOT LIKE 'RU%')
                     ORDER BY (rs.return_code LIKE 'RU%'), rs.id
                     LIMIT 1
                 ),
@@ -489,11 +571,11 @@ trait ReturnsDeductionsTrait
             WHERE mr.year  = ?
               AND mr.month = ?
               AND mr.return_id IS NULL
+              AND mr.transaction_class <> 'DR'
               AND EXISTS (
                     SELECT 1 FROM cb_returns_summary rs2
                     JOIN sys_pm_properties p2 ON p2.reference_number = rs2.property_code
                     WHERE p2.id = mr.property_id AND rs2.return_period = ? AND rs2.approved_status = 0
-                      AND (mr.transaction_class <> 'DR' OR rs2.return_code NOT LIKE 'RU%')
               )
               {$propertyFilter}
         ", $bindings);

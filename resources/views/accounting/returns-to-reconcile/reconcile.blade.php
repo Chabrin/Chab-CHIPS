@@ -125,6 +125,9 @@
                                 <div class="text-center text-muted py-4">
                                     <span class="material-symbols-outlined" style="font-size:36px;">task_alt</span>
                                     <div class="mt-2">Nothing posted after this return was generated.</div>
+                                    @if($older->isNotEmpty())
+                                    <div class="small mt-1">There are older expenses on the account below. Tick any that belong on this return, then Reconcile.</div>
+                                    @endif
                                     <a href="{{ $voucherUrl }}" class="btn btn-success btn-sm mt-3">Create voucher</a>
                                 </div>
                                 @else
@@ -157,6 +160,43 @@
                                 @endif
                             </div>
                         </div>
+
+                        @if($older->isNotEmpty())
+                        <div class="card mb-3">
+                            <div class="card-header card-no-border py-2">
+                                <h6 class="mb-0">Older expenses on the client account <span class="badge badge-light-info ms-1">{{ $older->count() }}</span></h6>
+                                <small class="text-muted">Posted before this return was generated and not on it (for example a registration fee). Tick any that belong on this return. They do not hold the voucher back, and the ticks still cannot add up to more than the return.</small>
+                            </div>
+                            <div class="card-body pt-0">
+                                <div class="table-responsive">
+                                    <table class="table table-sm reconcile-table mb-0" id="olderTable">
+                                        <thead>
+                                            <tr>
+                                                <th style="width:40px;"></th>
+                                                <th>Type</th>
+                                                <th>Particulars</th>
+                                                <th>Property</th>
+                                                <th>Date</th>
+                                                <th class="text-end">Amount</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            @foreach($older as $row)
+                                            <tr>
+                                                <td><input type="checkbox" class="form-check-input late-tick" value="{{ $row->id }}" data-amount="{{ number_format((float) $row->debit_amount, 2, '.', '') }}" id="older{{ $row->id }}"></td>
+                                                <td><label for="older{{ $row->id }}" class="mb-0">{{ $row->entry_type_code }} <small class="text-muted">{{ $row->entry_description }}</small></label></td>
+                                                <td>{{ $row->entry_particulars }}<div class="tick-note" id="note{{ $row->id }}">Not added: it would take the ticked total above the return amount.</div></td>
+                                                <td>{{ $row->property_code ?: '-' }}</td>
+                                                <td>{{ $row->entry_date ? \Carbon\Carbon::parse($row->entry_date)->format('d M Y') : '-' }}</td>
+                                                <td class="text-end">{{ number_format((float) $row->debit_amount, 2) }}</td>
+                                            </tr>
+                                            @endforeach
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                        @endif
 
                     </div>
 

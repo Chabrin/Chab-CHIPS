@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\DeductionType;
+use App\Models\SalaryAdvance;
 use App\Models\ScheduledDeduction;
 use App\Models\ScheduledDeductionEvent;
 use App\Models\Staff;
@@ -100,6 +101,39 @@ class ScheduledDeductions
     }
 
     /**
+     * The deduction that takes a salary advance back, made when the accountant pays it: one month, the full amount, active at once. The
+     * declaration the staff member accepted when applying stands as their consent, so there is no signed form to wait for.
+     */
+    public function createForAdvance(SalaryAdvance $advance, string $recoverMonth, ?int $userId): ScheduledDeduction
+    {
+        $type = DeductionType::where('name', 'Salary advance')->first()
+            ?? DeductionType::create(['name' => 'Salary advance', 'is_company_loan' => true, 'is_active' => true, 'created_by' => $userId]);
+        $amount = round($advance->final_amount, 2);
+        $month = self::monthStart($recoverMonth);
+
+        return DB::transaction(function () use ($advance, $type, $amount, $month, $userId) {
+            $deduction = ScheduledDeduction::create([
+                'staff_id' => $advance->staff_id,
+                'type_id' => $type->id,
+                'description' => 'Salary advance paid ' . ($advance->payment_date?->format('d M Y') ?? now()->format('d M Y')),
+                'total_amount' => $amount,
+                'monthly_amount' => $amount,
+                'months' => 1,
+                'start_month' => $month->toDateString(),
+                'end_month' => $month->toDateString(),
+                'balance' => $amount,
+                'status' => ScheduledDeduction::ACTIVE,
+                'consent_at' => $advance->declaration_at ?? now(),
+                'consent_by' => $advance->applied_by,
+                'created_by' => $userId,
+            ]);
+            $this->log($deduction, 'created', null, $userId, 'Salary advance request #' . $advance->id . ': KES ' . number_format($amount, 2) . ' taken in the ' . $month->format('M Y') . ' payroll. The staff member\'s declaration when applying stands as their consent.');
+
+            return $deduction;
+        });
+    }
+
+    /**
      * Keep the signed consent form (a PDF) with the deduction. The first one releases a deduction that was on hold; a later one replaces the
      * earlier file, which stays on disk and is named in the history.
      */
@@ -149,7 +183,8 @@ class ScheduledDeductions
         }
 
         DB::transaction(function () use ($deduction, $userId) {
-            $deduction->status = $deduction->hasConsent() ? ScheduledDeduction::ACTIVE : ScheduledDeduction::ON_HOLD;
+            // A deduction made for a salary advance has no form, only the staff member's declaration (consent_at), which counts
+            $deduction->status = $deduction->hasConsent() || $deduction->consent_at !== null ? ScheduledDeduction::ACTIVE : ScheduledDeduction::ON_HOLD;
             $deduction->paused_at = null;
             $deduction->pause_reason = null;
             $deduction->save();

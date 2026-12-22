@@ -7,6 +7,9 @@
 @section('content')
 <div class="page-body" style="padding-top:10px;">
     <div class="container-fluid">
+        @if($review['is_finalised'] && in_array($review['role'], ['subject', 'hr', 'supervisor'], true))
+            <div class="d-flex justify-content-end mb-2"><a href="{{ route('performance.analysis.review', $review['id']) }}" class="btn btn-primary btn-sm">View the analysis</a></div>
+        @endif
         <div id="prRoot" class="pr-page"></div>
     </div>
 </div>

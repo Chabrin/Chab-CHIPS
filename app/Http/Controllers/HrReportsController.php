@@ -24,9 +24,40 @@ use Illuminate\Support\Facades\Log;
 use Maatwebsite\Excel\Facades\Excel;
 use App\Exports\StatutoryDeductionsExport;
 use App\Exports\GenericReportExport;
+use App\Http\Middleware\RequiresPermission;
+use Illuminate\Routing\Controllers\HasMiddleware;
+use Illuminate\Routing\Controllers\Middleware;
 
-class HrReportsController extends Controller
+class HrReportsController extends Controller implements HasMiddleware
 {
+    /**
+     * The reports that show pay, deductions, loans or bank details need the permission for the payroll; the staff directory, contracts and
+     * terminations reports need the one for staff, contracts and terminations. The menu settings do not protect these pages (they are not
+     * in the menu), so each report, the rows it loads and its download ask here. The leave, attendance, headcount, overtime and discipline
+     * reports are not about pay and are not guarded here.
+     */
+    public static function middleware(): array
+    {
+        // Each report is three actions: its page, the rows its table loads (get...) and its download
+        $payroll = [
+            'statutoryDeductions', 'getStatutoryDeductions', 'downloadStatutoryDeductions',
+            'payrollRegister', 'getPayrollRegister', 'exportPayrollRegister',
+            'payrollSummary', 'getPayrollSummary', 'exportPayrollSummary',
+            'helbSchedule', 'getHelbSchedule', 'exportHelbSchedule',
+            'loanSchedule', 'getLoanSchedule', 'exportLoanSchedule',
+            'payrollElements', 'getPayrollElements', 'exportPayrollElements',
+            'bankAccounts', 'getBankAccounts', 'exportBankAccounts',
+            'payrollPeriods', 'getPayrollPeriods', 'exportPayrollPeriods',
+        ];
+
+        return [
+            new Middleware(RequiresPermission::make('read_payroll_processing'), only: $payroll),
+            new Middleware(RequiresPermission::make('read_staff'), only: ['staffDirectory', 'getStaffDirectory', 'exportStaffDirectory']),
+            new Middleware(RequiresPermission::make('read_contracts'), only: ['contracts', 'getContracts', 'exportContracts']),
+            new Middleware(RequiresPermission::make('read_employee_terminations'), only: ['terminations', 'getTerminations', 'exportTerminations']),
+        ];
+    }
+
     /**
      * Display statutory deductions report page
      */
@@ -1273,38 +1304,55 @@ class HrReportsController extends Controller
         return view('reports.hr.terminations', compact('departments'));
     }
 
+    /**
+     * The exits for the separations report: the last working day (the date the record was made, for exits recorded before the exit process
+     * had one), the way of leaving by name, and no cancelled exits.
+     */
+    private function terminationsQuery(Request $request)
+    {
+        $hasExit = \Illuminate\Support\Facades\Schema::hasColumn('hr_employment_termination', 'exit_status');
+        $day = $hasExit ? 'COALESCE(hr_employment_termination.last_working_day, hr_employment_termination.date_time)' : 'hr_employment_termination.date_time';
+
+        return EmployeeTermination::query()
+            ->join('sys_staff', 'hr_employment_termination.staff_id', '=', 'sys_staff.id')
+            ->leftJoin('sys_set_departments', 'sys_staff.department_id', '=', 'sys_set_departments.id')
+            ->leftJoin('sys_set_staff_positions', 'sys_staff.position_id', '=', 'sys_set_staff_positions.id')
+            ->select(
+                'sys_staff.staff_number', 'sys_staff.full_names', 'sys_staff.hire_date',
+                'sys_set_departments.department_name',
+                'sys_set_staff_positions.position_name',
+                'hr_employment_termination.termination_reason_id',
+                'hr_employment_termination.severerance_payment'
+            )
+            ->selectRaw($day . ' as termination_date')
+            ->when($hasExit, fn ($q) => $q->where('hr_employment_termination.exit_status', '!=', 'cancelled'))
+            ->when($request->date_from, fn ($q) => $q->whereRaw('DATE(' . $day . ') >= ?', [$request->date_from]))
+            ->when($request->date_to, fn ($q) => $q->whereRaw('DATE(' . $day . ') <= ?', [$request->date_to]))
+            ->when($request->department_id, fn ($q) => $q->where('sys_staff.department_id', $request->department_id))
+            ->orderByRaw($day . ' desc');
+    }
+
+    private function terminationRow(object $r): array
+    {
+        $hired = \App\Support\HireDate::parse($r->hire_date);
+
+        return [
+            'staff_number' => $r->staff_number ?? '-',
+            'full_names' => $r->full_names,
+            'department' => $r->department_name ?? '-',
+            'position' => $r->position_name ?? '-',
+            'hire_date' => $hired ? $hired->format('d-m-Y') : '-',
+            'termination_date' => $r->termination_date ? Carbon::parse($r->termination_date)->format('d-m-Y') : '-',
+            'reason' => \App\Services\Exits\ExitTypes::exists($r->termination_reason_id) ? \App\Services\Exits\ExitTypes::label($r->termination_reason_id) : ($r->termination_reason_id ?? '-'),
+            'severance_pay' => number_format($r->severerance_payment ?? 0, 2),
+        ];
+    }
+
     public function getTerminations(Request $request): \Illuminate\Http\JsonResponse
     {
         try {
-            $query = EmployeeTermination::query()
-                ->join('sys_staff', 'hr_employment_termination.staff_id', '=', 'sys_staff.id')
-                ->leftJoin('sys_set_departments', 'sys_staff.department_id', '=', 'sys_set_departments.id')
-                ->leftJoin('sys_set_staff_positions', 'sys_staff.position_id', '=', 'sys_set_staff_positions.id')
-                ->select(
-                    'sys_staff.staff_number', 'sys_staff.full_names', 'sys_staff.hire_date',
-                    'sys_set_departments.department_name',
-                    'sys_set_staff_positions.position_name',
-                    'hr_employment_termination.date_time as termination_date',
-                    'hr_employment_termination.termination_reason_id',
-                    'hr_employment_termination.severerance_payment'
-                )
-                ->when($request->date_from, fn($q) => $q->whereDate('hr_employment_termination.date_time', '>=', $request->date_from))
-                ->when($request->date_to,   fn($q) => $q->whereDate('hr_employment_termination.date_time', '<=', $request->date_to))
-                ->when($request->department_id, fn($q) => $q->where('sys_staff.department_id', $request->department_id))
-                ->orderBy('hr_employment_termination.date_time', 'desc');
-
-            $records = $query->get();
-            $data = $records->map(fn($r, $i) => [
-                'no'               => $i + 1,
-                'staff_number'     => $r->staff_number    ?? '-',
-                'full_names'       => $r->full_names,
-                'department'       => $r->department_name  ?? '-',
-                'position'         => $r->position_name    ?? '-',
-                'hire_date'        => $r->hire_date ? Carbon::parse($r->hire_date)->format('d-m-Y') : '-',
-                'termination_date' => $r->termination_date ? Carbon::parse($r->termination_date)->format('d-m-Y') : '-',
-                'reason'           => $r->termination_reason_id ?? '-',
-                'severance_pay'    => number_format($r->severerance_payment ?? 0, 2),
-            ]);
+            $records = $this->terminationsQuery($request)->get();
+            $data = $records->values()->map(fn ($r, $i) => ['no' => $i + 1] + $this->terminationRow($r));
 
             return response()->json(['success' => true, 'data' => $data, 'count' => $records->count()]);
         } catch (\Exception $e) {
@@ -1317,43 +1365,15 @@ class HrReportsController extends Controller
     public function exportTerminations(Request $request)
     {
         try {
-            $records = EmployeeTermination::query()
-                ->join('sys_staff', 'hr_employment_termination.staff_id', '=', 'sys_staff.id')
-                ->leftJoin('sys_set_departments', 'sys_staff.department_id', '=', 'sys_set_departments.id')
-                ->leftJoin('sys_set_staff_positions', 'sys_staff.position_id', '=', 'sys_set_staff_positions.id')
-                ->select(
-                    'sys_staff.staff_number', 'sys_staff.full_names', 'sys_staff.hire_date',
-                    'sys_set_departments.department_name',
-                    'sys_set_staff_positions.position_name',
-                    'hr_employment_termination.date_time as termination_date',
-                    'hr_employment_termination.termination_reason_id',
-                    'hr_employment_termination.severerance_payment'
-                )
-                ->when($request->date_from, fn($q) => $q->whereDate('hr_employment_termination.date_time', '>=', $request->date_from))
-                ->when($request->date_to,   fn($q) => $q->whereDate('hr_employment_termination.date_time', '<=', $request->date_to))
-                ->when($request->department_id, fn($q) => $q->where('sys_staff.department_id', $request->department_id))
-                ->orderBy('hr_employment_termination.date_time', 'desc')
-                ->get();
-
-            $rows = $records->map(fn($r, $i) => [
-                $i + 1,
-                $r->staff_number   ?? '-',
-                $r->full_names,
-                $r->department_name ?? '-',
-                $r->position_name   ?? '-',
-                $r->hire_date ? Carbon::parse($r->hire_date)->format('d-m-Y') : '-',
-                $r->termination_date ? Carbon::parse($r->termination_date)->format('d-m-Y') : '-',
-                $r->termination_reason_id ?? '-',
-                number_format($r->severerance_payment ?? 0, 2),
-            ])->values()->all();
+            $rows = $this->terminationsQuery($request)->get()->values()->map(fn ($r, $i) => array_merge([$i + 1], array_values($this->terminationRow($r))))->all();
 
             return Excel::download(
                 GenericReportExport::build(
                     title:     'Staff Separations & Terminations',
-                    headings:  ['#', 'Staff No', 'Name', 'Department', 'Position', 'Hire Date', 'Termination Date', 'Reason', 'Severance Pay'],
+                    headings:  ['#', 'Staff No', 'Name', 'Department', 'Position', 'Hire Date', 'Last Working Day', 'How They Left', 'Severance Pay'],
                     dataRows:  $rows,
                     meta:      ['Generated: ' . now()->format('d/m/Y H:i:s')],
-                    colWidths: ['A' => 5, 'B' => 13, 'C' => 28, 'D' => 20, 'E' => 22, 'F' => 13, 'G' => 17, 'H' => 12, 'I' => 14],
+                    colWidths: ['A' => 5, 'B' => 13, 'C' => 28, 'D' => 20, 'E' => 22, 'F' => 13, 'G' => 17, 'H' => 22, 'I' => 14],
                     hasTotals: false,
                 ),
                 'terminations-' . now()->format('Ymd') . '.xlsx'

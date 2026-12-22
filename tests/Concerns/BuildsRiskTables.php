@@ -61,11 +61,53 @@ trait BuildsRiskTables
             $t->integer('probation_months')->nullable();
             $t->date('probation_end')->nullable();
         });
+        // Cost per hire works out gross salary from the contract and the items paid to all staff
+        Schema::create('sys_hr_payroll_elements', function (Blueprint $t) {
+            $t->id();
+            $t->string('element_name')->nullable();
+            $t->string('element_key')->nullable();
+            $t->string('element_type');
+            $t->integer('current_status_id')->default(5);
+            $t->integer('formula_id')->default(1);
+            $t->decimal('amount', 14, 4)->default(0);
+            $t->string('recurrence')->default('recurring');
+            $t->string('applies_to')->default('specific');
+        });
+        Schema::create('sys_hr_employee_contracts_279_repeat', function (Blueprint $t) {
+            $t->id();
+            $t->integer('parent_id');
+            $t->integer('element_id');
+            $t->integer('entry_type_id')->nullable();
+            $t->decimal('amount', 14, 2)->default(0);
+            $t->string('frequency')->default('monthly');
+            $t->date('once_month')->nullable();
+            $t->boolean('prorate')->nullable();
+        });
+        Schema::create('contract_element_exclusions', function (Blueprint $t) {
+            $t->id();
+            $t->integer('contract_id');
+            $t->integer('element_id');
+            $t->string('reason')->nullable();
+            $t->integer('created_by')->nullable();
+            $t->timestamps();
+        });
         Schema::create('sys_hr_payroll_summary', function (Blueprint $t) {
             $t->id();
             $t->integer('staff_id');
             $t->date('period')->nullable();
             $t->decimal('total_earnings', 14, 2)->default(0);
+            $t->decimal('nssf', 14, 2)->default(0);
+            $t->decimal('housing_levy', 14, 2)->default(0);
+        });
+        // What the Returns module records: the commission of each return, in the month it covers
+        Schema::create('cb_returns_summary', function (Blueprint $t) {
+            $t->id();
+            $t->string('return_type')->nullable();
+            $t->integer('year');
+            $t->integer('month');
+            $t->decimal('commission_amount', 14, 2)->default(0);
+            $t->integer('paid_status')->default(0);
+            $t->integer('approved_status')->default(0);
         });
         Schema::create('josya_users', function (Blueprint $t) {
             $t->id();

@@ -57,6 +57,7 @@
                                     <input type="date" class="form-control" name="date_start" id="date_start" required>
                                 </div>
                                 @include('staff.contracts.partials.period-fields', ['contract' => null, 'openEnded' => false])
+                                @include('staff.contracts.partials.gratuity-fields', ['contract' => null])
                                 
                                 <div class="mb-3 col-12">
                                     <label for="basic_salary" class="form-label">Basic Salary</label>

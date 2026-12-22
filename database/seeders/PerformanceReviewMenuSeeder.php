@@ -44,6 +44,7 @@ class PerformanceReviewMenuSeeder extends Seeder
         ['Meetings', '/hr/performance/meetings', self::ALL_STAFF],
         ['Appeals', '/hr/performance/appeals', self::HR],
         ['Committee', '/hr/performance/committee', self::HR],
+        ['Company Analysis', '/hr/performance/analysis', self::HR],
     ];
 
     public function run(): void

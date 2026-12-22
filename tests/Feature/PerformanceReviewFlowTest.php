@@ -225,7 +225,7 @@ class PerformanceReviewFlowTest extends TestCase
 
         $item = $this->reviewOf(10)->items()->first();
         $this->assertSame('Attendance', $item->name);
-        $this->assertSame(1.0, $item->weight);
+        $this->assertSame(50.0, $item->weight);
         $this->assertSame(2, $this->reviewOf(10)->items()->count());
     }
 
@@ -239,6 +239,31 @@ class PerformanceReviewFlowTest extends TestCase
         app(PerformanceCycleService::class)->publish($cycle, $this->hrUser());
         $this->assertStringContainsString('Only a draft cycle', $this->refusal(fn () => app(PerformanceCycleService::class)->publish($cycle->refresh(), $this->hrUser()))->getMessage());
         $this->assertSame(3, PerformanceReview::count());
+    }
+
+    public function test_a_cycle_waits_until_the_weights_of_every_position_in_it_total_100(): void
+    {
+        $this->criteria(self::POS_FIELD_OFFICER, [['Attendance', 40], ['Teamwork', 30]]);
+        $this->criteria(self::POS_ACCOUNTANT, [['Accuracy', 33.33], ['Timeliness', 33.33], ['Teamwork', 33.34]]);
+        $this->criteria(99, [['Nobody holds this position', 5]]); // gives no review, so it holds nothing back
+        $cycle = $this->draftCycle();
+        $service = app(PerformanceCycleService::class);
+
+        $this->assertSame([['position' => 'Field Officer', 'total' => 70.0]], $service->preview($cycle)['weight_problems']);
+        $this->assertStringContainsString('Field Officer totals 70%', $this->refusal(fn () => $service->publish($cycle, $this->hrUser()))->getMessage());
+        $this->assertTrue($cycle->refresh()->isDraft());
+        $this->assertSame(0, PerformanceReview::count());
+
+        $this->criteria(self::POS_FIELD_OFFICER, [['Reports', 30]]);
+        $this->assertSame([], $service->preview($cycle)['weight_problems']);
+        $service->publish($cycle, $this->hrUser());
+        $this->assertSame(4, PerformanceReview::count());
+
+        // someone who joins later is held back the same way once the weights no longer add up
+        PerformanceKpi::where('position_id', self::POS_FIELD_OFFICER)->where('name', 'Reports')->update(['is_active' => false]);
+        DB::table('sys_staff')->insert(['id' => 13, 'full_names' => 'Newman Officer', 'position_id' => self::POS_FIELD_OFFICER, 'current_status_id' => 1]);
+        $this->assertStringContainsString('total 100%', $this->refusal(fn () => $service->addMissing($cycle->refresh(), $this->hrUser()))->getMessage());
+        $this->assertSame(4, PerformanceReview::count());
     }
 
     public function test_adding_missing_staff_makes_reviews_only_for_those_who_have_none(): void
@@ -294,7 +319,7 @@ class PerformanceReviewFlowTest extends TestCase
 
     public function test_the_final_score_counts_each_criterion_by_its_weight(): void
     {
-        $this->criteria(self::POS_FIELD_OFFICER, [['Attendance', 3], ['Teamwork', 1]]);
+        $this->criteria(self::POS_FIELD_OFFICER, [['Attendance', 75], ['Teamwork', 25]]);
         $this->nameSupervisor(10, 2);
         app(PerformanceCycleService::class)->publish($this->draftCycle(), $this->hrUser());
         $review = $this->reviewOf(10);

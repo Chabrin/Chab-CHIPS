@@ -27,8 +27,8 @@ class RiskComplianceMenuSeeder extends Seeder
 
     /** Permission name => what it allows. */
     public const PERMISSIONS = [
-        'read_risk_compliance' => 'See the Risk and Compliance scorecard, checklist, targets, finance figures and exit dates, and download them',
-        'update_risk_compliance' => 'Change the targets, enter the monthly finance figures and confirm exit dates',
+        'read_risk_compliance' => 'See the Risk and Compliance scorecard, checklist, targets, finance figures and Risk Committee, and download them',
+        'update_risk_compliance' => 'Change the targets, enter the monthly finance figures and choose the Risk Committee',
     ];
 
     /** [page name, url] in the order they appear. */
@@ -37,7 +37,8 @@ class RiskComplianceMenuSeeder extends Seeder
         ['Compliance Checklist', '/hr/risk-compliance/checklist'],
         ['Targets and Definitions', '/hr/risk-compliance/targets'],
         ['Finance Inputs', '/hr/risk-compliance/finance'],
-        ['Exit Dates', '/hr/risk-compliance/exits'],
+        ['Risk Committee', '/hr/risk-compliance/committee'],
+        // Exit Dates was here: exit dates now come from Employee Termination (2026_12_11_120000 removes the menu entry)
     ];
 
     public function run(): void

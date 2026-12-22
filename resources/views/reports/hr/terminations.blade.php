@@ -63,8 +63,8 @@
                             <th>Department</th>
                             <th>Position</th>
                             <th>Hire Date</th>
-                            <th>Termination Date</th>
-                            <th>Reason</th>
+                            <th>Last Working Day</th>
+                            <th>How They Left</th>
                             <th class="text-end">Severance Pay</th>
                         </tr>
                     </thead>

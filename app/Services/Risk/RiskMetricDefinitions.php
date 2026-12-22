@@ -79,7 +79,7 @@ class RiskMetricDefinitions
                 'targets' => ['green_high' => 15, 'red_high' => 20],
                 'target_text' => 'The investment should not exceed 15 to 20% of the target role\'s gross annual salary.',
                 'action' => 'Audit sourcing channels and pivot from external recruitment agencies to direct talent pipelines or local professional networks.',
-                'needs' => 'Recruitment costs (Finance Inputs) and at least one new hire in the period.',
+                'needs' => 'Recruitment costs, typed in Finance Inputs because the system has no recruitment record, and at least one new hire in the period.',
             ],
             'probation_failure' => [
                 'group' => 'recruitment', 'name' => 'New Hire Probationary Failure Rate', 'unit' => 'percent', 'shape' => 'lower',
@@ -114,7 +114,7 @@ class RiskMetricDefinitions
                 'targets' => ['green_high' => 15, 'red_high' => 20, 'team_red_high' => 25],
                 'target_text' => 'Target is under 15% annualised. Over 20% overall, or 25% within a team, triggers an immediate retention audit.',
                 'action' => 'Run a retention audit. High turnover in vital property management roles destabilises tenant-landlord relationships and drives up vendor costs.',
-                'needs' => 'Exit dates for staff who left (see Exit Dates) and hire dates.',
+                'needs' => 'Exit dates for staff who left (from Employee Termination) and hire dates.',
             ],
             'average_headcount' => [
                 'group' => 'retention', 'name' => 'Average Headcount', 'unit' => 'count', 'shape' => 'change',
@@ -238,20 +238,21 @@ class RiskMetricDefinitions
             'revenue_per_employee' => [
                 'group' => 'financial', 'name' => 'Revenue per Employee', 'unit' => 'kes', 'shape' => 'info',
                 'formula' => 'Gross corporate revenue ÷ Average headcount',
-                'judged_on' => 'Gross revenue entered in Finance Inputs over the average headcount.',
+                'judged_on' => 'Income over the average headcount. Income is the commission the Returns module records on approved and paid returns (master returns left out); a figure typed in Finance Inputs replaces it for that month.',
                 'targets' => [],
                 'target_text' => 'No number: should show positive growth year over year. A dip while headcount expands means lower productivity.',
                 'action' => 'An asset-to-staff optimisation review.',
-                'needs' => 'Gross revenue in Finance Inputs.',
+                'needs' => 'Commission recorded by the Returns module, or income typed in Finance Inputs.',
             ],
             'hc_roi' => [
                 'group' => 'financial', 'name' => 'Human Capital ROI (HC-ROI)', 'unit' => 'ratio', 'shape' => 'higher',
                 'formula' => '(Gross revenue − (Total operating expenses − Total human capital expenses)) ÷ Total human capital expenses',
-                'judged_on' => 'Human capital expenses are the gross payroll for the period plus health and WIBA premiums plus training costs, unless a figure is entered in Finance Inputs.',
+                'judged_on' => 'Income is the commission from the Returns module. Human capital expenses are the gross payroll plus the employer\'s NSSF, Housing Levy and NITA (worked out from payroll), plus the health and WIBA premiums and training costs typed in Finance Inputs, unless a total is typed there.',
                 'targets' => ['green_low' => 1.4, 'red_low' => 1.2],
                 'target_text' => 'Target benchmark is over 1.4. Below 1.2 means labour expenditure is outpacing company profit margins.',
                 'action' => 'Immediate structural reviews of commission rates or headcount structures.',
-                'needs' => 'Gross revenue and total operating expenses in Finance Inputs, and payroll for the period.',            ],
+                'needs' => 'Total operating expenses, typed in Finance Inputs because the system does not record company expenses; income from the Returns module; and payroll for the period.',
+            ],
             'health_cost' => [
                 'group' => 'financial', 'name' => 'Health Care Costs per Employee', 'unit' => 'kes', 'shape' => 'info',
                 'formula' => '(Total private health insurance costs + WIBA cover premiums) ÷ Total number of employees signed up for health care',
@@ -259,7 +260,7 @@ class RiskMetricDefinitions
                 'targets' => [],
                 'target_text' => 'No number: budget against industry averages. Significant increases need restructured insurance tiers or a workplace safety review.',
                 'action' => 'Restructure insurance tiers or review workplace safety compliance to lower WIBA claims and premiums.',
-                'needs' => 'Premiums and the number of employees covered in Finance Inputs.',
+                'needs' => 'Premiums and the number of employees covered, typed in Finance Inputs because no insurance records exist in the system.',
             ],
             'training_spend' => [
                 'group' => 'financial', 'name' => 'Training Spend per Employee', 'unit' => 'kes', 'shape' => 'info',
@@ -268,7 +269,7 @@ class RiskMetricDefinitions
                 'targets' => [],
                 'target_text' => 'No number: optimise by claiming NITA levy reimbursements and completing the mandatory compliance filings.',
                 'action' => 'Use NITA levy reimbursements to offset training costs.',
-                'needs' => 'Training costs in Finance Inputs.',
+                'needs' => 'Training costs, typed in Finance Inputs because training sessions are recorded without what they cost.',
             ],
             'training_roi' => [
                 'group' => 'financial', 'name' => 'Training Return on Investment (ROI)', 'unit' => 'percent', 'shape' => 'higher',
@@ -277,7 +278,7 @@ class RiskMetricDefinitions
                 'targets' => ['green_low' => 20, 'red_low' => 0],
                 'target_text' => 'Target is over a 20% positive return within 12 months after training. A negative or negligible return needs training aligned to business pain points.',
                 'action' => 'Realign training modules with direct business pain points such as customer service, accounting systems or property management skills.',
-                'needs' => 'Training costs and the financial benefits of training in Finance Inputs.',
+                'needs' => 'Training costs and the financial benefits of training, typed in Finance Inputs. The benefit is a judgement the system cannot record, so this stays "Needs data" until it is typed.',
             ],
             'leave_utilisation' => [
                 'group' => 'leave', 'name' => 'Annual Leave Utilization Rate', 'unit' => 'percent', 'shape' => 'season',

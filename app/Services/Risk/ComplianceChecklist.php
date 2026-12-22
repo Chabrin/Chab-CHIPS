@@ -261,7 +261,7 @@ class ComplianceChecklist
         if (!Schema::hasTable('hr_probation_reviews')) {
             return $this->needsData('probation', 'Probation decision overdue or review not scheduled', self::HIGH, 'Probation must be confirmed, extended or ended before it runs out.', 'The probation tables are not set up.');
         }
-        $rows = app(ProbationReviews::class)->openRows(null, $today)->filter(fn ($r) => in_array($r['state']['stage'], [ProbationReviews::STAGE_OVERDUE, ProbationReviews::STAGE_NEEDS_MEETING, ProbationReviews::STAGE_MEETING_HELD], true))
+        $rows = app(ProbationReviews::class)->openRows(null, $today)->filter(fn ($r) => in_array($r['state']['stage'], [ProbationReviews::STAGE_OVERDUE, ProbationReviews::STAGE_NEEDS_MEETING, ProbationReviews::STAGE_MEETING_DUE, ProbationReviews::STAGE_MEETING_HELD], true))
             ->map(fn ($r) => $this->row($r['staff'], $r['state']['label'] . ': probation ends ' . $r['state']['end']->format('d M Y')));
 
         return $this->check('probation', 'Probation decision overdue or review not scheduled', self::HIGH, 'Probation must be confirmed, extended or ended before it runs out.', 'Open Probation Reviews and schedule the meeting or record the decision.', $rows);
@@ -273,7 +273,7 @@ class ComplianceChecklist
         $estimated = $this->workforce->all()->filter(fn ($p) => $p['left'] && $p['end'] !== null && $p['end_source'] !== Workforce::SOURCE_RECORDED)->count();
         $rows = $unknown->map(fn ($p) => $this->row($p, 'Marked Terminated: no exit date, payslip or contract end to estimate from'));
 
-        return $this->check('left_no_exit_date', 'Left with no exit date', self::LOW, 'Turnover, retention and probation figures cannot place them in any period.', 'Enter their exit date under Exit Dates.', $rows,
-            $estimated > 0 ? "{$estimated} more have only an estimated exit date (from the last payslip or contract end): confirm them under Exit Dates." : null);
+        return $this->check('left_no_exit_date', 'Left with no exit date', self::LOW, 'Turnover, retention and probation figures cannot place them in any period.', 'Record a past exit for them in Employee Termination.', $rows,
+            $estimated > 0 ? "{$estimated} more have only an estimated exit date (from the last payslip or contract end): recording a past exit in Employee Termination replaces it." : null);
     }
 }

@@ -328,6 +328,35 @@ class PayrollChangeFeedTest extends TestCase
         $this->assertSame('included', $this->group($feed, 'one_time')['kind']);
     }
 
+    public function test_salary_advances_are_listed_with_those_not_paid_yet_flagged_and_are_not_counted_as_changes(): void
+    {
+        (require base_path('database/migrations/2026_12_09_100000_create_salary_advance_tables.php'))->up();
+        $row = fn (array $own) => $own + ['reason' => 'School fees', 'is_emergency' => 0, 'payroll_month' => '2026-11-01', 'period_id' => self::NOV, 'created_at' => '2026-11-12 09:00:00', 'updated_at' => '2026-11-12 09:00:00'];
+        foreach ([
+            $row(['staff_id' => self::ALICE, 'amount' => 5000, 'status' => 'paid', 'paid_by' => self::HR, 'paid_at' => '2026-11-14 10:00:00', 'recover_month' => '2026-11-01']),
+            $row(['staff_id' => self::BOB, 'amount' => 4000, 'approved_amount' => 3000, 'status' => 'with_accountant', 'hr_by' => self::HR, 'created_at' => '2026-11-13 09:00:00']),
+            // Paid after the October payroll, so it is recovered from this month's pay
+            $row(['staff_id' => self::BOB, 'amount' => 2000, 'status' => 'paid', 'paid_by' => self::HR, 'paid_at' => '2026-11-03 10:00:00', 'payroll_month' => '2026-10-01', 'period_id' => self::OCT, 'recover_month' => '2026-11-01']),
+            // Not part of this month's pay: rejected, cancelled, and one for another month
+            $row(['staff_id' => self::ALICE, 'amount' => 700, 'status' => 'rejected']),
+            $row(['staff_id' => self::ALICE, 'amount' => 800, 'status' => 'cancelled']),
+            $row(['staff_id' => self::ALICE, 'amount' => 900, 'status' => 'with_hr', 'payroll_month' => '2026-12-01']),
+        ] as $advance) {
+            DB::table('sys_hr_salary_advances')->insert($advance);
+        }
+
+        $feed = $this->feed();
+
+        $this->assertEqualsCanonicalizing([
+            'Alice Adams | Salary advance, paid | KES 5,000.00',
+            'Bob Brown | Salary advance, not paid yet | KES 3,000.00 (waiting to be paid)',
+            'Bob Brown | Salary advance, paid | KES 2,000.00 (paid after the October 2026 payroll)',
+        ], $this->lines($feed, 'advances'));
+        $this->assertSame('included', $this->group($feed, 'advances')['kind']);
+        $this->assertSame(0, $feed['changes_total']);
+        $this->assertSame(['Salary advance, not paid yet'], collect($this->group($feed, 'advances')['rows'])->where('high', true)->pluck('what')->all(), 'only the one not paid yet is flagged');
+    }
+
     // ── when there is nothing, and when something cannot be read ─────────
 
     public function test_with_nothing_changed_there_are_no_change_groups(): void

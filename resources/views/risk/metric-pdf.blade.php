@@ -17,7 +17,7 @@
     <h1>{{ $detail['title'] }}: who is behind the figure</h1>
     <div class="muted">Period {{ $period->label() }} &middot; as at {{ $as_of->format('d M Y') }} &middot; printed by {{ $printedBy }} on {{ $printedAt->format('d M Y H:i') }}</div>
     <div class="muted"><strong>Confidential staff information.</strong></div>
-    <div class="figure"><strong>Figure:</strong> {{ $metric['display'] }} &middot; {{ $statusWord }}</div>
+    <div class="figure"><strong>Figure:</strong> {{ $metric['display'] }} &middot; {{ $statusWord }}@if($metric['working']) &middot; {{ $metric['working'] }}@endif</div>
     @if($metric['note'])<div class="muted">{{ $metric['note'] }}</div>@endif
     <div class="muted"><strong>Formula:</strong> {{ $metric['formula'] }}</div>
     <p>{{ $detail['intro'] }}</p>

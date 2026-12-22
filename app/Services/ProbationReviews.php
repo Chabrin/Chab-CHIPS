@@ -27,7 +27,8 @@ use Illuminate\Validation\ValidationException;
  *
  * The probation period is on the contract (probation_months, probation_end). A month before it ends HR, the Directors and the line
  * manager get a bell reminder, repeated weekly and again at 14 and 7 days, until a review meeting date is entered. After the meeting HR
- * records one outcome: Confirm, Extend (only with the employee's signed agreement, never beyond 12 months in total) or Terminate (reasons,
+ * first records that it really took place (when, who attended, and the minutes or an attendance sheet), or that it did not and a new date
+ * is needed. Only then can HR record one outcome: Confirm, Extend (only with the employee's signed agreement, never beyond 12 months in total) or Terminate (reasons,
  * notice date and the letter; HR then completes the termination in the Employee Termination module). If the end date passes with no
  * decision the record turns red and HR is alerted. Everything that happens is kept in a history.
  */
@@ -39,6 +40,10 @@ class ProbationReviews
 
     public const STAGE_MEETING_SET = 'meeting_set';
 
+    /** The day of the meeting has come and HR has not yet recorded that it took place. */
+    public const STAGE_MEETING_DUE = 'meeting_due';
+
+    /** HR has recorded that the meeting took place (who attended, with the minutes): the decision can now be recorded. */
     public const STAGE_MEETING_HELD = 'meeting_held';
 
     public const STAGE_OVERDUE = 'overdue';
@@ -59,10 +64,13 @@ class ProbationReviews
 
     public const DOC_LETTER = 'Probation Termination Letter';
 
+    public const DOC_MINUTES = 'Probation Meeting Minutes';
+
     private const LABELS = [
         self::STAGE_UPCOMING => ['In progress', 'secondary'],
         self::STAGE_NEEDS_MEETING => ['Schedule the review meeting', 'warning'],
         self::STAGE_MEETING_SET => ['Meeting scheduled', 'primary'],
+        self::STAGE_MEETING_DUE => ['Meeting due: record that it was held', 'warning'],
         self::STAGE_MEETING_HELD => ['Meeting held: record the decision', 'info'],
         self::STAGE_OVERDUE => ['Overdue: no decision', 'danger'],
         self::STAGE_CONFIRMED => ['Confirmed', 'success'],
@@ -71,7 +79,7 @@ class ProbationReviews
 
     /** The order open reviews are listed in: what needs attention first. */
     private const ORDER = [
-        self::STAGE_OVERDUE => 0, self::STAGE_NEEDS_MEETING => 1, self::STAGE_MEETING_HELD => 2, self::STAGE_MEETING_SET => 3, self::STAGE_UPCOMING => 4,
+        self::STAGE_OVERDUE => 0, self::STAGE_NEEDS_MEETING => 1, self::STAGE_MEETING_DUE => 2, self::STAGE_MEETING_HELD => 3, self::STAGE_MEETING_SET => 4, self::STAGE_UPCOMING => 5,
     ];
 
     public function __construct(private PerformanceAccess $access)
@@ -93,12 +101,14 @@ class ProbationReviews
     /**
      * Where one contract's probation stands today.
      *
-     * @return array{stage: string, label: string, colour: string, end: ?CarbonImmutable, starts_on: ?CarbonImmutable, days_left: ?int,
+     * @return array{stage: string, label: string, colour: string, end: ?CarbonImmutable, starts_on: ?CarbonImmutable, days_left: ?int, held_at: ?\Illuminate\Support\Carbon,
      *               overdue: bool, meeting_at: ?\Illuminate\Support\Carbon, review: ?ProbationReview}
      */
     public function state(Contract $contract, ?CarbonInterface $today = null): array
     {
-        $today = ($today ? CarbonImmutable::instance($today) : CarbonImmutable::today())->startOfDay();
+        // The moment counts as well as the day: a meeting at 15:40 is not due at 15:39. A date with no time (as the tests and reports pass) means midnight.
+        $moment = $today ? CarbonImmutable::instance($today) : CarbonImmutable::now();
+        $today = $moment->startOfDay();
         $review = $contract->relationLoaded('probationReview') ? $contract->probationReview : $contract->probationReview()->first();
         $end = $contract->probation_end ? CarbonImmutable::parse($contract->probation_end)->startOfDay() : null;
         $startsOn = $end ? $end->subMonthsNoOverflow((int) config('probation.reminder_lead_months', 1)) : null;
@@ -108,7 +118,8 @@ class ProbationReviews
             $review?->outcome === ProbationReview::CONFIRMED => self::STAGE_CONFIRMED,
             $review?->outcome === ProbationReview::TERMINATED => self::STAGE_TERMINATED,
             $end !== null && $end->lt($today) => self::STAGE_OVERDUE,
-            $meeting !== null && $meeting->copy()->startOfDay()->lte($today) => self::STAGE_MEETING_HELD,
+            $meeting !== null && $review?->meeting_held_at !== null => self::STAGE_MEETING_HELD,
+            $meeting !== null && $meeting->lte($moment) => self::STAGE_MEETING_DUE,
             $meeting !== null => self::STAGE_MEETING_SET,
             $startsOn !== null && $startsOn->lte($today) => self::STAGE_NEEDS_MEETING,
             default => self::STAGE_UPCOMING,
@@ -123,6 +134,7 @@ class ProbationReviews
             'days_left' => $end ? (int) $today->diffInDays($end, false) : null,
             'overdue' => $stage === self::STAGE_OVERDUE,
             'meeting_at' => $meeting,
+            'held_at' => $review?->meeting_held_at,
             'review' => $review,
         ];
     }
@@ -180,7 +192,7 @@ class ProbationReviews
             return $none;
         }
         try {
-            $rows = $this->openRows()->filter(fn ($row) => in_array($row['state']['stage'], [self::STAGE_OVERDUE, self::STAGE_NEEDS_MEETING, self::STAGE_MEETING_HELD], true))->values();
+            $rows = $this->openRows()->filter(fn ($row) => in_array($row['state']['stage'], [self::STAGE_OVERDUE, self::STAGE_NEEDS_MEETING, self::STAGE_MEETING_DUE, self::STAGE_MEETING_HELD], true))->values();
         } catch (\Throwable $exception) {
             report($exception);
 
@@ -221,8 +233,17 @@ class ProbationReviews
     {
         $this->assertOpen($contract, 'meeting_at');
         $state = $this->state($contract);
+        if ($state['held_at'] !== null) {
+            throw ValidationException::withMessages(['meeting_at' => ['The meeting has already been recorded as held, so it cannot be moved. Record the decision.']]);
+        }
         if ($state['end'] && $state['end']->gte(CarbonImmutable::today()) && CarbonImmutable::instance($at)->startOfDay()->gt($state['end'])) {
             throw ValidationException::withMessages(['meeting_at' => ['The meeting must be on or before the day probation ends (' . $state['end']->format('d M Y') . ').']]);
+        }
+
+        // A meeting before the contract starts could never be recorded as held (it cannot be before the start), so it is refused here
+        $contractStart = $contract->date_start ? CarbonImmutable::parse($contract->date_start)->startOfDay() : null;
+        if ($contractStart && CarbonImmutable::instance($at)->lt($contractStart)) {
+            throw ValidationException::withMessages(['meeting_at' => ['The meeting cannot be before the contract starts on ' . $contractStart->format('d M Y') . '.']]);
         }
 
         $attendees = Staff::whereIn('id', array_unique(array_map('intval', $attendeeStaffIds)))->orderBy('full_names')->get(['id', 'full_names'])
@@ -248,6 +269,97 @@ class ProbationReviews
         $this->tellAttendees($contract, $review, $attendees);
 
         return $review->fresh();
+    }
+
+    /**
+     * Record that the review meeting really took place. This is what unlocks the decision: HR says when it was held and who was there, and
+     * attaches the minutes or a signed attendance sheet. The meeting day must have come, the time cannot be in the future, and (unless the
+     * setting says otherwise) the employee must have been there.
+     *
+     * @param  int[]  $attendeeStaffIds  the staff who attended
+     */
+    public function recordMeetingHeld(Contract $contract, CarbonInterface $heldAt, array $attendeeStaffIds, UploadedFile $minutes, ?string $notes, ?int $userId): ProbationReview
+    {
+        $this->assertOpen($contract, 'held_at');
+        $state = $this->state($contract);
+        if ($state['meeting_at'] === null) {
+            throw ValidationException::withMessages(['held_at' => ['Enter the review meeting date first. There is no meeting to record.']]);
+        }
+        if ($state['held_at'] !== null) {
+            throw ValidationException::withMessages(['held_at' => ['This meeting has already been recorded as held.']]);
+        }
+        if ($state['meeting_at']->gt(CarbonImmutable::now())) {
+            throw ValidationException::withMessages(['held_at' => ['The review meeting is on ' . $state['meeting_at']->format('d M Y \a\t H:i') . '. Record it as held once it has started. If it began earlier, move the meeting to the time it really started first.']]);
+        }
+        $held = CarbonImmutable::instance($heldAt);
+        if ($held->isFuture()) {
+            throw ValidationException::withMessages(['held_at' => ['The meeting cannot be recorded as held at a time that has not come yet.']]);
+        }
+        $start = $contract->date_start ? CarbonImmutable::parse($contract->date_start)->startOfDay() : null;
+        if ($start && $held->lt($start)) {
+            throw ValidationException::withMessages(['held_at' => ['The meeting cannot be before the contract started on ' . $start->format('d M Y') . '.']]);
+        }
+
+        $attendees = Staff::whereIn('id', array_unique(array_map('intval', $attendeeStaffIds)))->orderBy('full_names')->get(['id', 'full_names'])
+            ->map(fn (Staff $staff) => ['staff_id' => (int) $staff->id, 'name' => $staff->full_names])->values()->all();
+        if (!$attendees) {
+            throw ValidationException::withMessages(['attendees' => ['Choose who attended the meeting.']]);
+        }
+        if (config('probation.employee_must_attend', true) && !in_array((int) $contract->staff_id, array_column($attendees, 'staff_id'), true)) {
+            throw ValidationException::withMessages(['attendees' => [($contract->employee?->full_names ?? 'The employee') . ' has to be among those who attended for the meeting to count as held. If they did not come, record that the meeting did not take place and set a new date.']]);
+        }
+        $this->guardFiles($contract, ['minutes' => $minutes]);
+        $notes = $notes !== null && trim($notes) !== '' ? trim($notes) : null;
+
+        return $this->withStoredFiles(function (callable $keep) use ($contract, $held, $attendees, $minutes, $notes, $userId) {
+            $document = $keep($this->storeDocument($contract, self::DOC_MINUTES, $minutes, $userId, 'minutes'));
+            $review = $this->review($contract);
+            $review->update([
+                'meeting_held_at' => $held, 'meeting_held_attendees' => $attendees, 'meeting_held_by' => $userId, 'meeting_held_recorded_at' => now(),
+                'meeting_minutes_document_id' => $document->id, 'meeting_held_notes' => $notes,
+            ]);
+            $this->record($contract, ProbationEvent::MEETING_HELD,
+                'Review meeting recorded as held on ' . $held->format('d M Y \a\t H:i') . ' with ' . implode(', ', array_column($attendees, 'name')) . '. The minutes are attached.',
+                ['attendees' => array_column($attendees, 'name'), 'notes' => $notes, 'document_ids' => [$document->id]], $userId);
+            $this->resolveReminders($contract);
+
+            return $review->fresh();
+        });
+    }
+
+    /**
+     * Record that the meeting did not take place on the planned day. The meeting is cleared, so a new date has to be set, and the reminders
+     * carry on as before. Nothing is lost: the history keeps what was planned and why it did not happen.
+     */
+    public function recordMeetingNotHeld(Contract $contract, string $reason, ?int $userId): ProbationReview
+    {
+        $this->assertOpen($contract, 'reason');
+        $state = $this->state($contract);
+        if ($state['meeting_at'] === null) {
+            throw ValidationException::withMessages(['reason' => ['There is no review meeting to record.']]);
+        }
+        if ($state['held_at'] !== null) {
+            throw ValidationException::withMessages(['reason' => ['This meeting has already been recorded as held.']]);
+        }
+        if ($state['meeting_at']->gt(CarbonImmutable::now())) {
+            throw ValidationException::withMessages(['reason' => ['The meeting is still to come, on ' . $state['meeting_at']->format('d M Y \a\t H:i') . '. To change the date or time, move the meeting instead.']]);
+        }
+        $reason = trim($reason);
+        if (mb_strlen($reason) < 5) {
+            throw ValidationException::withMessages(['reason' => ['Say why the meeting did not take place (at least 5 characters).']]);
+        }
+
+        return DB::transaction(function () use ($contract, $reason, $userId) {
+            $review = $this->review($contract);
+            $planned = $review->meeting_at;
+            $invited = array_column((array) $review->meeting_attendees, 'name');
+            $review->update(['meeting_at' => null, 'meeting_venue' => null, 'meeting_attendees' => null, 'meeting_scheduled_by' => null, 'meeting_scheduled_at' => null, 'last_reminder_on' => null]);
+            $this->record($contract, ProbationEvent::MEETING_NOT_HELD,
+                'The review meeting planned for ' . $planned->format('d M Y \a\t H:i') . ' did not take place. A new date has to be set.',
+                ['reason' => $reason, 'planned_attendees' => $invited], $userId);
+
+            return $review->fresh();
+        });
     }
 
     // ── the outcome ─────────────────────────────────────────────────────
@@ -299,7 +411,11 @@ class ProbationReviews
             $contract->save();
 
             $review = $this->review($contract);
-            $review->update(['meeting_at' => null, 'meeting_venue' => null, 'meeting_attendees' => null, 'meeting_scheduled_by' => null, 'meeting_scheduled_at' => null, 'last_reminder_on' => null]);
+            // A new end date starts the cycle again: a new meeting, which has to be held and recorded before the next decision. The old minutes stay on file.
+            $review->update([
+                'meeting_at' => null, 'meeting_venue' => null, 'meeting_attendees' => null, 'meeting_scheduled_by' => null, 'meeting_scheduled_at' => null, 'last_reminder_on' => null,
+                'meeting_held_at' => null, 'meeting_held_attendees' => null, 'meeting_held_by' => null, 'meeting_held_recorded_at' => null, 'meeting_minutes_document_id' => null, 'meeting_held_notes' => null,
+            ]);
             $this->record($contract, ProbationEvent::EXTENDED,
                 "Probation extended by {$months} " . ($months === 1 ? 'month' : 'months') . ' with the employee\'s signed agreement: now ' . $total . ' months, ending ' . $newEnd->format('d M Y') . ' (it was ' . $previousEnd->format('d M Y') . ').',
                 ['comments' => trim($comments), 'months' => $months, 'total_months' => $total, 'previous_end' => $previousEnd->toDateString(), 'new_end' => $newEnd->toDateString(), 'document_ids' => [$evaluationDoc->id, $agreementDoc->id]], $userId);
@@ -549,7 +665,7 @@ class ProbationReviews
         }
     }
 
-    /** The outcome is recorded after the review meeting: a meeting date must have been entered, and the day must have come. */
+    /** The outcome is recorded after the review meeting, and only once HR has recorded that the meeting really took place. */
     private function assertCanDecide(Contract $contract): void
     {
         $this->assertOpen($contract, 'comments');
@@ -557,8 +673,10 @@ class ProbationReviews
         if ($state['meeting_at'] === null) {
             throw ValidationException::withMessages(['comments' => ['Enter the review meeting date first. The decision is recorded after the meeting.']]);
         }
-        if (!in_array($state['stage'], [self::STAGE_MEETING_HELD, self::STAGE_OVERDUE], true)) {
-            throw ValidationException::withMessages(['comments' => ['The review meeting is on ' . $state['meeting_at']->format('d M Y') . '. Record the decision on or after that day.']]);
+        if ($state['held_at'] === null) {
+            throw ValidationException::withMessages(['comments' => [$state['meeting_at']->gt(CarbonImmutable::now())
+                ? 'The review meeting is on ' . $state['meeting_at']->format('d M Y \a\t H:i') . '. Record that it was held, once it has taken place, before the decision.'
+                : 'Record that the review meeting was held first: who attended, and the minutes or an attendance sheet.']]);
         }
     }
 

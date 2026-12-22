@@ -20,9 +20,6 @@
                     <span class="badge bg-primary">
                         <span class="material-symbols-outlined" style="font-size:14px; vertical-align:middle;">check_circle</span>Current Step
                     </span>
-                    <button class="btn btn-sm btn-light-warning ms-2" onclick="skipStep(10)">
-                        <span class="material-symbols-outlined text-warning" style="font-size:14px;">skip_next</span>
-                    </button>
                 @else
                     <span class="badge bg-secondary"><span class="material-symbols-outlined" style="font-size:14px; vertical-align:middle;">check_circle</span>Pending</span>
                 @endif
@@ -97,6 +94,18 @@
                         </div>
                     @endif
 
+                    <div class="col-md-12 mb-3">
+                        @php $recorded = $case->hearings->first()->minutes; @endphp
+                        <ul class="list-unstyled small mb-0">
+                            <li>Employer's evidence presented: <strong>{{ $recorded->evidence_presented ? 'Yes' : 'Not recorded' }}</strong></li>
+                            <li>Employee given the chance to answer and question witnesses: <strong>{{ $recorded->employee_heard ? 'Yes' : 'No' }}</strong></li>
+                            @if($recorded->employee_evidence)<li>Employee's own evidence: {{ $recorded->employee_evidence }}</li>@endif
+                            @if($recorded->witnesses_questioned)<li>Witnesses questioned: {{ $recorded->witnesses_questioned }}</li>@endif
+                            @if($recorded->adjourned_at)<li>Adjourned at {{ $recorded->adjourned_at }}</li>@endif
+                            @if($recorded->absence_reason)<li>Held without the employee because: {{ $recorded->absence_reason }}</li>@endif
+                        </ul>
+                    </div>
+
                     @if($case->hearings->first()->minutes->panel_questions)
                         <div class="col-md-12 mb-3">
                             <label class="form-label text-muted">Panel Questions</label>
@@ -117,7 +126,7 @@
                             <ul class="list-group">
                                 @foreach($case->hearings->first()->documents as $doc)
                                     <li class="list-group-item">
-                                        <a href="{{ asset('storage/' . $doc->document_path) }}" target="_blank">{{ $doc->document_name }}</a>
+                                        <a href="{{ route('discipline.tracker.document', ['hearing', $doc->id]) }}" target="_blank">{{ $doc->document_name }}</a>
                                         <span class="badge bg-info ms-2">{{ $doc->document_type }}</span>
                                     </li>
                                 @endforeach
@@ -212,6 +221,21 @@
                                 <small class="text-muted">Uncheck if the employee did not attend</small>
                             </div>
 
+                            <div class="col-md-12 mb-3" id="absenceWrapper" style="display:none;">
+                                <label class="form-label">Why did the hearing go ahead without the employee? <span class="text-danger">*</span></label>
+                                <textarea class="form-control" name="absence_reason" id="absence_reason" rows="2"></textarea>
+                            </div>
+
+                            <div class="col-md-12 mb-3">
+                                <div class="form-check"><input class="form-check-input" type="checkbox" name="evidence_presented" id="evidence_presented" value="1" required>
+                                    <label class="form-check-label" for="evidence_presented">The employer's evidence was presented</label></div>
+                                <div class="form-check"><input class="form-check-input" type="checkbox" name="employee_heard" id="employee_heard" value="1" required>
+                                    <label class="form-check-label" for="employee_heard">The employee was given the chance to answer, present evidence and question witnesses</label></div>
+                            </div>
+                            <div class="col-md-6 mb-3"><label class="form-label">Employee's own evidence</label><textarea class="form-control" name="employee_evidence" rows="2"></textarea></div>
+                            <div class="col-md-6 mb-3"><label class="form-label">Witnesses questioned</label><textarea class="form-control" name="witnesses_questioned" rows="2"></textarea></div>
+                            <div class="col-md-6 mb-3"><label class="form-label">Hearing adjourned at <span class="text-danger">*</span></label><input type="time" class="form-control" name="adjourned_at" required></div>
+
                             @if($case->hearings->first()->employee_representative)
                             <div class="col-md-12 mb-3">
                                 <label class="form-label text-muted">Employee's Representative</label>
@@ -295,7 +319,14 @@
                             }
                         });
 
-                        $('#recordHearingMinutesForm').on('submit', function(e) {
+                            $('#employee_attended').on('change', function() {
+                                let came = $(this).is(':checked');
+                                $('#absenceWrapper').toggle(!came);
+                                $('#absence_reason').prop('required', !came);
+                                $('#employee_heard').prop('required', came).prop('disabled', !came);
+                            });
+
+                            $('#recordHearingMinutesForm').on('submit', function(e) {
                             e.preventDefault();
                             
                             let formData = new FormData(this);

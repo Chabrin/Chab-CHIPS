@@ -80,7 +80,7 @@ class ReturnPostingService
     public function postApproval(ReturnSummary $return, int $userId): void {
         $code = (string) $return->return_code;
 
-        $credit = DB::table('cb_landlord_account')->where('entry_type_code', self::RETURNS_CODE)->where('return_code', $code)->first(['credit_amount']);
+        $credit = DB::table('cb_landlord_account')->where('entry_type_code', self::RETURNS_CODE)->where('return_code', $code)->orderBy('id')->first(['id', 'credit_amount', 'total_amount']);
         if ($credit && !$return->paid_owner_correction_pending) {
             return;
         }
@@ -93,18 +93,38 @@ class ReturnPostingService
         }
 
         if ($return->paid_owner_correction_pending) {
-            // The new debit was posted at recovery confirmation. The original return credit and
-            // its original deductions have already been accounted for. Settle only the new debit.
-            if (!$credit || abs((float) $credit->credit_amount - $figures['ledger_credit']) > 0.01) {
+            // A correction adds recoveries to a return that was already approved. A tenant-account recovery (a deduction row) only
+            // lowers what the client is credited: the original RETURNS credit comes down by its amount. A ledger debit (a Paid Owner
+            // posted at confirmation before recoveries left the client account) was reserved for the return and is settled here.
+            // The original deductions have already been accounted for.
+            if (!$credit) {
                 throw new ClientAccountException('The corrected return does not match its original accounting credit.');
             }
+
+            $lowered = round((float) $credit->total_amount - $figures['ledger_credit'], 2);
+            if ($lowered < -0.51) {
+                throw new ClientAccountException('The corrected return does not match its original accounting credit.');
+            }
+
             $alreadyRecovered = DB::table('cb_landlord_account')->where('return_code', $code)
                 ->where('debit_amount', '>', 0)->where('is_recovered', 1)->sum('debit_amount');
-            $newDebits = $this->recoverReservedRows($return, round($totals['ledger_deductions'] - (float) $alreadyRecovered, 2));
-            if ($newDebits->isEmpty() || $newDebits->contains(fn ($row) => $row->entry_type_code !== '0007')) {
+            $newLedger = round($totals['ledger_deductions'] - (float) $alreadyRecovered, 2);
+
+            if ($newLedger > 0.005) {
+                $newDebits = $this->recoverReservedRows($return, $newLedger);
+                if ($newDebits->isEmpty() || $newDebits->contains(fn ($row) => $row->entry_type_code !== '0007')) {
+                    throw new ClientAccountException('The correction must settle only the newly reserved Paid Owner recoveries.');
+                }
+            } elseif ($lowered <= 0.51) {
                 throw new ClientAccountException('The correction must settle only the newly reserved Paid Owner recoveries.');
             }
+
+            if ($lowered > 0.51) {
+                DB::table('cb_landlord_account')->where('id', $credit->id)->update(['credit_amount' => $figures['ledger_credit'], 'total_amount' => $figures['ledger_credit']]);
+            }
+
             $return->update(['paid_owner_correction_pending' => false]);
+            $this->closeIfNothingToPay($return);
             return;
         }
 
@@ -120,6 +140,47 @@ class ReturnPostingService
         if (config('accounting.post_return_vat_journals') && $totals['vat'] > 0) {
             $this->postVat($return, $totals['vat'], $userId);
         }
+
+        $this->closeIfNothingToPay($return);
+    }
+
+    /**
+     * Close a return that is approved with nothing to pay (its net is nil, for instance when recoveries and deductions used up
+     * everything it owed the client): flag it paid for 0, as the old system did, so it does not wait for a payment voucher that
+     * cannot be made. Its invoices are marked processed as a payout would. A property return that belongs to a merged return, or to a
+     * merge batch whose merged return is not generated yet, is left alone, the merged return is paid for it; a merged return with a net of nil is closed together with its property returns.
+     *
+     * @param ReturnSummary $return the approved return
+     * @return bool whether the return was closed
+     */
+    public function closeIfNothingToPay(ReturnSummary $return): bool {
+        $return = $return->fresh();
+
+        if (!$return || (int) $return->approved_status !== 1 || (int) $return->paid_status !== 0 || (int) $return->voucher_generated !== 0) {
+            return false;
+        }
+
+        // A property return of a client with a merge batch is paid through the merged return, even before that is generated
+        if (abs(round((float) $return->net_balance, 2)) >= 0.005 || !ReturnSummary::whereKey($return->id)->eligibleForVoucher()->exists()) {
+            return false;
+        }
+
+        $isMaster = $return->return_type === 'MASTERRETURN';
+
+        $code = (string) $return->return_code;
+        $codes = $isMaster ? ReturnSummary::where('parent_return_code', $code)->pluck('return_code')->all() : [];
+
+        ReturnSummary::where('id', $return->id)->update(['paid_status' => 1, 'amount_paid' => 0]);
+
+        if ($isMaster) {
+            ReturnSummary::where('parent_return_code', $code)->where('paid_status', 0)->update(['paid_status' => 1, 'amount_paid' => DB::raw('net_balance')]);
+        }
+
+        DB::table('sys_pm_debtors_invoices')
+            ->whereIn('id', DB::table('cb_returns_clients')->whereIn('return_code', array_merge([$code], $codes))->whereNotNull('invoice_id')->select('invoice_id'))
+            ->update(['processed' => 'Yes']);
+
+        return true;
     }
 
     /**
@@ -173,6 +234,8 @@ class ReturnPostingService
         if ($master->paid_owner_correction_pending) {
             $master->update(['paid_owner_correction_pending' => false]);
         }
+
+        $this->closeIfNothingToPay($master);
 
         return true;
     }

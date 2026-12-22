@@ -29,9 +29,10 @@ class PaidOwnerReturnCorrectionPostgresTest extends TestCase
             cheque_leaf_id bigint) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE sys_pm_clients_advances_requisitions (id bigint, voucher_id bigint) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE sys_gl_transactions (trans_details text) ON COMMIT DROP');
-        DB::statement('CREATE TEMP TABLE cb_returns_merge_batches (landlord_id bigint) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE cb_returns_merge_batches (id bigint, landlord_id bigint) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE cb_returns_merge_batch_items (id bigint, batch_id bigint, property_id bigint, landlord_ref text) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE cb_landlord_account (id bigserial PRIMARY KEY, return_code text, entry_type_code text,
-            debit_amount numeric(18,2), credit_amount numeric(18,2), is_recovered int, landlord_code text, property_code text,
+            debit_amount numeric(18,2), credit_amount numeric(18,2), total_amount numeric(18,2), is_recovered int, landlord_code text, property_code text,
             property_id bigint, client_id bigint, transaction_number text, entry_date date, entry_particulars text,
             recovery_year int, recovery_month int, recovery_server_time timestamp,
             year int, month int, advance_id bigint, entry_description text, payment_ref text, payment_ref_type text, pv_number text) ON COMMIT DROP');
@@ -57,7 +58,7 @@ class PaidOwnerReturnCorrectionPostgresTest extends TestCase
         ]);
         DB::table('cb_landlord_account')->insert([
             'return_code' => 'R1202611LAN-OLDP1', 'entry_type_code' => '0005',
-            'credit_amount' => 88, 'debit_amount' => 0, 'is_recovered' => 0,
+            'credit_amount' => 88, 'total_amount' => 88, 'debit_amount' => 0, 'is_recovered' => 0,
         ]);
         DB::table('cb_approval_items')->insert([
             'id' => 1, 'item_type' => 'return_summary', 'item_id' => 1, 'item_reference' => 'R1202611LAN-OLDP1',
@@ -79,6 +80,158 @@ class PaidOwnerReturnCorrectionPostgresTest extends TestCase
             'is_recovered' => 0, 'landlord_code' => 'LAN-OLD', 'property_code' => 'P1', 'property_id' => 1, 'client_id' => 1,
             'entry_date' => '2026-12-01', 'entry_particulars' => 'Paid Owner for November rent', 'year' => 2026, 'month' => 12,
         ]);
+    }
+
+    /** A recovery confirmed since recoveries left the client account: a deduction row for the returns, nothing on the ledger. */
+    private function moneyRecovery(float $amount, string $reference = 'REC-2026-00010', int $invoice = 1): int
+    {
+        DB::table('sys_pm_recoveries')->insert([
+            'ref_number' => $reference, 'current_status_id' => 5, 'offset_invoice_id' => $invoice,
+            'property_id' => 1, 'tenant_id' => 10, 'unit_id' => 1,
+        ]);
+
+        return DB::table('cb_money_recoveries')->insertGetId([
+            'transaction_number' => $reference, 'property_id' => 1, 'client_id' => 1, 'unit_id' => 1, 'tenant_id' => 10, 'unit_code' => 'P1-1', 'tenant_name' => 'Tenant',
+            'year' => 2026, 'month' => 12, 'transaction_class' => 'DR', 'transaction_description' => 'PAID OWNER',
+            'debit_amount' => $amount, 'amount_returned' => $amount, 'balance_amount' => $amount, 'is_locked' => true,
+        ]);
+    }
+
+    public function test_a_confirmed_recovery_on_an_approved_unpaid_return_is_held_sent_back_and_lowers_the_credit_when_reapproved(): void
+    {
+        $row = $this->moneyRecovery(40);
+        $return = ReturnSummary::findOrFail(1);
+        $service = app(PaidOwnerReturnCorrectionService::class);
+        $this->assertSame('48.00', $service->preview($return, false)[0]['revised_payout']);
+        try {
+            $service->assertPayoutReady($return);
+            $this->fail('A voucher for the original amount must be blocked.');
+        } catch (ClientAccountException $e) {
+            $this->assertStringContainsString('send it back for correction', $e->getMessage());
+        }
+
+        $service->sendBack(1, 5, 'Tenant had already paid the owner.', null);
+        $return->refresh();
+        $this->assertSame(0, (int) $return->approved_status);
+        $this->assertTrue($return->paid_owner_correction_pending);
+        $this->assertSame('48.00', $return->net_balance);
+        $this->assertSame('52.00', $return->total_debit);
+
+        $line = DB::table('cb_returns_clients')->where('transaction_number', 'REC-2026-00010')->first();
+        $this->assertSame('Recoveries', $line->entry_type);
+        $this->assertSame('40.00', $line->net_amount);
+        $this->assertNull($line->transaction_source);
+        $this->assertSame(1, (int) DB::table('cb_money_recoveries')->where('id', $row)->value('return_id'));
+        $this->assertSame(0, DB::table('cb_landlord_account')->where('entry_type_code', '0007')->count());
+
+        // The normal final approval accounting step: the original RETURNS credit comes down by the recovery, and there is still one credit
+        $return->update(['approved_status' => 1]);
+        app(ReturnPostingService::class)->postApproval($return, 5);
+        $this->assertFalse($return->fresh()->paid_owner_correction_pending);
+        $this->assertSame(1, DB::table('cb_landlord_account')->where('entry_type_code', '0005')->count());
+        $this->assertSame('48.00', DB::table('cb_landlord_account')->where('entry_type_code', '0005')->value('total_amount'));
+        $service->assertPayoutReady($return->fresh());
+        $this->assertSame([], $service->preview($return->fresh(), false));
+    }
+
+    public function test_a_return_approved_with_a_net_of_nil_is_closed_as_paid_for_nothing(): void
+    {
+        DB::statement('ALTER TABLE sys_pm_debtors_invoices ADD COLUMN IF NOT EXISTS processed text');
+        $this->moneyRecovery(88);
+        $service = app(PaidOwnerReturnCorrectionService::class);
+        $service->sendBack(1, 5, 'Tenant had already paid the owner.', null);
+
+        $return = ReturnSummary::findOrFail(1);
+        $this->assertSame('0.00', $return->net_balance);
+        $return->update(['approved_status' => 1]);
+        app(ReturnPostingService::class)->postApproval($return, 5);
+
+        $return->refresh();
+        $this->assertSame(1, (int) $return->paid_status);
+        $this->assertSame('0.00', $return->amount_paid);
+        $this->assertSame('0.00', DB::table('cb_landlord_account')->where('entry_type_code', '0005')->value('total_amount'));
+        $this->assertSame('Yes', DB::table('sys_pm_debtors_invoices')->where('id', 1)->value('processed'));
+        $this->assertSame(0, DB::table('cb_landlord_account')->where('entry_type_code', '0006')->count());
+    }
+
+    public function test_a_return_with_something_to_pay_or_inside_a_merged_return_is_not_closed(): void
+    {
+        $posting = app(ReturnPostingService::class);
+        $this->assertFalse($posting->closeIfNothingToPay(ReturnSummary::findOrFail(1)));
+
+        DB::table('cb_returns_summary')->where('id', 1)->update(['net_balance' => 0, 'parent_return_code' => 'MERGED-1']);
+        $this->assertFalse($posting->closeIfNothingToPay(ReturnSummary::findOrFail(1)));
+        $this->assertSame(0, (int) ReturnSummary::findOrFail(1)->paid_status);
+    }
+
+    public function test_a_member_of_a_merge_batch_is_not_closed_before_the_merged_return_exists(): void
+    {
+        DB::table('cb_returns_merge_batches')->insert(['id' => 1, 'landlord_id' => 1]);
+        DB::table('cb_returns_merge_batch_items')->insert(['id' => 1, 'batch_id' => 1, 'property_id' => 1, 'landlord_ref' => 'LAN-OLD']);
+        DB::table('cb_returns_summary')->where('id', 1)->update(['net_balance' => 0]);
+
+        $this->assertFalse(app(ReturnPostingService::class)->closeIfNothingToPay(ReturnSummary::findOrFail(1)));
+        $this->assertSame(0, (int) ReturnSummary::findOrFail(1)->paid_status);
+    }
+
+    public function test_a_merged_return_with_a_net_of_nil_is_closed_with_its_property_returns(): void
+    {
+        DB::statement('ALTER TABLE sys_pm_debtors_invoices ADD COLUMN IF NOT EXISTS processed text');
+        DB::table('cb_returns_summary')->where('id', 1)->update(['parent_return_code' => 'MERGED-1', 'is_merged' => true, 'net_balance' => 40]);
+        DB::table('cb_returns_summary')->insert([
+            'id' => 2, 'return_code' => 'MERGED-1', 'return_period' => 202611, 'return_type' => 'MASTERRETURN',
+            'landlord_code' => 'LAN-OLD', 'approved_status' => 1, 'paid_status' => 0, 'voucher_generated' => '0',
+            'net_amount' => 0, 'net_balance' => 0, 'total_credit' => 40, 'total_debit' => 40,
+        ]);
+
+        $this->assertTrue(app(ReturnPostingService::class)->closeIfNothingToPay(ReturnSummary::findOrFail(2)));
+
+        $this->assertSame(1, (int) ReturnSummary::findOrFail(2)->paid_status);
+        $this->assertSame(1, (int) ReturnSummary::findOrFail(1)->paid_status);
+        $this->assertSame('40.00', ReturnSummary::findOrFail(1)->amount_paid);
+    }
+
+    public function test_a_recovery_bigger_than_the_payout_is_taken_in_part_and_the_rest_stays_free(): void
+    {
+        $this->moneyRecovery(100);
+        $service = app(PaidOwnerReturnCorrectionService::class);
+
+        $preview = $service->preview(ReturnSummary::findOrFail(1), false)[0];
+        $this->assertSame('88.00', $preview['amount']);
+        $this->assertSame('0.00', $preview['revised_payout']);
+
+        $service->sendBack(1, 5, 'Tenant had already paid the owner.', null);
+
+        $this->assertSame('88.00', DB::table('cb_returns_clients')->where('transaction_number', 'REC-2026-00010')->value('net_amount'));
+        $rows = DB::table('cb_money_recoveries')->orderBy('id')->get();
+        $this->assertCount(2, $rows);
+        $this->assertSame('88.00', $rows[0]->debit_amount);
+        $this->assertSame(1, (int) $rows[0]->return_id);
+        $this->assertSame('12.00', $rows[1]->debit_amount);
+        $this->assertNull($rows[1]->return_id);
+        $this->assertSame('0.00', ReturnSummary::findOrFail(1)->net_balance);
+    }
+
+    public function test_a_recovery_already_on_a_return_or_for_another_invoice_is_left_alone(): void
+    {
+        $taken = $this->moneyRecovery(10, 'REC-2026-00011');
+        DB::table('cb_money_recoveries')->where('id', $taken)->update(['return_id' => 5]);
+        $this->moneyRecovery(10, 'REC-2026-00012', 2);
+
+        $this->assertSame([], app(PaidOwnerReturnCorrectionService::class)->preview(ReturnSummary::findOrFail(1), false));
+    }
+
+    public function test_the_recovery_page_finds_the_return_that_includes_the_invoice_and_then_the_one_that_took_it(): void
+    {
+        DB::statement('ALTER TABLE sys_pm_recoveries ADD COLUMN id bigserial');
+        $row = $this->moneyRecovery(40);
+        $recoveryId = (int) DB::table('sys_pm_recoveries')->where('ref_number', 'REC-2026-00010')->value('id');
+        $service = app(PaidOwnerReturnCorrectionService::class);
+
+        $this->assertSame('R1202611LAN-OLDP1', $service->returnForRecovery($recoveryId)?->return_code);
+
+        DB::table('cb_money_recoveries')->where('id', $row)->update(['return_id' => 1]);
+        $this->assertSame(1, $service->returnForRecovery($recoveryId)?->id);
     }
 
     public function test_an_approved_unpaid_return_is_held_reopened_and_reapproved_without_a_second_ledger_credit(): void

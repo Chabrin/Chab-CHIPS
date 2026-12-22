@@ -73,7 +73,8 @@ class PerformanceMeetingController extends Controller
             $review, Auth::user(),
             (array) $request->input('attendance', []),
             (array) $request->input('sections', []),
-            (array) $request->input('extras', [])
+            (array) $request->input('extras', []),
+            (array) $request->input('skill_areas', [])
         ));
     }
 

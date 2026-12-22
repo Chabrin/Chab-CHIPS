@@ -76,9 +76,10 @@ class SelfServiceController extends Controller
             // Resolve the staff record linked to the authenticated user.
             $user = Auth::user();
     
-            $staffLink = \App\Models\UserStaffLink::where('user_id', $user->id)->first();
-    
-            if (! $staffLink) {
+            // A login is tied to a staff record through the link table or directly
+            $staffId = app(\App\Services\Discipline\DisciplineAccess::class)->staffId($user);
+
+            if (! $staffId) {
                 return redirect()->back()->with('error', 'No staff record is linked to your account.');
             }
     
@@ -101,7 +102,7 @@ class SelfServiceController extends Controller
                 'incidentReports',
                 'investigationsAssigned',
                 'witnessStatements',
-            ])->findOrFail($staffLink->staff_id);
+            ])->findOrFail($staffId);
     
             return view('self-service.my-disciplinary-cases', compact('staff'));
     

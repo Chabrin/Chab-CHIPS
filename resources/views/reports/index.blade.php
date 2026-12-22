@@ -84,6 +84,7 @@
     <div class="collapse show" id="collapse-hr" data-bs-parent="#reportsAccordion">
         <div class="row g-2 mt-1 pb-2 px-1 cards-container" id="cards-hr">
 
+@permission('read_staff')
             <div class="col-12 col-sm-6 col-lg-4 col-xl-3 report-col" data-search="staff directory full staff register contact details departments positions">
                 <a href="{{ route('reports.hr.staff-directory') }}" class="report-card d-block text-decoration-none">
                     <div class="card border-0 shadow-sm h-100 report-card-inner">
@@ -96,6 +97,7 @@
                     </div>
                 </a>
             </div>
+@endpermission
 
             <div class="col-12 col-sm-6 col-lg-4 col-xl-3 report-col" data-search="headcount department active inactive staff count grouped">
                 <a href="{{ route('reports.hr.headcount') }}" class="report-card d-block text-decoration-none">
@@ -110,6 +112,7 @@
                 </a>
             </div>
 
+@permission('read_payroll_processing')
             <div class="col-12 col-sm-6 col-lg-4 col-xl-3 report-col" data-search="payroll register earnings deductions breakdown staff period">
                 <a href="{{ route('reports.hr.payroll-register') }}" class="report-card d-block text-decoration-none">
                     <div class="card border-0 shadow-sm h-100 report-card-inner">
@@ -122,7 +125,9 @@
                     </div>
                 </a>
             </div>
+@endpermission
 
+@permission('read_payroll_processing')
             <div class="col-12 col-sm-6 col-lg-4 col-xl-3 report-col" data-search="payroll summary department totals gross net period">
                 <a href="{{ route('reports.hr.payroll-summary') }}" class="report-card d-block text-decoration-none">
                     <div class="card border-0 shadow-sm h-100 report-card-inner">
@@ -135,7 +140,9 @@
                     </div>
                 </a>
             </div>
+@endpermission
 
+@permission('read_payroll_processing')
             <div class="col-12 col-sm-6 col-lg-4 col-xl-3 report-col" data-search="statutory deductions nssf sha housing levy period">
                 <a href="{{ route('reports.statutory.deductions') }}" class="report-card d-block text-decoration-none">
                     <div class="card border-0 shadow-sm h-100 report-card-inner">
@@ -148,7 +155,9 @@
                     </div>
                 </a>
             </div>
+@endpermission
 
+@permission('read_payroll_processing')
             <div class="col-12 col-sm-6 col-lg-4 col-xl-3 report-col" data-search="helb loan deductions monthly amounts balances status">
                 <a href="{{ route('reports.hr.helb-schedule') }}" class="report-card d-block text-decoration-none">
                     <div class="card border-0 shadow-sm h-100 report-card-inner">
@@ -161,7 +170,9 @@
                     </div>
                 </a>
             </div>
+@endpermission
 
+@permission('read_payroll_processing')
             <div class="col-12 col-sm-6 col-lg-4 col-xl-3 report-col" data-search="loan advance schedule repayment balances monthly deductions staff">
                 <a href="{{ route('reports.hr.loan-schedule') }}" class="report-card d-block text-decoration-none">
                     <div class="card border-0 shadow-sm h-100 report-card-inner">
@@ -174,6 +185,7 @@
                     </div>
                 </a>
             </div>
+@endpermission
 
             <div class="col-12 col-sm-6 col-lg-4 col-xl-3 report-col" data-search="leave summary entitlements days used balances employee">
                 <a href="{{ route('reports.hr.leave-summary') }}" class="report-card d-block text-decoration-none">
@@ -240,6 +252,7 @@
                 </a>
             </div>
 
+@permission('read_contracts')
             <div class="col-12 col-sm-6 col-lg-4 col-xl-3 report-col" data-search="employee contracts active expiring expired employment">
                 <a href="{{ route('reports.hr.contracts') }}" class="report-card d-block text-decoration-none">
                     <div class="card border-0 shadow-sm h-100 report-card-inner">
@@ -252,7 +265,9 @@
                     </div>
                 </a>
             </div>
+@endpermission
 
+@permission('read_employee_terminations')
             <div class="col-12 col-sm-6 col-lg-4 col-xl-3 report-col" data-search="separations terminations terminated staff reasons dates severance">
                 <a href="{{ route('reports.hr.terminations') }}" class="report-card d-block text-decoration-none">
                     <div class="card border-0 shadow-sm h-100 report-card-inner">
@@ -265,6 +280,7 @@
                     </div>
                 </a>
             </div>
+@endpermission
 
             <div class="col-12 col-sm-6 col-lg-4 col-xl-3 report-col" data-search="discipline case summary disciplinary severity step status outcome">
                 <a href="{{ route('reports.hr.discipline-summary') }}" class="report-card d-block text-decoration-none">
@@ -307,21 +323,27 @@
         <div class="card border-0 shadow-sm h-100 report-card-inner"><div class="card-body py-3"><div class="d-flex align-items-start gap-2"><span class="material-symbols-outlined report-icon" style="color:#c0392b;">policy</span><div><div class="rc-title">Discipline Process Audit</div><div class="rc-desc">Per-case audit trail — opening, hearing, outcome, and closure dates.</div></div></div></div></div>
     </a>
 </div>
+@permission('read_payroll_processing')
 <div class="col-12 col-sm-6 col-lg-4 col-xl-3 report-col">
     <a href="{{ route('reports.hr.payroll-elements') }}" class="report-card d-block text-decoration-none">
         <div class="card border-0 shadow-sm h-100 report-card-inner"><div class="card-body py-3"><div class="d-flex align-items-start gap-2"><span class="material-symbols-outlined report-icon" style="color:#2980b9;">calculate</span><div><div class="rc-title">Payroll Elements Register</div><div class="rc-desc">Configured allowances and deductions per position — amounts and formulas.</div></div></div></div></div>
     </a>
 </div>
+@endpermission
+@permission('read_payroll_processing')
 <div class="col-12 col-sm-6 col-lg-4 col-xl-3 report-col">
     <a href="{{ route('reports.hr.bank-accounts') }}" class="report-card d-block text-decoration-none">
         <div class="card border-0 shadow-sm h-100 report-card-inner"><div class="card-body py-3"><div class="d-flex align-items-start gap-2"><span class="material-symbols-outlined report-icon" style="color:#1a1a2e;">account_balance</span><div><div class="rc-title">Staff Bank Account Register</div><div class="rc-desc">Auditable list of staff payment destinations — bank, account name, number.</div></div></div></div></div>
     </a>
 </div>
+@endpermission
+@permission('read_payroll_processing')
 <div class="col-12 col-sm-6 col-lg-4 col-xl-3 report-col">
     <a href="{{ route('reports.hr.payroll-periods') }}" class="report-card d-block text-decoration-none">
         <div class="card border-0 shadow-sm h-100 report-card-inner"><div class="card-body py-3"><div class="d-flex align-items-start gap-2"><span class="material-symbols-outlined report-icon" style="color:#8e44ad;">date_range</span><div><div class="rc-title">Payroll Period Status</div><div class="rc-desc">All processed payroll periods — dates, staff count and processing status.</div></div></div></div></div>
     </a>
 </div>
+@endpermission
 
         </div>
     </div>

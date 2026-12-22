@@ -148,6 +148,46 @@ test('the full page loads on entry, switches filters, and keeps the badge and to
     assert.equal(more.hidden, true);
 });
 
+test('HR notifications pop up as they arrive, and plain updates from other modules still do not', async () => {
+    const origin = 'http://127.0.0.1:8000';
+    const bell = new Element('a');
+    bell.dataset = { userId: '1', feedUrl: '/notifications/feed', readBase: '/notifications' };
+    const toasts = new Element();
+    const elements = { 'hr-notification-bell': bell, 'hr-notification-count': new Element(), 'notification-toast-container': toasts };
+    const events = {};
+    const timers = [];
+    const responses = [
+        { cursor: 10, unread_count: 0, notifications: [] },
+        { cursor: 15, unread_count: 5, notifications: [
+            { id: 11, title: 'Bonus request', message: 'Waiting for approval', popup: true, action_url: '/payroll/bonus-requests/abc' },
+            { id: 12, title: 'A return update', message: 'Not HR', popup: false, action_url: '/returns/1' },
+            { id: 13, title: 'Approval needed', message: 'Level 2', action_status: 'pending', action_url: '/returns/5' },
+            { id: 14, title: 'Older style update', message: 'No flag at all' },
+            { id: 15, title: 'Already read HR update', message: 'Read', popup: true, read_at: '2026-12-22' },
+        ] },
+    ];
+    const window = {
+        URL, location: { origin, href: origin + '/dashboard', assign() {} }, history: { replaceState() {} },
+        document: { hidden: false, addEventListener(name, fn) { events[name] = fn; }, getElementById(id) { return elements[id]; }, querySelectorAll() { return []; }, createElement(tag) { return new Element(tag); } },
+        setTimeout(fn, delay) { timers.push({ fn, delay }); return timers.length; }, clearTimeout() {},
+        addEventListener(name, fn) { events[name] = fn; },
+        async fetch() { const result = responses.shift(); return { ok: true, async json() { return result; } }; }
+    };
+    vm.runInNewContext(source, { window, URL });
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    events.DOMContentLoaded();
+    await settle();
+    assert.equal(toasts.children.length, 0, 'what was already there is not replayed');
+    await timers.at(-1).fn();
+    await settle();
+
+    assert.deepEqual(toasts.children.map(box => box.children[1].textContent), ['Bonus request', 'Approval needed']);
+    assert.equal(toasts.children[0].children[2].textContent, 'Waiting for approval');
+    assert.equal(toasts.children[0].children[3].textContent, 'Open', 'an update is opened, not "reviewed"');
+    assert.equal(toasts.children[0].children[3].href, origin + '/payroll/bonus-requests/abc');
+    assert.equal(toasts.children[1].children[3].textContent, 'Review request', 'what is waiting for action keeps its wording');
+});
+
 test('the staff workspace provides the controls required during startup', () => {
     const script = fs.readFileSync(new URL('../../resources/js/staff-messaging.js', import.meta.url), 'utf8');
     const markup = fs.readFileSync(new URL('../../resources/views/staff-messaging/workspace.blade.php', import.meta.url), 'utf8');

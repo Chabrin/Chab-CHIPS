@@ -72,7 +72,7 @@ class ProbationReviewsController extends Controller
 
         $rows = match ($filter) {
             'needs_meeting' => $open->filter(fn ($row) => $row['state']['stage'] === ProbationReviews::STAGE_NEEDS_MEETING)->values(),
-            'meeting' => $open->filter(fn ($row) => in_array($row['state']['stage'], [ProbationReviews::STAGE_MEETING_SET, ProbationReviews::STAGE_MEETING_HELD], true))->values(),
+            'meeting' => $open->filter(fn ($row) => in_array($row['state']['stage'], [ProbationReviews::STAGE_MEETING_SET, ProbationReviews::STAGE_MEETING_DUE, ProbationReviews::STAGE_MEETING_HELD], true))->values(),
             'overdue' => $open->filter(fn ($row) => $row['state']['stage'] === ProbationReviews::STAGE_OVERDUE)->values(),
             'decided' => $decided,
             'none' => collect(),
@@ -86,7 +86,7 @@ class ProbationReviewsController extends Controller
             'counts' => [
                 'open' => $open->count(),
                 'needs_meeting' => $count([ProbationReviews::STAGE_NEEDS_MEETING]),
-                'meeting' => $count([ProbationReviews::STAGE_MEETING_SET, ProbationReviews::STAGE_MEETING_HELD]),
+                'meeting' => $count([ProbationReviews::STAGE_MEETING_SET, ProbationReviews::STAGE_MEETING_DUE, ProbationReviews::STAGE_MEETING_HELD]),
                 'overdue' => $count([ProbationReviews::STAGE_OVERDUE]),
                 'decided' => $decided->count(),
                 'none' => $none->count(),
@@ -115,7 +115,7 @@ class ProbationReviewsController extends Controller
             'canChange' => $this->mayChange(),
             'canOpenDocuments' => $access->allows(Auth::user()),
             'documents' => EmployeeDocument::where('employee_id', $staff->id)
-                ->whereIn('title', [ProbationReviews::DOC_EVALUATION, ProbationReviews::DOC_AGREEMENT, ProbationReviews::DOC_LETTER])->orderByDesc('id')->get(),
+                ->whereIn('title', [ProbationReviews::DOC_MINUTES, ProbationReviews::DOC_EVALUATION, ProbationReviews::DOC_AGREEMENT, ProbationReviews::DOC_LETTER])->orderByDesc('id')->get(),
             'attendeeChoices' => Staff::whereIn('current_status_id', [1, 2, 4])->orderBy('full_names')->get(['id', 'full_names', 'staff_number']),
             'defaultAttendees' => array_values(array_filter([(int) $staff->id, $manager?->id ? (int) $manager->id : null])),
             'encryptedId' => $encryptedId,
@@ -148,6 +148,54 @@ class ProbationReviewsController extends Controller
         $review = $this->probation->scheduleMeeting($contract, $at, $data['venue'] ?? null, $data['attendees'] ?? [], Auth::id());
 
         return redirect()->route('probation.show', $encryptedId)->with('success', 'The review meeting is set for ' . $review->meeting_at->format('d M Y \a\t H:i') . '. The reminders have stopped.');
+    }
+
+    /** The review meeting really took place: when, who was there, and the minutes or an attendance sheet. This unlocks the decision. */
+    public function meetingHeld(Request $request, string $encryptedId)
+    {
+        $this->allow('update_probation_reviews');
+        $this->allowChange();
+        $contract = $this->find($encryptedId);
+
+        $data = $request->validate([
+            'held_date' => 'required|date|before_or_equal:today',
+            'held_time' => 'required|date_format:H:i',
+            'attendees' => 'required|array|min:1',
+            'attendees.*' => 'integer',
+            'minutes' => self::FILE_RULE,
+            'notes' => 'nullable|string|max:2000',
+            'confirmed' => 'accepted',
+        ], $this->messages() + [
+            'held_date.required' => 'Enter the date the meeting took place.',
+            'held_date.before_or_equal' => 'The meeting cannot be recorded as held on a day that has not come yet.',
+            'held_time.required' => 'Enter the time the meeting started.',
+            'held_time.date_format' => 'Enter the time like 14:30.',
+            'attendees.required' => 'Choose who attended the meeting.',
+            'attendees.min' => 'Choose who attended the meeting.',
+            'minutes.required' => 'Attach the minutes of the meeting, or an attendance sheet signed by those who attended.',
+            'confirmed.accepted' => 'Tick the box to confirm that the meeting took place with the people listed.',
+        ]);
+
+        $at = CarbonImmutable::parse($data['held_date'] . ' ' . $data['held_time']);
+        $this->probation->recordMeetingHeld($contract, $at, $data['attendees'], $request->file('minutes'), $data['notes'] ?? null, Auth::id());
+
+        return redirect()->route('probation.show', $encryptedId)->with('success', 'The review meeting is recorded as held. You can now record the decision.');
+    }
+
+    /** The meeting did not take place on the planned day: the date is cleared and has to be set again. */
+    public function meetingNotHeld(Request $request, string $encryptedId)
+    {
+        $this->allow('update_probation_reviews');
+        $this->allowChange();
+        $contract = $this->find($encryptedId);
+
+        $data = $request->validate(['reason' => 'required|string|min:5|max:2000'], [
+            'reason.required' => 'Say why the meeting did not take place.',
+            'reason.min' => 'Say why the meeting did not take place (at least 5 characters).',
+        ]);
+        $this->probation->recordMeetingNotHeld($contract, $data['reason'], Auth::id());
+
+        return redirect()->route('probation.show', $encryptedId)->with('success', 'Recorded: the meeting did not take place. Set a new date for the review meeting.');
     }
 
     public function confirm(Request $request, string $encryptedId)
@@ -239,6 +287,8 @@ class ProbationReviewsController extends Controller
             'agreement.max' => 'The file is too big (the limit is 5 MB).',
             'letter.mimes' => 'The file must be a PDF or an image (PNG or JPG).',
             'letter.max' => 'The file is too big (the limit is 5 MB).',
+            'minutes.mimes' => 'The file must be a PDF or an image (PNG or JPG).',
+            'minutes.max' => 'The file is too big (the limit is 5 MB).',
         ];
     }
 }

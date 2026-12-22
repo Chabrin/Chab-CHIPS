@@ -28,13 +28,18 @@ class ReturnReconciliationService
 
     protected ClientAdvanceService $advances;
 
+    protected ReturnPostingService $posting;
+
     /**
-     * Inject the advance service, which updates an advance when a return recovers its instalment.
+     * Inject the advance service, which updates an advance when a return recovers its instalment, and the posting service,
+     * which closes a return the expenses used up.
      *
      * @param ClientAdvanceService $advances
+     * @param ReturnPostingService $posting
      */
-    public function __construct(ClientAdvanceService $advances) {
+    public function __construct(ClientAdvanceService $advances, ReturnPostingService $posting) {
         $this->advances = $advances;
+        $this->posting = $posting;
     }
 
     /**
@@ -145,14 +150,62 @@ class ReturnReconciliationService
     }
 
     /**
+     * The expenses that were already on the client account, due, and not reserved by another return when this return was
+     * generated, but that the generation did not take: one it left because it did not fit, or one the rule of the time did not
+     * include (a registration fee tied to a property, on a merged return generated before a merged return took every client
+     * expense). Same rule as lateExpenses() but dated up to the generation. They never hold the voucher back: the accountant
+     * adds the ones that belong on this return.
+     *
+     * @param ReturnSummary $return
+     * @param bool $lock lock the rows, for use inside reconcile()
+     * @return Collection
+     */
+    public function olderExpenses(ReturnSummary $return, bool $lock = false): Collection {
+        if ($return->return_type === 'UTILITYRETURN' || str_starts_with((string) $return->return_code, 'RU') || !$return->prepared_date) {
+            return collect();
+        }
+
+        $clientId = $this->clientId($return);
+
+        if (!$clientId) {
+            return collect();
+        }
+
+        [$sql, $bindings] = $this->candidateSql($return, $clientId, false, true);
+
+        return collect(DB::select($sql . ' ORDER BY la.id' . ($lock ? ' FOR UPDATE OF la' : ''), $bindings));
+    }
+
+    /**
      * How many late expenses still to reconcile (posted since the return was generated or last reconciled), and how much, each
-     * of the given returns has, for the list. Clients with nothing late are
-     * skipped with one query, so the list does not run a query per return.
+     * of the given returns has, for the list.
      *
      * @param Collection $returns return summaries
      * @return array return id => ['count' => int, 'total' => float]
      */
     public function lateTotals(Collection $returns): array {
+        return $this->rowTotals($returns, fn (ReturnSummary $return) => $this->lateExpenses($return, false, true));
+    }
+
+    /**
+     * How many older expenses (see olderExpenses()), and how much, each of the given returns could still take, for the list.
+     *
+     * @param Collection $returns return summaries
+     * @return array return id => ['count' => int, 'total' => float]
+     */
+    public function olderTotals(Collection $returns): array {
+        return $this->rowTotals($returns, fn (ReturnSummary $return) => $this->olderExpenses($return));
+    }
+
+    /**
+     * Count and total the rows a finder returns for each return. Clients with no open expense row at all are skipped with one
+     * query, so the list does not run a query per return.
+     *
+     * @param Collection $returns return summaries
+     * @param \Closure $find ReturnSummary => Collection of ledger rows
+     * @return array return id => ['count' => int, 'total' => float]
+     */
+    protected function rowTotals(Collection $returns, \Closure $find): array {
         $codes = "'" . implode("','", self::EXPENSE_CODES) . "'";
         $clients = DB::table('sys_pm_clients')->whereIn('reference_number', $returns->pluck('landlord_code')->unique()->all())->pluck('id', 'reference_number');
 
@@ -173,10 +226,10 @@ class ReturnReconciliationService
                 continue;
             }
 
-            $late = $this->lateExpenses($return, false, true);
+            $rows = $find($return);
 
-            if ($late->isNotEmpty()) {
-                $totals[$return->id] = ['count' => $late->count(), 'total' => round((float) $late->sum('debit_amount'), 2)];
+            if ($rows->isNotEmpty()) {
+                $totals[$return->id] = ['count' => $rows->count(), 'total' => round((float) $rows->sum('debit_amount'), 2)];
             }
         }
 
@@ -214,7 +267,8 @@ class ReturnReconciliationService
             return ['count' => 0, 'total' => 0.0, 'net_balance' => round((float) $return->net_balance, 2), 'settled' => false];
         }
 
-        $late = $this->lateExpenses($return, true)->keyBy('id');   // everything posted since generation, reviewed or not
+        // Everything the return could take: posted since generation (reviewed or not) and the older expenses the generation left
+        $late = $this->lateExpenses($return, true)->concat($this->olderExpenses($return, true))->keyBy('id');
         $chosen = collect($ledgerIds)->map(fn ($id) => $late[$id] ?? null);
 
         if ($chosen->contains(null)) {
@@ -267,34 +321,12 @@ class ReturnReconciliationService
         $settled = $newNet <= 0;
 
         if ($settled) {
-            $this->settleWithoutVoucher($return);
+            $this->posting->closeIfNothingToPay($return);
         }
 
         Log::info('ReturnReconciliationService: expenses added to the return', ['return_code' => $code, 'count' => $chosen->count(), 'total' => $total, 'net_balance' => $newNet, 'user_id' => $userId]);
 
         return ['count' => $chosen->count(), 'total' => $total, 'net_balance' => $newNet, 'settled' => $settled];
-    }
-
-    /**
-     * Flag a return the expenses used up as paid, as a payout would, so it leaves the list: there is no cheque to write.
-     * A merged return's property returns are flagged with it, and the invoices on them are marked processed.
-     *
-     * @param ReturnSummary $return the return whose net is now nil
-     */
-    protected function settleWithoutVoucher(ReturnSummary $return): void {
-        $code = (string) $return->return_code;
-        $isMaster = $return->return_type === 'MASTERRETURN';
-        $codes = $isMaster ? ReturnSummary::where('parent_return_code', $code)->pluck('return_code')->all() : [];
-
-        ReturnSummary::where('id', $return->id)->update(['paid_status' => 1, 'amount_paid' => 0]);
-
-        if ($isMaster) {
-            ReturnSummary::where('parent_return_code', $code)->where('paid_status', 0)->update(['paid_status' => 1, 'amount_paid' => DB::raw('net_balance')]);
-        }
-
-        DB::table('sys_pm_debtors_invoices')
-            ->whereIn('id', DB::table('cb_returns_clients')->whereIn('return_code', array_merge([$code], $codes))->whereNotNull('invoice_id')->select('invoice_id'))
-            ->update(['processed' => 'Yes']);
     }
 
     /**
@@ -318,9 +350,10 @@ class ReturnReconciliationService
      * @param ReturnSummary $return
      * @param int $clientId
      * @param bool $sinceReview only the expenses posted after the last reconcile
+     * @param bool $older the expenses posted up to the generation instead of after it
      * @return array [sql, bindings]
      */
-    protected function candidateSql(ReturnSummary $return, int $clientId, bool $sinceReview): array {
+    protected function candidateSql(ReturnSummary $return, int $clientId, bool $sinceReview, bool $older = false): array {
         $codes = "'" . implode("','", self::EXPENSE_CODES) . "'";
         $isMaster = $return->return_type === 'MASTERRETURN';
         $bindings = [(string) $return->return_code, $clientId];
@@ -361,7 +394,10 @@ class ReturnReconciliationService
         $since = collect([$return->prepared_date, $sinceReview ? $return->reconciled_at : null])->filter()->max();
         $sinceSql = '';
 
-        if ($since) {
+        if ($older) {
+            $sinceSql = 'AND la.entry_date <= CAST(? AS timestamp)';
+            $bindings[] = $return->prepared_date->format('Y-m-d H:i:s');
+        } elseif ($since) {
             $sinceSql = 'AND la.entry_date > CAST(? AS timestamp)';
             $bindings[] = $since->format('Y-m-d H:i:s');
         }

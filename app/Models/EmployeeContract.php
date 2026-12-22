@@ -27,6 +27,9 @@ class EmployeeContract extends Model
         'created_by',
         'basic_salary',
         'staff_number',
+        'gratuity_enabled',
+        'gratuity_basis',
+        'gratuity_rate',
     ];
 
     protected $casts = [
@@ -34,6 +37,8 @@ class EmployeeContract extends Model
         'date_start' => 'datetime',
         'date_end' => 'datetime',
         'basic_salary' => 'decimal:2',
+        'gratuity_enabled' => 'boolean',
+        'gratuity_rate' => 'decimal:2',
     ];
 
     /**

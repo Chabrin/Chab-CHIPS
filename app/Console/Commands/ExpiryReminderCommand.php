@@ -6,6 +6,7 @@ use App\Models\Notification;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -33,6 +34,12 @@ abstract class ExpiryReminderCommand extends Command
     /** The line printed when the command runs. */
     abstract protected function summaryLine(array $summary): string;
 
+    /** Who is told: the HR Manager and the Directors, unless a command says otherwise. */
+    protected function recipients(): Collection
+    {
+        return User::where('block', 0)->whereHas('roles', fn ($query) => $query->whereIn('name', ['hr_manager', 'directors']))->get();
+    }
+
     /** Where the reminder in the bell leads: the staff list, unless a command says otherwise. */
     protected function actionUrl(): string
     {
@@ -45,9 +52,9 @@ abstract class ExpiryReminderCommand extends Command
         $this->info($this->summaryLine($summary));
         $message = $this->message($summary);
 
-        $recipients = User::where('block', 0)->whereHas('roles', fn ($query) => $query->whereIn('name', ['hr_manager', 'directors']))->get();
+        $recipients = $this->recipients();
         if ($recipients->isEmpty()) {
-            $this->warn('No unblocked HR Manager or Directors users were found. No notifications created.');
+            $this->warn('Nobody to tell was found (no unblocked HR Manager, Directors or committee members). No notifications created.');
 
             return self::SUCCESS;
         }

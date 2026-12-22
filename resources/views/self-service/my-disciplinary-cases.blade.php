@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Crypt;
                 <div class="card">
                     <div class="card-header card-no-border d-flex align-items-center">
                         <h5 class="mb-0">My Disciplinary Records</h5>
+                        <a href="{{ route('discipline.tracker.create.incident') }}" class="btn btn-outline-primary btn-sm ms-auto">Report an incident</a>
                     </div>
                     <div class="card-body">
                         @if(session('success'))
@@ -229,6 +230,12 @@ use Illuminate\Support\Facades\Crypt;
                                                                 }
                                                             }
                                                         }
+                                                    // Their own letters
+                                                    foreach ([['showCauseNotice', 'discipline.tracker.show.cause.letter', 'Show cause letter'], ['hearings', 'discipline.tracker.hearing.notice', 'Hearing notice'], ['outcome', 'discipline.tracker.decision.letter', 'Decision letter']] as [$relation, $route, $label]) {
+                                                        if (filled($case->$relation)) {
+                                                            $pendingActions[] = '<a href="' . route($route, $case->id) . '" target="_blank" class="d-block small">' . $label . '</a>';
+                                                        }
+                                                    }
                                                     @endphp
                                                     @if(count($pendingActions))
                                                         {!! implode(' ', $pendingActions) !!}
@@ -563,6 +570,12 @@ function openAppealModal(caseId, caseNumber) {
 }
 
 $(document).ready(function() {
+    // One click, one send: saving takes a few seconds, and a second click showed an error beside the success message
+    var $sendButtons = $('#employeeResponseForm, #extensionRequestForm, #fileAppealForm').on('submit', function() {
+        $(this).find('button[type=submit]').prop('disabled', true);
+    }).find('button[type=submit]');
+    $(document).ajaxError(function() { $sendButtons.prop('disabled', false); });
+
     // Submit Employee Response
     $('#employeeResponseForm').on('submit', function(e) {
         e.preventDefault();
@@ -582,11 +595,7 @@ $(document).ready(function() {
                 }
             },
             error: function(xhr) {
-                if(xhr.status === 403 && xhr.responseJSON?.error) {
-                    toastr.error(xhr.responseJSON.error);
-                } else {
-                    toastr.error('Failed to submit response. Please try again.');
-                }
+                toastr.error(xhr.responseJSON?.error || 'Failed to submit response. Please try again.');
             }
         });
     });

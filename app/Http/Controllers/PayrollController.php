@@ -1218,9 +1218,11 @@ class PayrollController extends Controller
      * One staff member's pay for a period, worked out exactly as the run works it out but leaving the Akiba amounts out, so the Akiba upload
      * can check whether adding them would break the legal limit on deductions. Nothing is saved.
      *
-     * @return array{gross: float, other_total: float}|null  null when they have no contract to pay in that period
+     * With $withAkiba the month's confirmed Akiba amounts are counted too (a salary advance wants every deduction; the Akiba upload does not).
+     *
+     * @return array{gross: float, other_total: float, basic: float, scheduled: array<int, array{name: string, kind: string, amount: float}>}|null  null when they have no contract to pay in that period
      */
-    public function estimateForLimits(int $staffId, PayrollPeriod $period): ?array
+    public function estimateForLimits(int $staffId, PayrollPeriod $period, bool $withAkiba = false): ?array
     {
         $startDate = $period->start_date->format('Y-m-d');
         $endDate = $period->end_date->format('Y-m-d');
@@ -1240,10 +1242,16 @@ class PayrollController extends Controller
             $contract->staff->full_names ?? 'Unknown', $contract->basic_salary, $contract->staff_id, $contract->staff_number, $contract->position_id,
             $contract->staff->department_id ?? null, $this->statutoryElements(), $startDate, $period->id, $contract->id, $activeDays,
             (int) $period->start_date->diffInDays($period->end_date) + 1, $endDate, $contract->date_start?->toDateString(),
-            $contract->date_end?->toDateString(), $this->recurringForEveryone(), $periodItems, false
+            $contract->date_end?->toDateString(), $this->recurringForEveryone(), $periodItems, $withAkiba
         );
 
-        return ['gross' => (float) $data['gross_pay'], 'other_total' => (float) $data['total_deductions']];
+        return [
+            'gross' => (float) $data['gross_pay'],
+            'other_total' => (float) $data['total_deductions'],
+            // For a salary advance, which asks about the basic pay and which deductions are company loans
+            'basic' => (float) $data['basic_salary'],
+            'scheduled' => array_map(fn ($info) => ['name' => (string) $info['name'], 'kind' => (string) $info['kind'], 'amount' => (float) $info['deduction_amount']], $data['scheduled_deductions_info'] ?? []),
+        ];
     }
 
     /**

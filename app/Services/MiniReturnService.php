@@ -13,7 +13,7 @@ use Illuminate\Support\Facades\Log;
  * Generates a mini return: one property, any time after the month's main return is approved, carrying only the money
  * that came in late and has not been passed to the landlord yet (rent of earlier months, bills paid since). The closed
  * main return is never touched. It is built with the same lines, commission and deduction rules as a main return, goes
- * through the same approval and is paid by its own payment voucher. Advances are not recovered on a mini return: they come off the main return.
+ * through the same approval and is paid by its own payment voucher. Advances are not recovered on a mini return: they come off the main return. Recoveries (Paid Owner and the others) confirmed after the main return was approved are: the mini return takes them, up to what it owes the client.
  *
  * The return code is R + a sequence digit (2 to 9) + period + landlord + property, as in the legacy mini returns: the
  * main return is R1, the first mini return of the month R2, the next R3, and so on.
@@ -164,10 +164,12 @@ class MiniReturnService
             foreach ($codes as $generatedCode) {
                 if (str_starts_with($generatedCode, 'R' . $sequence)) {
                     $this->insertAdvancePaymentLines($period, $transactionDate, $userId, $year, $month, (int) $property->id, $generatedCode);
+                    $this->insertRecoveryLines($period, $transactionDate, $userId, $year, $month, (int) $property->id, $generatedCode);
                     $this->insertCommissionLines($period, $transactionDate, $userId, (int) $property->id, $generatedCode);
                 }
             }
             $this->insertMainReturnSummariesLegacy($period, $year, $month, $monthName, $preparedBy, (int) $property->id, 'MINIRETURN', $codes);
+            $this->linkTakenRecoveries();
 
             $netBalance = (float) DB::table('cb_returns_summary')->whereIn('return_code', $codes)->sum('net_balance');
             Log::info('MiniReturnService: mini return generated', ['return_codes' => $codes, 'lines' => $lines, 'net_balance' => $netBalance, 'user_id' => $userId]);
@@ -242,6 +244,7 @@ class MiniReturnService
         }
 
         $this->deleteApprovalItemsForReturns($period, $codes);
+        $this->releaseMoneyRecoveries(DB::table('cb_returns_summary')->where('return_period', $period)->where('approved_status', '!=', 1)->whereIn('return_code', $codes)->pluck('id')->all());
         DB::table('cb_returns_clients')->where('return_period', (int) $period)->whereIn('return_code', $codes)->delete();
         DB::table('cb_returns_summary')->where('return_period', $period)->where('approved_status', '!=', 1)->whereIn('return_code', $codes)->delete();
         DB::table('cb_landlord_account')->whereIn('return_code', $codes)->update([

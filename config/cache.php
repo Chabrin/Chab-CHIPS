@@ -43,7 +43,9 @@ return [
             'connection' => env('DB_CACHE_CONNECTION'),
             'table' => env('DB_CACHE_TABLE', 'cb_cache'),
             'lock_connection' => env('DB_CACHE_LOCK_CONNECTION'),
-            'lock_table' => env('DB_CACHE_LOCK_TABLE'),
+            // This system names its tables cb_cache and cb_cache_locks. Without this default Laravel looks for "cache_locks", which does
+            // not exist, and every scheduled job (they all use withoutOverlapping) fails before it starts.
+            'lock_table' => env('DB_CACHE_LOCK_TABLE', 'cb_cache_locks'),
         ],
 
         'file' => [

@@ -26,7 +26,9 @@
             </div>
         </div>
         <div class="card-body">
+            @include('discipline_tracker.partials.findings', ['case' => $case])
             @if($case->showCauseNotice)
+                <a href="{{ route('discipline.tracker.show.cause.letter', $case->id) }}" target="_blank" class="btn btn-outline-primary btn-sm mb-3">Show cause letter (print)</a>
                 @php
                     // Calculate deadline status
                     $originalDeadline = \Carbon\Carbon::parse($case->showCauseNotice->response_deadline);
@@ -186,7 +188,7 @@
                             <ul class="list-group">
                                 @foreach($case->showCauseNotice->documents as $doc)
                                     <li class="list-group-item">
-                                        <a href="{{ asset('storage/' . $doc->document_path) }}" target="_blank">{{ $doc->document_name }}</a>
+                                        <a href="{{ route('discipline.tracker.document', ['show_cause', $doc->id]) }}" target="_blank">{{ $doc->document_name }}</a>
                                     </li>
                                 @endforeach
                             </ul>
@@ -326,6 +328,8 @@
                         </div>
                     @endif
                 </div>
+            @elseif($case->current_step == 7 && !$case->investigationReport?->grounds)
+                <div class="alert alert-info">The show cause letter can be issued once the findings above show grounds.</div>
             @elseif($case->current_step == 7)
                 <!-- Form Mode -->
                 <form id="issueShowCauseForm" enctype="multipart/form-data">
@@ -334,7 +338,7 @@
                         <div class="col-md-12 mb-3">
                             <div class="alert alert-info">
                                 <span class="material-symbols-outlined" style="vertical-align:middle;">info</span>
-                                <strong>Note:</strong> The standard response deadline is 48 hours from the issue date. You can extend this deadline later if needed.
+                                <strong>Note:</strong> The employee gets at least {{ config('discipline.response_hours') }} hours to respond, counted from now. You can extend the deadline later.
                             </div>
                         </div>
 
@@ -345,13 +349,13 @@
 
                         <div class="col-md-6 mb-3">
                             <label for="issue_date" class="form-label">Issue Date <span class="text-danger">*</span></label>
-                            <input type="date" class="form-control" name="issue_date" id="issue_date" value="{{ date('Y-m-d') }}" required>
+                            <input type="date" class="form-control" name="issue_date" id="issue_date" value="{{ date('Y-m-d') }}" min="{{ date('Y-m-d') }}" required>
                         </div>
 
                         <div class="col-md-6 mb-3">
                             <label for="response_deadline" class="form-label">Response Deadline <span class="text-danger">*</span></label>
                             <input type="datetime-local" class="form-control" name="response_deadline" id="response_deadline" required>
-                            <small class="text-muted">Default: 48 hours from issue date</small>
+                            <small class="text-muted">At least {{ config('discipline.response_hours') }} hours from now</small>
                         </div>
 
                         <div class="col-md-6 mb-3">
@@ -421,21 +425,13 @@
 
                 <script>
                 $(document).ready(function() {
-                    // Auto-calculate deadline (48 hours from issue date) and enforce it as a
-                    // real minimum — HR policy requires at least 48 hours, not just a default.
-                    $('#issue_date').on('change', function() {
-                        let issueDate = new Date($(this).val());
-                        if (!isNaN(issueDate)) {
-                            issueDate.setHours(issueDate.getHours() + 48);
-                            let deadlineStr = issueDate.toISOString().slice(0, 16);
-                            $('#response_deadline').val(deadlineStr).attr('min', deadlineStr);
-                        }
-                    });
-
-                    // Trigger on page load if date is already set
-                    if ($('#issue_date').val()) {
-                        $('#issue_date').trigger('change');
-                    }
+                    // The earliest deadline, in this computer's local time; an hour is added for filling in the form
+                    (function() {
+                        const pad = n => String(n).padStart(2, '0');
+                        const local = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+                        const earliest = new Date(Date.now() + {{ (int) config('discipline.response_hours') }} * 3600000);
+                        $('#response_deadline').attr('min', local(earliest)).val(local(new Date(earliest.getTime() + 3600000)));
+                    })();
 
                     $('#issueShowCauseForm').on('submit', function(e) {
                         e.preventDefault();

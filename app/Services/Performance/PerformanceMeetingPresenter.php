@@ -47,6 +47,7 @@ class PerformanceMeetingPresenter
             'meeting' => $meeting ? $this->meeting($meeting, $review, $isHr) : null,
             'sections' => PerformanceMeeting::SECTIONS,
             'approvable' => PerformanceMeeting::APPROVABLE,
+            'skill_areas' => app(PerformanceAnalysis::class)->skillAreas(),
             'min_committee' => $this->meetings->minCommittee(),
         ];
 

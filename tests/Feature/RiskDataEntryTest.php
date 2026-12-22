@@ -192,7 +192,7 @@ class RiskDataEntryTest extends TestCase
         return compact('recorded', 'payslip', 'contract', 'nothing');
     }
 
-    public function test_the_exit_dates_page_lists_by_what_is_known(): void
+    public function test_the_leavers_are_listed_by_what_is_known_about_their_exit_date(): void
     {
         $this->leavers();
         $exits = app(ExitDates::class);
@@ -203,39 +203,6 @@ class RiskDataEntryTest extends TestCase
         $this->assertCount(4, $exits->rows('all'));
         $this->assertSame('last payslip', $exits->rows('needs_confirming')->firstWhere('name', 'PAYSLIP')['estimate_source']);
         $this->assertSame('2026-04-30', $exits->rows('needs_confirming')->firstWhere('name', 'PAYSLIP')['end']->toDateString());
-    }
-
-    public function test_typing_an_exit_date_records_it_as_confirmed_with_how_they_left(): void
-    {
-        $ids = $this->leavers();
-        $exits = app(ExitDates::class);
-
-        $count = $exits->save([
-            $ids['nothing'] => ['exit_date' => '2025-12-31', 'exit_type' => 'resigned', 'exit_reason' => 'Moved abroad'],
-            $ids['payslip'] => ['exit_date' => '', 'exit_type' => '', 'exit_reason' => ''],
-        ], self::HR);
-
-        $this->assertSame(1, $count, 'a row with nothing typed is skipped');
-        $saved = DB::table('sys_staff')->find($ids['nothing']);
-        $this->assertSame(['2025-12-31', 'resigned', 'Moved abroad', 0], [substr($saved->exit_date, 0, 10), $saved->exit_type, $saved->exit_reason, (int) $saved->exit_date_estimated]);
-        $this->assertSame('recorded', app(Workforce::class)->all()[$ids['nothing']]['end_source']);
-        $this->assertSame([], $exits->rows('unknown')->pluck('name')->all());
-    }
-
-    public function test_exit_dates_that_make_no_sense_are_refused_and_nothing_is_saved(): void
-    {
-        $ids = $this->leavers();
-        $still = DB::table('sys_staff')->where('full_names', 'STILL HERE')->value('id');
-        $exits = app(ExitDates::class);
-        $try = fn (array $row, int $id) => $this->error(fn () => $exits->save([$id => $row], self::HR), "rows.{$id}." . (isset($row['exit_type']) && $row['exit_type'] === 'flew' ? 'exit_type' : 'exit_date'));
-
-        $this->assertStringContainsString('cannot be in the future', $try(['exit_date' => '2027-01-01'], $ids['nothing']));
-        $this->assertStringContainsString('before the start date', $try(['exit_date' => '2015-01-01'], $ids['nothing']));
-        $this->assertStringContainsString('like 2026-03-31', $try(['exit_date' => '31/03/2026'], $ids['nothing']));
-        $this->assertStringContainsString('Enter the exit date', $try(['exit_date' => '', 'exit_type' => 'resigned'], $ids['nothing']));
-        $this->assertStringContainsString('Only staff marked Terminated', $try(['exit_date' => '2026-03-01'], $still));
-        $this->assertStringContainsString('listed ways of leaving', $try(['exit_date' => '2026-03-01', 'exit_type' => 'flew'], $ids['nothing']));
-        $this->assertNull(DB::table('sys_staff')->find($ids['nothing'])->exit_date);
     }
 
     public function test_recording_the_estimates_marks_them_as_proposals_and_only_for_those_with_an_estimate(): void
@@ -253,19 +220,6 @@ class RiskDataEntryTest extends TestCase
         $this->assertSame(0, $exits->acceptEstimates([$ids['payslip']]), 'a proposal is not rewritten');
     }
 
-    public function test_confirming_a_proposed_date_makes_it_recorded_and_leaves_recorded_ones_alone(): void
-    {
-        $ids = $this->leavers();
-        $exits = app(ExitDates::class);
-        $exits->acceptEstimates([$ids['payslip']]);
-
-        $this->assertSame(1, $exits->confirm([$ids['payslip'], $ids['recorded'], $ids['nothing']]));
-
-        $this->assertSame('recorded', app(Workforce::class)->all()[$ids['payslip']]['end_source']);
-        $this->assertSame(0, (int) DB::table('sys_staff')->find($ids['payslip'])->exit_date_estimated);
-        $this->assertSame(0, $exits->confirm([$ids['payslip']]), 'already confirmed');
-    }
-
     public function test_the_backfill_command_previews_then_records_proposals(): void
     {
         $ids = $this->leavers();
@@ -274,11 +228,11 @@ class RiskDataEntryTest extends TestCase
             ->expectsOutputToContain('with nothing to estimate from: 1')->expectsOutputToContain('Preview only')->assertSuccessful();
         $this->assertNull(DB::table('sys_staff')->find($ids['payslip'])->exit_date, 'a preview writes nothing');
 
-        $this->artisan('risk:backfill-exit-dates --apply')->expectsOutputToContain('Recorded 2 proposed exit dates')->assertSuccessful();
+        $this->artisan('risk:backfill-exit-dates --apply')->expectsOutputToContain('Recorded 2 estimated exit dates')->assertSuccessful();
 
         $this->assertSame('2026-06-30', substr(DB::table('sys_staff')->find($ids['contract'])->exit_date, 0, 10));
         $this->assertNull(DB::table('sys_staff')->find($ids['nothing'])->exit_date, 'a date found nowhere is never invented');
-        $this->artisan('risk:backfill-exit-dates --apply')->expectsOutputToContain('Recorded 0 proposed exit dates')->assertSuccessful();
+        $this->artisan('risk:backfill-exit-dates --apply')->expectsOutputToContain('Recorded 0 estimated exit dates')->assertSuccessful();
     }
 
     public function test_the_recorded_exit_date_beats_an_estimate_in_the_figures(): void
@@ -302,18 +256,37 @@ class RiskDataEntryTest extends TestCase
         app(RiskTargets::class)->save('tenure', ['green_low' => '30', 'red_low' => '20'], self::HR);
     }
 
-    public function test_the_daily_check_tells_hr_and_the_directors_which_metrics_are_red(): void
+    public function test_the_daily_check_tells_hr_and_the_directors_which_risks_are_critical_and_what_to_do(): void
     {
         $this->redTenure();
 
-        $this->artisan('risk:check-metrics')->expectsOutputToContain('red')->assertSuccessful();
+        $this->artisan('risk:check-metrics')->expectsOutputToContain('critical')->assertSuccessful();
 
         $notes = Notification::where('type', 'RiskComplianceSummary')->get();
         $this->assertSame([self::HR, 102], $notes->pluck('notifiable_id')->sort()->values()->all(), 'the HR Manager and the Directors, not the Accountant');
         $this->assertSame('Risk and Compliance', $notes[0]->title);
         $this->assertStringContainsString('Length of Service (Tenure)', $notes[0]->message);
-        $this->assertStringContainsString('red on the Risk and Compliance scorecard', $notes[0]->message);
+        $this->assertStringContainsString('on the Risk and Compliance scorecard (year to date)', $notes[0]->message);
+        $this->assertStringContainsString('Escalate to the Risk Committee.', $notes[0]->message);
+        $this->assertStringContainsString('red line under 20 years', $notes[0]->message, 'the bell carries the red line, so a member needs no scorecard access');
+        $this->assertStringContainsString('To do: Structural career mapping and leadership training', $notes[0]->message);
         $this->assertSame('/hr/risk-compliance', $notes[0]->action_url);
+    }
+
+    public function test_the_committee_is_told_as_well_and_a_member_without_a_login_is_not_a_recipient(): void
+    {
+        $this->redTenure();
+        (require database_path('migrations/2026_12_15_100000_create_risk_committee_members_table.php'))->up();
+        $member = $this->addStaff(['full_names' => 'COMMITTEE PERSON']);
+        $withoutLogin = $this->addStaff(['full_names' => 'NO LOGIN']);
+        DB::table('josya_users')->insert(['id' => 140, 'name' => 'Committee Person', 'staff_id' => $member]);
+        \App\Models\RiskCommitteeMember::create(['staff_id' => $member]);
+        \App\Models\RiskCommitteeMember::create(['staff_id' => $withoutLogin]);
+
+        $this->artisan('risk:check-metrics')->assertSuccessful();
+
+        $recipients = Notification::where('type', 'RiskComplianceSummary')->pluck('notifiable_id')->sort()->values()->all();
+        $this->assertSame([self::HR, 102, 140], $recipients, 'HR, the Directors and the member who has a login');
     }
 
     public function test_the_alert_is_updated_while_unread_and_cleared_when_nothing_is_red(): void
@@ -327,7 +300,7 @@ class RiskDataEntryTest extends TestCase
         $this->artisan('risk:check-metrics')->assertSuccessful();
 
         $this->assertSame(0, Notification::where('type', 'RiskComplianceSummary')->unread()->count());
-        $this->assertSame('No Risk and Compliance metric is red now.', Notification::where('type', 'RiskComplianceSummary')->first()->message);
+        $this->assertStringContainsString('No Risk and Compliance metric is Critical now.', Notification::where('type', 'RiskComplianceSummary')->first()->message);
     }
 
     public function test_the_daily_check_saves_last_months_figures_once(): void
