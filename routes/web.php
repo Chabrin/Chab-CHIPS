@@ -85,9 +85,11 @@ Route::middleware(['auth', 'onelogin', 'acess_checker'])->group(function () {
     Route::get('/property/ownership-transfers/{transfer}/statement', [\App\Http\Controllers\PropertyOwnershipTransferController::class, 'statement'])->whereNumber('transfer')->name('property-transfers.statement');
     Route::get('/property/ownership-transfers/{transfer}/agreements/{side}', [\App\Http\Controllers\PropertyOwnershipTransferController::class, 'agreement'])->whereNumber('transfer')->whereIn('side', ['outgoing', 'incoming'])->name('property-transfers.agreement');
     Route::get('/property/ownership-transfers/{transfer}/agreements/{side}/documents/{document}', [\App\Http\Controllers\PropertyOwnershipTransferController::class, 'agreementDocument'])->whereNumber(['transfer', 'document'])->whereIn('side', ['outgoing', 'incoming'])->name('property-transfers.agreement-document');
+    require __DIR__.'/unit_changes.php';
     Route::get('/approvals/new-tenants', [\App\Http\Controllers\TenantReviewController::class, 'index'])->name('tenant-reviews.index');
     Route::get('/approvals/new-tenants/reconciliation', [\App\Http\Controllers\TenantReviewController::class, 'index'])->name('tenant-reviews.reconciliation');
     Route::get('/approvals/setup', [\App\Http\Controllers\TenantReviewController::class, 'setup'])->name('tenant-reviews.setup');
+    Route::post('/approvals/setup/tenant-exit', [\App\Http\Controllers\TenantReviewController::class, 'publishExit'])->name('tenant-exit-setup.publish');
     Route::post('/approvals/setup/tenant-onboarding', [\App\Http\Controllers\TenantReviewController::class, 'publish'])->name('tenant-reviews.publish');
     Route::post('/approvals/setup/returns', [\App\Http\Controllers\ReturnApprovalSetupController::class, 'publish'])->name('return-approval-setup.publish');
     Route::get('/approvals/new-tenants/{review}', [\App\Http\Controllers\TenantReviewController::class, 'show'])->name('tenant-reviews.show');
@@ -1611,6 +1613,9 @@ Route::middleware('throttle:5,1')->group(function () {
 
         // Page
         Route::get('/',                     [TenantExitController::class, 'index'])->name('index');
+        Route::get('/records/{exit}', [\App\Http\Controllers\TenantExitReviewController::class, 'record'])->whereNumber('exit')->name('record');
+        Route::get('/records/{exit}/actions', [\App\Http\Controllers\TenantExitReviewController::class, 'actions'])->whereNumber('exit')->name('actions');
+        Route::post('/records/{exit}/legacy-settlement', [PropertyConfirmationController::class, 'closeLegacyTenantExitAccount'])->whereNumber('exit')->name('legacy-settlement');
 
         // Exited tenants list page
         Route::get('/exited',              [TenantExitController::class, 'exitedTenantsIndex'])->name('exited');

@@ -23,6 +23,7 @@ class PropertyMerge extends Model
         'merged_property_name',
         'target_property_id',
         'bank_account_id',
+        'target_original_data',
         'notes',
         'current_status_id',
         'created_by',
@@ -35,6 +36,7 @@ class PropertyMerge extends Model
     ];
 
     protected $casts = [
+        'target_original_data' => 'array',
         'date_time' => 'datetime',
         'approved_at' => 'datetime',
         'reversed_at' => 'datetime',

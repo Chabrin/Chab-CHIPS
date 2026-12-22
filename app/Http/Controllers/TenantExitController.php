@@ -235,10 +235,21 @@ class TenantExitController extends Controller
      */
     public function getTenantExitProfile(Request $request)
     {
+        $requestedExit = $request->validate(['exit_id' => 'nullable|integer|min:1'])['exit_id'] ?? null;
+
         try {
             $tenantId = (int) Crypt::decrypt($request->input('tenant_id'));
+            $reviews = app(TenantExitReviewService::class);
+            $case = null;
+            if ($requestedExit) {
+                $case = TenantExit::where('tenant_id', $tenantId)->find($requestedExit);
+                if (!$case || !$reviews->canViewCase($case, $request->user())) {
+                    return response()->json(['success' => false, 'message' => 'This exit record is unavailable for the selected tenant.'], 404);
+                }
+            }
 
             $tenant = Client::tenants()
+                ->when($case, fn ($query) => $query->withAll())
                 ->with([
                     'property:id,property_name,reference_number',
                     'unit:id,unit_name,unit_code,rent_amount',
@@ -299,12 +310,14 @@ class TenantExitController extends Controller
                     ->toArray();
             }
 
-            $totalDepositRefunded = TenantExitDepositRefund::where('tenant_id', $tenantId)->whereNotNull('paid_at')->sum('refund_amount');
+            $totalDepositRefunded = Schema::hasColumn('cb_tenant_exit_deposit_refunds', 'paid_at')
+                ? number_format(TenantExitDepositRefund::where('tenant_id', $tenantId)->whereNotNull('paid_at')->sum('refund_amount'), 2)
+                : null;
 
             // ── Lease history ────────────────────────────────────────────────
             $l = $tenant->lease;
 
-            $leaseHistory = [
+            $leaseHistory = $l ? [
                 'id'          => $l->id,
                 'ref_number'  => $l->ref_number ?? '-',
                 'property'    => $l->property->property_name ?? '-',
@@ -313,13 +326,21 @@ class TenantExitController extends Controller
                 'date_end'    => $l->date_end    ? $l->date_end->format('d M Y')    : 'Present',
                 'is_active'   => $l->lease_status === 'Active',
                 'lease_status'=> $l->lease_status ?? '-',
-            ];
+            ] : [];
 
             // ── Existing exit record (if any) ────────────────────────────────
-            $exitRecord = TenantExit::where('tenant_id', $tenantId)
-                ->latest('id')
-                ->first();
+            $hasCurrentLease = $tenant->property_id && $tenant->unit_id && $tenant->lease()->billable()
+                ->where('sys_pm_lease_agreements.property_id', $tenant->property_id)
+                ->where('sys_pm_lease_agreements.unit_id', $tenant->unit_id)->exists();
+            $exitRecord = $case ?? TenantExit::where('tenant_id', $tenantId)
+                ->when($hasCurrentLease, fn ($query) => $query
+                    ->where('property_id', $tenant->property_id)->where('unit_id', $tenant->unit_id)
+                    ->where('current_status_id', 1))
+                ->latest('id')->first();
             $review = $exitRecord && Schema::hasTable('tenant_exit_reviews') ? $exitRecord->vacancyReview : null;
+            $propertyId = $exitRecord?->property_id ?? $tenant->property_id;
+            $property = $case ? $case->property()->withoutGlobalScopes()->first() : ($exitRecord ? $exitRecord->property : $tenant->property);
+            $unit = $exitRecord ? $exitRecord->unit : $tenant->unit;
 
             $dateChanges = $exitRecord ? TenantExitDateChange::where('exit_id', $exitRecord->id)->orderBy('created_at')->get()->map(fn($dc) => [
                 'previous_date' => $dc->previous_date->format('d M Y'),
@@ -338,6 +359,7 @@ class TenantExitController extends Controller
             ]) : collect();
 
             $settlement = $exitRecord ? TenantExitSettlement::where('exit_id', $exitRecord->id)->first() : null;
+            $inspection = $exitRecord?->inspection()->first();
 
             // ── Prior stay history ────────────────────────────────────────────
             $stayHistory = TenantHistory::where('tenant_id', $tenantId)
@@ -370,8 +392,8 @@ class TenantExitController extends Controller
                     'national_id'      => $tenant->national_id ?? '-',
                     'property_id'      => $tenant->property_id,
                     'unit_id'          => $tenant->unit_id,
-                    'property_name'    => $tenant->property->property_name ?? '-',
-                    'unit_name'        => $tenant->unit->unit_name ?? $tenant->unit->unit_code ?? '-',
+                    'property_name'    => $property?->property_name ?? '-',
+                    'unit_name'        => $unit?->unit_name ?? $unit?->unit_code ?? '-',
                     'rent_amount'      => $tenant->rent_amount ? number_format($tenant->rent_amount, 2) : '-',
                     'lease_start_date' => $tenant->lease_start_date ? date('d M Y', strtotime($tenant->lease_start_date)) : '-',
                     'next_of_kins'     => $tenant->nextOfKins->map(fn ($n) => [
@@ -386,12 +408,25 @@ class TenantExitController extends Controller
                 'closing_balance'=> $balance,
                 'closing_balance_formatted' => number_format($balance, 2),
                 'deposits'                => $deposits,
-                'total_deposit_refunded'  => number_format($totalDepositRefunded, 2),
+                'total_deposit_refunded'  => $totalDepositRefunded,
                 'stay_history'            => $stayHistory,
-                'exit_record'             => $exitRecord ? $exitRecord->toArray() : null,
+                'exit_record'             => $exitRecord ? array_replace($exitRecord->toArray(), [
+                    'vacate_notice_date' => $exitRecord->vacate_notice_date?->toDateString(),
+                    'intended_exit_date' => $exitRecord->intended_exit_date?->toDateString(),
+                    'actual_exit_date' => $exitRecord->actual_exit_date?->toDateString(),
+                ]) : null,
                 'date_changes'            => $dateChanges,
                 'field_visits'            => $fieldVisits,
+                'inspection'              => $inspection ? array_replace($inspection->only([
+                    'overall_condition', 'inspected_by_name', 'walls_condition', 'floors_condition', 'ceiling_condition',
+                    'doors_condition', 'windows_condition', 'plumbing_condition', 'electrical_condition', 'keys_returned',
+                    'keys_notes', 'damage_description', 'damage_amount', 'cleaning_required', 'cleaning_cost', 'general_notes',
+                ]), ['inspection_date' => $inspection->inspection_date?->toDateString()]) : null,
                 'settlement'              => $settlement,
+                'can_start_exit'          => (bool) $hasCurrentLease,
+                'can_edit_exit'           => $propertyId && $reviews->canEditPreparation((int) $propertyId, $request->user()),
+                'can_submit_vacancy'      => $exitRecord && $reviews->canPrepare($exitRecord, $request->user()),
+                'can_submit_settlement'   => $exitRecord && ($review ? $reviews->canPrepare($exitRecord, $request->user()) : $reviews->canEditPreparation((int) $propertyId, $request->user())),
                 'vacancy_review'          => $review ? $this->vacancyReviewSummary($review) : null,
                 'vacate_type'             => $exitRecord?->vacate_type ?? 'With Notice',
                 'process_1_completed'     => !is_null($exitRecord?->process_1_completed_at),
@@ -423,6 +458,7 @@ class TenantExitController extends Controller
         }
 
         $validated = $request->validate([
+            'exit_id'             => 'nullable|integer|min:1',
             'tenant_id'           => 'required|integer|exists:sys_pm_clients,id',
             'property_id'         => 'required|integer|exists:sys_pm_properties,id',
             'unit_id'             => 'required|integer|exists:sys_pm_units,id',
@@ -443,8 +479,14 @@ class TenantExitController extends Controller
                 ->where('property_id', $validated['property_id'])
                 ->where('unit_id', $validated['unit_id'])
                 ->where('current_status_id', 1)
+                ->when(isset($validated['exit_id']), fn ($exits) => $exits->whereKey($validated['exit_id']))
                 ->latest('id')->lockForUpdate()
                 ->first();
+
+            if (isset($validated['exit_id']) && !$existing) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'This exit is no longer editable. Reload the record to check its status.'], 409);
+            }
 
             if ($existing && ($existing->process_1_completed_at
                 || (Schema::hasTable('tenant_exit_reviews') && $existing->vacancyReview()->where('stage', '!=', TenantExitReview::RETURNED)->exists()))) {
@@ -1208,7 +1250,7 @@ class TenantExitController extends Controller
             'success' => true,
             'message' => $review->stage === TenantExitReview::APPROVED
                 ? 'Vacancy approved and unit released. You can now prepare the settlement.'
-                : 'Vacancy submitted to the Zone Manager. Accounts can see the billing handover.',
+                : 'Vacancy submitted. '.$review->stageLabel().'. Accounts can see the billing handover.',
             'vacancy_review' => $this->vacancyReviewSummary($review),
         ]);
     }
@@ -1505,15 +1547,18 @@ class TenantExitController extends Controller
     /**
      * Compute a live settlement preview without persisting anything.
      *
-     * GET /tenant-exit/settlement-preview?exit_id=…[&other_deductions=…]
+     * POST /tenant-exit/settlement-preview
      */
     public function getSettlementPreview(Request $request): \Illuminate\Http\JsonResponse
     {
-        $request->validate(['exit_id' => 'required|integer|exists:cb_tenant_exits,id']);
+        $validated = $request->validate([
+            'exit_id' => 'required|integer|exists:cb_tenant_exits,id',
+            'other_deductions' => 'nullable|numeric|min:0',
+        ]);
 
         try {
-            $exit = TenantExit::with('inspection')->findOrFail($request->exit_id);
-            $otherDeductions = (float) $request->input('other_deductions', 0);
+            $exit = TenantExit::with('inspection')->findOrFail($validated['exit_id']);
+            $otherDeductions = (float) ($validated['other_deductions'] ?? 0);
 
             $result = $this->computeTenantExitSettlement($exit, $otherDeductions);
 

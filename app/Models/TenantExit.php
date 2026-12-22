@@ -119,6 +119,12 @@ class TenantExit extends Model
         return $query->where('current_status_id', 2);
     }
 
+    public function scopeAwaitingSettlementReview($query)
+    {
+        return $query->inProgress()->whereNotNull('process_1_completed_at')
+            ->whereHas('settlement', fn ($settlement) => $settlement->where('current_status_id', 1));
+    }
+
     // ── Helpers ────────────────────────────────────────────────────────────────
 
     public function isCompleted(): bool

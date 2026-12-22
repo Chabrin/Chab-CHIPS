@@ -144,6 +144,9 @@ class Unit extends Model
      */
     public function scopeVacant($query)
     {
+        if (UnitChange::installed()) {
+            $query->where(fn ($q) => $q->whereNull('unit_type_id')->orWhereNotIn('unit_type_id',['2','3']));
+        }
         return $query->whereDoesntHave('activeLeaseAgreement');
     }
 
@@ -154,6 +157,7 @@ class Unit extends Model
      */
     public function isVacant(): bool
     {
+        if (UnitChange::installed() && in_array((string) $this->unit_type_id,['2','3'],true)) return false;
         return !$this->activeLeaseAgreement()->exists();
     }
 

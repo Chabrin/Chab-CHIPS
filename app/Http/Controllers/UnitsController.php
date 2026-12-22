@@ -76,6 +76,7 @@ class UnitsController extends Controller
     {
         try {
             $units = Unit::with('activeLeaseAgreement')
+                ->when(\App\Models\UnitChange::installed(), fn ($q) => $q->where(fn ($q) => $q->whereNull('unit_type_id')->orWhereNotIn('unit_type_id',['2','3'])))
                 ->where('property_id', $propertyId)
                 ->orderBy('unit_number')
                 ->get(['id', 'unit_name', 'unit_number', 'unit_code']);
@@ -138,7 +139,21 @@ class UnitsController extends Controller
         DB::beginTransaction();
         try {
             $unitId = Crypt::decrypt($id);
-            $unit = Unit::findOrFail($unitId);
+            $unit = Unit::lockForUpdate()->findOrFail($unitId);
+            if (\App\Models\UnitChange::installed()) {
+                $type = (string) $request->input('unit_type_id');
+                $old = (string) $unit->unit_type_id;
+                $message = null;
+                if ($type !== $old && (in_array($type,['2','3'],true) || in_array($old,['2','3'],true))) {
+                    $message = 'Open '.\App\Models\UnitChange::LABELS['status'].' to assign this unit to an owner or caretaker or return it to normal rental.';
+                } elseif (round((float) $request->rent_amount,2) != $unit->rent_amount && $unit->activeLeaseAgreement()->exists()) {
+                    $message = 'Use Rent Review to change rent on an occupied unit.';
+                }
+                if ($message) {
+                    DB::rollBack();
+                    return response()->json(['success'=>false,'error'=>$message,'message'=>$message],422);
+                }
+            }
 
             $validated = $request->validate([
                 'property_id' => 'required|integer|exists:sys_pm_properties,id',

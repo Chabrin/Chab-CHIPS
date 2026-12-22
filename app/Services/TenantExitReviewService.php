@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\LeaseAgreement;
 use App\Models\Notification;
+use App\Models\Property;
 use App\Models\TenantExit;
 use App\Models\TenantExitReview;
 use App\Models\TenantHistory;
@@ -31,6 +32,15 @@ class TenantExitReviewService
         return $this->isDirector($user)
             || (!$user->block && $this->hasRole($user, self::ACCOUNTS_ROLES)
                 && TenantReviewAccess::permissionGranted($user, TenantExitReview::ACCOUNTS_PERMISSION));
+    }
+
+    public function canCloseReview(TenantExitReview $review, User $user): bool
+    {
+        if ($this->isDirector($user)) {
+            return true;
+        }
+        $accountant = $review->workflow['accountant_id'] ?? null;
+        return (!$accountant || $accountant == $user->id) && $this->canReconcile($user);
     }
 
     public function isDirector(User $user): bool
@@ -62,6 +72,35 @@ class TenantExitReviewService
             || $this->canReconcile($user));
     }
 
+    public function canViewCase(TenantExit $exit, User $user): bool
+    {
+        if ($user->block) {
+            return false;
+        }
+        if ($this->canPrepare($exit, $user) || $this->canViewAll($user)) {
+            return true;
+        }
+
+        $review = Schema::hasTable('tenant_exit_reviews') ? $exit->vacancyReview : null;
+        if ($review && $this->visibleTo($user)->whereKey($review->id)->exists()) {
+            return true;
+        }
+
+        return (!$review || $this->canEditPreparation($exit->property_id, $user))
+            && Property::withoutGlobalScope('status_active')->whereKey($exit->property_id)->exists();
+    }
+
+    public function canReviewLegacySettlement(User $user): bool
+    {
+        return $this->canReconcile($user) || (!$user->block
+            && TenantReviewAccess::allows($user, 'update_tenant_exit_settlements', '/property/confirmations'));
+    }
+
+    public function canApproveOwnSettlement(User $user, ?TenantExitReview $review): bool
+    {
+        return $this->isDirector($user) && ($review !== null || app()->environment('local', 'testing'));
+    }
+
     public function canViewSetup(User $user): bool
     {
         if ($user->block) {
@@ -85,8 +124,26 @@ class TenantExitReviewService
         $staff = DB::table('sys_user_staff_links')->where('user_id', $user->id)->pluck('staff_id');
         $fieldOfficer = $this->hasRole($user, ['field_officer', 'Field Officer']);
         $zoneManager = $this->hasRole($user, ['zone_manager', 'Zone Manager']);
-        return $query->where(function ($visible) use ($user, $staff, $fieldOfficer, $zoneManager) {
+        $workflow = app(TenantExitWorkflow::class);
+        $roles = $workflow->installed() ? DB::table('cb_role_user')->where('user_id', $user->id)
+            ->whereIn('role_id', $workflow->roleIds())->pluck('role_id')->all() : [];
+
+        return $query->where(function ($visible) use ($user, $staff, $fieldOfficer, $zoneManager, $roles) {
             $visible->where('prepared_by', $user->id);
+            if ($roles) {
+                $visible->orWhereIn('id', DB::table('tenant_exit_review_events')->where('actor_id', $user->id)
+                    ->whereIn('action', ['approved', 'returned'])->select('review_id'));
+                // Scope at the database before pagination. Zone managers use the property assignment below.
+                for ($i = 0; $i < TenantExitWorkflow::MAX_STEPS; $i++) {
+                    $visible->orWhere(function ($step) use ($i, $roles, $user) {
+                        $path = "workflow->steps[{$i}]";
+                        $step->where('stage', 'review_'.$i)->whereIn($path.'->role_id', $roles)
+                            ->where($path.'->label', '!=', 'Zone Manager')
+                            ->where(fn ($person) => $person->whereNull($path.'->user_id')
+                                ->orWhere($path.'->user_id', $user->id));
+                    });
+                }
+            }
             if ($fieldOfficer) {
                 $visible->orWhereHas('exit', fn ($exit) => $exit->whereIn('property_id',
                     DB::table('sys_pm_properties')->whereIn('field_officer_id', $staff)->select('id')));
@@ -104,6 +161,10 @@ class TenantExitReviewService
         if ($user->block || (int) $review->prepared_by === (int) $user->id) {
             return false;
         }
+        if ($step = $review->vacancyStep()) {
+            return app(TenantExitWorkflow::class)->eligible($step,$review->exit->property_id)->contains($user->id)
+                && !$this->previousApprovers($review)->contains($user->id);
+        }
         if ($review->stage === TenantExitReview::ZONE_MANAGER) {
             return $this->hasRole($user, ['zone_manager', 'Zone Manager'])
                 && $this->assignedStaff($user, $this->zoneManager($review->exit->property_id));
@@ -112,6 +173,12 @@ class TenantExitReviewService
             && $this->hasRole($user, ['internal_auditor', 'Internal Auditor'])
             && !DB::table('tenant_exit_review_events')->where('review_id', $review->id)->where('revision', $review->revision)
                 ->where('actor_id', $user->id)->where('action', 'approved')->exists();
+    }
+
+    private function previousApprovers(TenantExitReview $review)
+    {
+        return DB::table('tenant_exit_review_events')->where('review_id',$review->id)
+            ->where('revision',$review->revision)->where('action','approved')->pluck('actor_id');
     }
 
     public function submit(array $data, User $user): TenantExitReview
@@ -140,18 +207,27 @@ class TenantExitReviewService
             }
             abort_if($review && (int) $review->lease_id !== (int) $lease->id, 409, 'The lease changed. Review the tenant assignment before continuing.');
 
+            // A returned review keeps its original assignment, including the legacy null version.
+            $workflow = $review ? $review->workflow : app(TenantExitWorkflow::class)->published();
             if (!$direct) {
-                $this->checkAssignedReviewers($exit, $user);
+                if ($workflow) {
+                    app(TenantExitWorkflow::class)->checkSequence($workflow['steps'], $exit->property_id, [$user->id]);
+                } else {
+                    $this->checkAssignedReviewers($exit, $user);
+                }
             }
 
             $review ??= new TenantExitReview(['exit_id' => $exit->id, 'lease_id' => $lease->id, 'revision' => 0]);
+            if ($workflow) {
+                $review->workflow = $workflow;
+            }
             $holdFrom = $date->startOfMonth()->toDateString();
             if ($review->billing_hold_from) {
                 $holdFrom = min($holdFrom, $review->billing_hold_from->toDateString());
             }
             $review->fill([
                 'prepared_by' => $user->id,
-                'stage' => TenantExitReview::ZONE_MANAGER,
+                'stage' => $workflow ? 'review_0' : TenantExitReview::ZONE_MANAGER,
                 'revision' => $review->revision + 1,
                 'vacated_on' => $date->toDateString(),
                 'billing_hold_from' => $holdFrom,
@@ -161,7 +237,7 @@ class TenantExitReviewService
             ])->save();
             $exit->update(['actual_exit_date' => $date->toDateString(), 'updated_by' => $user->id]);
             $this->log($review, $user, $direct ? 'director' : 'field_officer', 'submitted', $data['evidence'], [
-                'vacated_on' => $date->toDateString(), 'keys_returned' => $data['keys_returned'],
+                'vacated_on' => $date->toDateString(), 'keys_returned' => $data['keys_returned'], 'workflow_version' => $workflow['version'] ?? 1,
             ]);
             if ($direct) {
                 $this->approveDirectly($exit, $review, $user, $data['director_reason']);
@@ -178,27 +254,34 @@ class TenantExitReviewService
             $review->setRelation('exit', $exit);
             abort_unless($review->revision === (int) $data['revision'] && $review->stage === $data['stage'], 409, 'The review has changed. Refresh to see the latest status.');
             if ($data['action'] === 'direct_approve') {
-                abort_unless($this->isDirector($user) && in_array($review->stage, [TenantExitReview::ZONE_MANAGER, TenantExitReview::AUDITOR], true), 403);
+                abort_unless($this->isDirector($user) && ($review->vacancyStep() || in_array($review->stage, [TenantExitReview::ZONE_MANAGER, TenantExitReview::AUDITOR], true)), 403);
                 $this->requireDirectorReason($data['notes'] ?? null);
                 $this->approveDirectly($exit, $review, $user, $data['notes']);
                 return;
             }
             abort_unless($this->canDecide($review, $user), 403);
             $stage = $review->stage;
+            $details = $review->vacancyStep();
 
             if ($data['action'] === 'return') {
                 $review->update(['stage' => TenantExitReview::RETURNED, 'accounts_resolved_at' => null]);
-                $this->log($review, $user, $stage, 'returned', $data['notes']);
+                $this->log($review, $user, $stage, 'returned', $data['notes'], $details);
                 return;
             }
 
-            if ($stage === TenantExitReview::AUDITOR) {
+            $next = $review->nextVacancyStage();
+            if (!$next) {
                 $this->releaseVacancy($exit, $review, $user);
                 $review->update(['stage' => TenantExitReview::APPROVED]);
             } else {
-                $review->update(['stage' => TenantExitReview::AUDITOR]);
+                if ($review->workflow) {
+                    app(TenantExitWorkflow::class)->checkSequence(
+                        array_slice($review->workflow['steps'], (int) substr($next,7)), $exit->property_id,
+                        [...$this->previousApprovers($review),$review->prepared_by,$user->id]);
+                }
+                $review->update(['stage' => $next]);
             }
-            $this->log($review, $user, $stage, 'approved', $data['notes'] ?? null);
+            $this->log($review, $user, $stage, 'approved', $data['notes'] ?? null, $details);
         });
     }
 
@@ -319,10 +402,13 @@ class TenantExitReviewService
                     default => [],
                 };
                 $ids = $closed || !$roles ? [$review->prepared_by] : $this->eligibleUsers($roles)->pluck('u.id');
+                if ($step = $review->vacancyStep()) {
+                    $ids = app(TenantExitWorkflow::class)->eligible($step, $review->exit->property_id);
+                }
                 $recipients = User::whereIn('id', $ids)->where('block', false)->get()
                     ->filter(fn ($user) => ($closed || match ($review->stage) {
                         TenantExitReview::RETURNED => $this->canPrepare($review->exit, $user),
-                        TenantExitReview::APPROVED => $this->canReconcile($user),
+                        TenantExitReview::APPROVED => $this->canCloseReview($review,$user),
                         default => $this->canDecide($review, $user),
                     }) && $this->visibleTo($user)->whereKey($id)->exists());
                 $latest = DB::table('tenant_exit_review_events')->where('review_id', $id)->latest('id')->first();

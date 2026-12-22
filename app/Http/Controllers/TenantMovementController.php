@@ -25,6 +25,9 @@ class TenantMovementController extends Controller
      */
     public function index()
     {
+        if (\App\Models\UnitChange::installed()) {
+            return app(UnitChangeController::class)->index(request(), 'movement');
+        }
         try {
             return view('property.properties.movement.index');
         } catch (\Exception $e) {
@@ -112,6 +115,9 @@ class TenantMovementController extends Controller
      */
     public function create()
     {
+        if (\App\Models\UnitChange::installed()) {
+            return redirect()->route('unit-changes.create','movement');
+        }
         try {
             return view('property.properties.movement.create');
         } catch (\Exception $e) {
@@ -126,6 +132,9 @@ class TenantMovementController extends Controller
      */
     public function edit($id)
     {
+        if (\App\Models\UnitChange::installed()) {
+            abort_if((int) TenantMovement::findOrFail($id)->current_status_id !== 1,409,'Only pending legacy requests can be edited.');
+        }
         try {
             $movement = TenantMovement::with([
                 'tenant:id,names',
@@ -307,6 +316,9 @@ class TenantMovementController extends Controller
      */
     public function store(Request $request)
     {
+        if (\App\Models\UnitChange::installed()) {
+            return redirect()->route('unit-changes.create','movement')->withErrors(['request'=>'Use the updated approval form.']);
+        }
         DB::beginTransaction();
         try {
             // Validate the request
@@ -449,6 +461,9 @@ class TenantMovementController extends Controller
      */
     public function update(Request $request, $id)
     {
+        if (\App\Models\UnitChange::installed()) {
+            abort_if((int) TenantMovement::findOrFail($id)->current_status_id !== 1,409,'Only pending legacy requests can be edited.');
+        }
         DB::beginTransaction();
         try {
             // Validate the request

@@ -42,7 +42,10 @@ trait LeaseCreationTrait
         [$dateEnd, $years, $openEnded] = $this->resolveLeaseTerm($data);
 
         $property = Property::findOrFail($data['property_id']);
-        $unit = Unit::findOrFail($data['unit_id']);
+        $unit = Unit::lockForUpdate()->findOrFail($data['unit_id']);
+        if (\App\Models\UnitChange::installed() && in_array((string) $unit->unit_type_id,['2','3'],true)) {
+            \App\Services\UnitChangeWorkflow::fail('Change this unit back to normal rental before creating a lease.');
+        }
 
         $leaseAgreement = LeaseAgreement::create([
             'date_time' => now(),

@@ -44,7 +44,7 @@ class ReturnListService
         return $state;
     }
 
-    public function present(Collection $returns, ?array $allowedPropertyCodes, ?int $configuredLevels, array $allowedReturnIds = []): array
+    public function present(Collection $returns, ?array $allowedPropertyCodes, ?int $configuredLevels, array $allowedReturnIds = [], bool $processed = false): array
     {
         $mayView = fn ($r) => $allowedPropertyCodes === null || in_array($r->property_code, $allowedPropertyCodes, true) || in_array((int) $r->id, $allowedReturnIds, true);
         $masters = $returns->where('return_type', 'MASTERRETURN');
@@ -86,7 +86,8 @@ class ReturnListService
             if ($candidates->isEmpty() && !$child->parent_return_code) {
                 $candidates = $masters->filter(fn ($m) => !$this->codes($m->transaction_ref)
                     && $m->landlord_code === $child->landlord_code && (int) $m->year === (int) $child->year
-                    && (int) $m->month === (int) $child->month && str_starts_with($m->return_code, 'RU') === $kind);
+                    && (int) $m->month === (int) $child->month && str_starts_with($m->return_code, 'RU') === $kind
+                    && (!$processed || !$m->voucher_number || !$child->voucher_number || $m->voucher_number === $child->voucher_number));
                 if ($candidates->isNotEmpty() && $peerMasters->filter(fn ($m) => $m->landlord_code === $child->landlord_code
                     && (int) $m->year === (int) $child->year && (int) $m->month === (int) $child->month
                     && str_starts_with($m->return_code, 'RU') === $kind)->count() > 1) {
@@ -109,22 +110,27 @@ class ReturnListService
             ->pluck('property_name', 'reference_number');
         $clientNames = DB::table('sys_pm_clients')->whereIn('reference_number', $visible->pluck('landlord_code'))
             ->pluck('names', 'reference_number');
-        $all = $returns->keyBy('id')->union($pool);
-        $this->versionTotals = app(ReturnApprovalSetupService::class)->available()
-            ? \App\Models\ReturnApprovalWorkflowVersion::whereIn('id', $all->pluck('return_workflow_version_id')->filter())->get()->mapWithKeys(fn ($v) => [$v->id => count($v->steps)])->all() : [];
-        $items = DB::table('cb_approval_items')->where('item_type', 'return_summary')->whereIn('item_id', $all->keys())
-            ->get(['id', 'item_id', 'item_reference', 'status', 'current_level', 'total_levels'])->keyBy('item_id');
-        $actions = DB::table('cb_approval_actions')->whereIn('approval_item_id', $items->pluck('id'))
-            ->whereIn('action', ['Approved', 'Returned', 'Rejected', 'Initiated', 'Forwarded'])
-            ->orderByDesc('sequence_number')->orderByDesc('id')->get(['approval_item_id', 'action', 'comments'])
-            ->unique('approval_item_id')->keyBy('approval_item_id');
-        $reasons = $this->notPayableSummaries($visiblePool->pluck('return_code')->all());
+        if ($processed) {
+            $formatRow = fn ($return) => $this->processedRow($return, $propertyNames, $clientNames);
+        } else {
+            $all = $returns->keyBy('id')->union($pool);
+            $this->versionTotals = app(ReturnApprovalSetupService::class)->available()
+                ? \App\Models\ReturnApprovalWorkflowVersion::whereIn('id', $all->pluck('return_workflow_version_id')->filter())->get()->mapWithKeys(fn ($v) => [$v->id => count($v->steps)])->all() : [];
+            $items = DB::table('cb_approval_items')->where('item_type', 'return_summary')->whereIn('item_id', $all->keys())
+                ->get(['id', 'item_id', 'item_reference', 'status', 'current_level', 'total_levels'])->keyBy('item_id');
+            $actions = DB::table('cb_approval_actions')->whereIn('approval_item_id', $items->pluck('id'))
+                ->whereIn('action', ['Approved', 'Returned', 'Rejected', 'Initiated', 'Forwarded'])
+                ->orderByDesc('sequence_number')->orderByDesc('id')->get(['approval_item_id', 'action', 'comments'])
+                ->unique('approval_item_id')->keyBy('approval_item_id');
+            $reasons = $this->notPayableSummaries($visiblePool->pluck('return_code')->all());
+            $formatRow = fn ($return) => $this->approvalRow($return, $items, $actions, $configuredLevels, $propertyNames, $clientNames, $reasons);
+        }
         $rows = [];
         foreach ($returns as $return) {
             if ($return->return_type !== 'MASTERRETURN') {
                 if (!$mayView($return)) continue;
                 if (isset($parents[$return->id])) continue;
-                $row = $this->row($return, $items, $actions, $configuredLevels, $propertyNames, $clientNames, $reasons);
+                $row = $formatRow($return);
                 if (isset($ambiguous[$return->id])) {
                     $row['is_component'] = true;
                     $row['include_in_total'] = false;
@@ -135,16 +141,19 @@ class ReturnListService
             }
             $children = collect($childrenByMaster[$return->id] ?? []);
             $allowedChildren = $children->filter(fn ($c) => $visiblePool->has($c->id));
-            $row = $this->row($return, $items, $actions, $configuredLevels, $propertyNames, $clientNames, $reasons);
+            $row = $formatRow($return);
             $row['group'] = 'merged';
-            $row['current_level'] = null;
-            $row['total_levels'] = null;
-            $row['children'] = $allowedChildren->sortBy('property_code')->map(fn ($child) =>
-                $this->row($child, $items, $actions, $configuredLevels, $propertyNames, $clientNames, $reasons))->values()->all();
+            $row['children'] = $allowedChildren->sortBy('property_code')->map($formatRow)->values()->all();
             $row['property_codes'] = $allowedChildren->pluck('property_code')->unique()->values()->all();
             $row['property_name'] = $allowedChildren->map(fn ($c) => $propertyNames[$c->property_code] ?? $c->property_code)->unique()->implode(', ');
             $row['child_count'] = $children->count();
             $row['hidden_child_count'] = $children->count() - $allowedChildren->count();
+            if ($processed) {
+                $rows[] = $row;
+                continue;
+            }
+            $row['current_level'] = null;
+            $row['total_levels'] = null;
             $row['approved_children'] = $children->filter(fn ($c) => (int) $c->approved_status === 1 || (int) $c->paid_status === 1)->count();
             $row['approval_summary'] = $children->isEmpty() ? 'Property links need review'
                 : $row['approved_children'] . ' of ' . $children->count() . ' property returns approved';
@@ -156,11 +165,17 @@ class ReturnListService
             }
             $rows[] = $row;
         }
-        return ['data' => $rows, 'count' => count($rows), 'properties' => $propertyNames->map(fn ($name, $code) => ['code' => $code, 'name' => $name])
+        $properties = $propertyNames->map(fn ($name, $code) => ['code' => $code, 'name' => $name]);
+        if ($processed) {
+            foreach ($visiblePool->pluck('property_code')->filter()->unique() as $code) {
+                if (!$properties->has($code)) $properties->put($code, ['code' => $code, 'name' => $code]);
+            }
+        }
+        return ['data' => $rows, 'count' => count($rows), 'properties' => $properties
             ->sortBy(fn ($p) => strtolower($p['name']))->values()->all()];
     }
 
-    private function row($return, $items, $actions, ?int $levels, $propertyNames, $clientNames, array $reasons): array
+    private function approvalRow($return, $items, $actions, ?int $levels, $propertyNames, $clientNames, array $reasons): array
     {
         $item = $items->get($return->id);
         if ($return->return_workflow_version_id) $levels = $this->versionTotals[$return->return_workflow_version_id] ?? null;
@@ -170,18 +185,41 @@ class ReturnListService
             $state = ['status_key' => 'review', 'stage' => 'Needs review', 'current_level' => null, 'total_levels' => null,
                 'is_draft' => false, 'status_note' => 'Historical approval records do not match this return. Review the records before forwarding or approving.'];
         }
-        $component = !empty($return->parent_return_code) || (bool) $return->is_merged;
-        return $state + ['id' => $return->id, 'encrypted_id' => encrypt($return->id), 'return_code' => $return->return_code,
+        return $state + $this->baseRow($return, $propertyNames, $clientNames) + [
+            'payable_units' => ($return->payable_units ?? 0) . '/' . ($return->total_units ?? 0),
+            'withheld' => number_format($return->non_payable_amount ?? 0, 2), 'not_payable_reason' => $reasons[$return->return_code] ?? '',
+            'approved_status' => (int) $return->approved_status];
+    }
+
+    private function processedRow($return, $propertyNames, $clientNames): array
+    {
+        return $this->baseRow($return, $propertyNames, $clientNames) + [
+            'return_description' => $return->return_description ?? '-',
+            'period' => str_pad($return->month, 2, '0', STR_PAD_LEFT) . '/' . $return->year,
+            'commission_rate' => number_format($return->commission_rate ?? 0, 2),
+            'total_credit' => number_format($return->total_credit ?? 0, 2),
+            'total_debit' => number_format($return->total_debit ?? 0, 2),
+            'commission_amount' => number_format($return->commission_amount ?? 0, 2),
+            'amount_paid' => number_format($return->amount_paid ?? 0, 2),
+            'amount_paid_raw' => (float) $return->amount_paid,
+            'voucher_number' => $return->voucher_number ?? '-',
+            'payment_date' => $return->payment_date ?? '-',
+            'prepared_by' => $return->prepared_by ?? '-',
+        ];
+    }
+
+    private function baseRow($return, $propertyNames, $clientNames): array
+    {
+        $component = $return->return_type !== 'MASTERRETURN' && (!empty($return->parent_return_code) || (bool) $return->is_merged);
+        return ['id' => $return->id, 'encrypted_id' => encrypt($return->id), 'return_code' => $return->return_code,
             'client_name' => ($clientNames[$return->landlord_code] ?? '-') . ' (' . preg_replace('/^LAN-?/i', '', $return->landlord_code ?? '') . ')',
             'landlord_code' => $return->landlord_code, 'property_code' => $return->property_code,
             'property_codes' => array_values(array_filter([$return->property_code])),
             'property_name' => $propertyNames[$return->property_code] ?? $return->property_code ?? '-',
             'return_type' => $return->return_type, 'group' => 'individual', 'children' => [],
             'net_amount' => number_format($return->net_amount ?? 0, 2), 'net_amount_raw' => (float) $return->net_amount,
-            'payable_units' => ($return->payable_units ?? 0) . '/' . ($return->total_units ?? 0),
-            'withheld' => number_format($return->non_payable_amount ?? 0, 2), 'not_payable_reason' => $reasons[$return->return_code] ?? '',
             'is_component' => $component, 'parent_return_code' => $return->parent_return_code,
-            'include_in_total' => !$component, 'approved_status' => (int) $return->approved_status];
+            'include_in_total' => !$component];
     }
 
     private function codes(?string $ref): array

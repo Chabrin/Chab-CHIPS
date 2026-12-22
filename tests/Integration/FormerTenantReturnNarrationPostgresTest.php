@@ -19,11 +19,12 @@ class FormerTenantReturnNarrationPostgresTest extends TestCase
 
     public static function occupancy(): array
     {
-        return ['relet' => [true, 'Incoming tenant'], 'vacant' => [false, '[VACANT]']];
+        return ['relet' => [true, 'Incoming tenant'], 'vacant' => [false, '[VACANT]'],
+            'owner' => [false, "OWNER'S ACCOUNT", 2], 'caretaker' => [false, 'CARETAKER', 3]];
     }
 
     #[DataProvider('occupancy')]
-    public function test_exit_narration_is_saved_with_the_return_and_rendered_after_the_totals(bool $relet, string $occupant): void
+    public function test_exit_narration_is_saved_with_the_return_and_rendered_after_the_totals(bool $relet, string $occupant, ?int $classification = null): void
     {
         DB::statement('ALTER TABLE sys_pm_clients ADD COLUMN names text');
         DB::statement('CREATE TEMP TABLE cb_tenant_history (id bigint, property_id bigint, unit_id bigint, tenant_id bigint,
@@ -54,6 +55,13 @@ class FormerTenantReturnNarrationPostgresTest extends TestCase
                 'item_type_id' => 3, 'total_amount' => 3000, 'reference_number' => 'SERVICE-5']));
         }
 
+        if ($classification) {
+            DB::statement('CREATE TEMP TABLE unit_changes (id bigint, property_id bigint, unit_id bigint, kind text,
+                state text, effective_on date, details json) ON COMMIT DROP');
+            DB::table('unit_changes')->insert(['id'=>1,'property_id'=>2,'unit_id'=>2,'kind'=>'status','state'=>'completed',
+                'effective_on'=>'2026-12-05','details'=>json_encode(['type'=>$classification])]);
+        }
+
         $generator = new class
         {
             use ReturnsRentLinesTrait, ReturnsSummaryTrait;
@@ -66,6 +74,10 @@ class FormerTenantReturnNarrationPostgresTest extends TestCase
         };
         $generator->run();
         $return = ReturnSummary::where('property_code', 'P2')->sole();
+        if ($classification) {
+            $this->assertSame($occupant,$return->tenant_exit_snapshot['unit_status'][2]['occupant']);
+            DB::table('unit_changes')->delete();
+        }
         $return->update(['approved_status' => 1]);
         DB::table('sys_pm_debtors_invoices')->where('id', 3)->update(['current_balance' => 0]);
         $lines = ReturnClient::forReturn($return->return_code);

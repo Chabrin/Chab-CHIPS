@@ -92,6 +92,15 @@ class ReturnStatementService
     private function withTenantExitSnapshot(ReturnSummary $return, array $data): array {
         $snapshot = $return->tenant_exit_snapshot ?? [];
         $rooms = $snapshot['rooms'] ?? [];
+        if ($return->return_type === 'MAINRETURN' && $data['part'] !== self::PART_UTILITY) {
+            // Older drafts can use dated decisions. Issued returns use only their own recorded evidence.
+            $reserved = $snapshot['unit_status'] ?? [];
+            if (!array_key_exists('unit_status', $snapshot) && !$return->approved_status && !$return->paid_status) {
+                $reserved = app(ReturnUnitStatusService::class)->capture($return);
+            }
+            // A reservation supersedes the vacant fallback after a tenant exit. Keep all previous financial entries.
+            $rooms = $reserved + $rooms;
+        }
         $data['narrations'] = [];
 
         foreach ($data['tenantRows'] as &$row) {
@@ -106,14 +115,14 @@ class ReturnStatementService
         // Keep a room visible on the main statement when its former tenant has only outstanding invoices.
         if ($return->return_type === 'MAINRETURN' && $data['part'] !== self::PART_UTILITY && $rooms) {
             $shown = array_map('strtolower', array_column($data['tenantRows'], 'unit_code'));
-            foreach ($rooms as $room) {
+            foreach ($rooms as $unitId => $room) {
                 $existing = array_search(strtolower($room['room']), $shown, true);
                 if ($existing !== false) {
                     $data['tenantRows'][$existing]['tenant_name'] = $room['occupant'];
                     continue;
                 }
                 $row = array_fill_keys(array_diff(array_keys(self::COLUMNS), ['unit_code', 'tenant_name', 'remarks']), 0.0);
-                $data['tenantRows'][] = $row + ['unit_code' => $room['room'], 'tenant_name' => $room['occupant'],
+                $data['tenantRows'][] = $row + ['unit_id' => $unitId, 'unit_code' => $room['room'], 'tenant_name' => $room['occupant'],
                     'remarks' => '', 'remarks_line_id' => null];
             }
             usort($data['tenantRows'], fn ($a, $b) => strnatcasecmp($a['unit_code'], $b['unit_code']));
@@ -221,7 +230,13 @@ class ReturnStatementService
         if ($units->isEmpty()) return $rows;
 
         $tenants = DB::table('sys_pm_lease_agreements as l')->leftJoin('sys_pm_clients as t', 't.id', '=', 'l.tenant_id')
-            ->whereIn('l.unit_id', $units->pluck('id'))->whereIn('l.current_status_id', [1, 5])
+            ->whereIn('l.unit_id', $units->pluck('id'))
+            ->where(function ($q) use ($end) {
+                $q->whereIn('l.current_status_id', [1, 5])
+                    // A completed move terminates the old lease. It still identifies its tenant in earlier months.
+                    ->orWhere(fn ($old) => $old->where('l.current_status_id', 28)
+                        ->whereNotNull('l.date_start')->whereDate('l.date_end', '>', $end->toDateString()));
+            })
             ->where(fn ($q) => $q->whereNull('l.date_start')->orWhereDate('l.date_start', '<=', $end->toDateString()))
             ->where(fn ($q) => $q->whereNull('l.date_end')->orWhereDate('l.date_end', '>=', $start->toDateString()))
             ->orderByDesc('l.date_start')->orderByDesc('l.id')->get(['l.unit_id', 't.names'])->unique('unit_id')->keyBy('unit_id');

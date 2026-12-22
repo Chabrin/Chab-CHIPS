@@ -53,7 +53,9 @@ class TenantExitAccountService
             ->where('debtor_type_id', 2)->whereIn('current_status_id', [1, 8])
             ->whereRaw('COALESCE(current_balance, total_amount) > 0')
             ->where(fn ($item) => $item->whereNull('item_type_id')->orWhereNotIn('item_type_id', $depositItems))
-            ->whereNotIn('id', $depositInvoices)->whereNotIn('id', $legacyDepositInvoices)
+            // Deposit invoice IDs are stored as text and may contain older non-numeric references.
+            ->whereNotIn(DB::raw('CAST(sys_pm_debtors_invoices.id AS VARCHAR)'), $depositInvoices)
+            ->whereNotIn('id', $legacyDepositInvoices)
             ->orderBy('date_due')->orderBy('id')->lockForUpdate()->get();
     }
 

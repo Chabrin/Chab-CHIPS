@@ -96,7 +96,9 @@ class PaymentAllocationService
             try {
                 DB::beginTransaction();
 
-                $result = $this->processPayment($payment);
+                // The candidate list may predate a wrong-code correction. Recheck under the same payment lock.
+                $current = $this->lockPaymentContext($payment);
+                $result = $this->processPayment($current);
 
                 DB::commit();
 
@@ -138,6 +140,8 @@ class PaymentAllocationService
      * @return array{allocations:int, cleared:int, partial:int, returns_updated:int}
      */
     public function allocatePaymentById(int $paymentId): array {
+        // Lock before summing allocations so concurrent corrections are visible to the balance query.
+        DB::table('sys_pm_tenants_payments')->where('id', $paymentId)->lockForUpdate()->first(['id']);
         $payment = DB::table('sys_pm_tenants_payments as p')
             ->select(['p.*', DB::raw('p.amount - COALESCE((SELECT SUM(a.amount_allocated) FROM sys_pm_tenants_payments_invoices a WHERE a.payment_id = p.id), 0) as unallocated_amount')])
             ->where('p.id', $paymentId)
@@ -148,6 +152,17 @@ class PaymentAllocationService
         }
 
         return $this->processPayment($payment);
+    }
+
+    private function lockPaymentContext(object $candidate): object
+    {
+        $current = DB::table('sys_pm_tenants_payments')->where('id', $candidate->id)->lockForUpdate()->first();
+        if (!$current || $current->tenant_id != $candidate->tenant_id || $current->lease_id != $candidate->lease_id
+            || $current->unit_id != $candidate->unit_id || $current->client_id != $candidate->client_id) {
+            throw new RuntimeException('The payment assignment changed. Refresh before allocating the receipt.');
+        }
+
+        return $current;
     }
 
     /**
@@ -168,6 +183,7 @@ class PaymentAllocationService
         DB::beginTransaction();
 
         try {
+            $payment = $this->lockPaymentContext($payment);
             $result = $this->allocateInvoice($invoice, $payment);
             DB::commit();
 

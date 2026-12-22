@@ -273,7 +273,7 @@
             </div>
             <div class="modal-body">
                 <p>You are about to reverse merge <strong>{{ $merge->merge_reference }}</strong>.</p>
-                <p class="text-muted">This will move all properties/units back to their original locations and reactivate any deactivated properties.</p>
+                <p class="text-muted">This returns the merged units to their original properties and restores the property details changed by the merge.</p>
                 <div class="mb-3">
                     <label for="reversal_reason" class="form-label">Reason for Reversal <span class="text-danger">*</span></label>
                     <textarea class="form-control" id="reversal_reason" rows="3" placeholder="Enter reason for reversing this merge..." required></textarea>

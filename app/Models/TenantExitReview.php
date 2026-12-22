@@ -19,6 +19,7 @@ class TenantExitReview extends Model
     protected $guarded = [];
 
     protected $casts = [
+        'workflow' => 'array',
         'revision' => 'integer',
         'vacated_on' => 'date',
         'billing_hold_from' => 'date',
@@ -40,6 +41,23 @@ class TenantExitReview extends Model
         return $this->belongsTo(User::class, 'prepared_by');
     }
 
+    public function vacancyStep(): ?array
+    {
+        if (!$this->workflow || !preg_match('/^review_(\d+)$/', $this->stage, $parts)) {
+            return null;
+        }
+        return $this->workflow['steps'][(int) $parts[1]] ?? null;
+    }
+
+    public function nextVacancyStage(): ?string
+    {
+        if (!$this->workflow) {
+            return $this->stage === self::ZONE_MANAGER ? self::AUDITOR : null;
+        }
+        $next = (int) substr($this->stage, 7) + 1;
+        return isset($this->workflow['steps'][$next]) ? 'review_'.$next : null;
+    }
+
     public function stageLabel(): string
     {
         return match ($this->stage) {
@@ -47,6 +65,7 @@ class TenantExitReview extends Model
             self::AUDITOR => 'Waiting for Internal Auditor',
             self::RETURNED => 'Returned to Field Officer',
             self::APPROVED => 'Vacancy approved',
+            default => 'Waiting for '.($this->vacancyStep()['label'] ?? 'review'),
         };
     }
 

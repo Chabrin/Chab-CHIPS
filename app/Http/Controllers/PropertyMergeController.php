@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AuditLogs;
 use App\Models\Unit;
 use App\Models\Client;
 use App\Models\Property;
@@ -13,6 +14,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Crypt;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class PropertyMergeController extends Controller
 {
@@ -241,6 +243,7 @@ class PropertyMergeController extends Controller
             'target_property_id' => 'required|integer',
             'bank_account_id' => 'required|integer',
             'source_items' => 'required|array|min:1',
+            'source_items.*' => 'required|integer|distinct',
             'notes' => 'nullable|string|max:1000',
         ]);
 
@@ -250,7 +253,9 @@ class PropertyMergeController extends Controller
             // Validate that target property belongs to the client
             $targetProperty = Property::where('id', $request->target_property_id)
                 ->where('client_id', $request->client_id)
+                ->lockForUpdate()
                 ->firstOrFail();
+            abort_if((int) $targetProperty->current_status_id === 0, 409, 'Choose a target property that has not already been merged into another property.');
 
             // Validate bank account belongs to the client
             $bankAccount = DB::table('sys_pm_clients_17_repeat')
@@ -258,12 +263,13 @@ class PropertyMergeController extends Controller
                 ->where('parent_id', $request->client_id)
                 ->first();
 
-            if (!$bankAccount) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Selected bank account does not belong to this client.',
-                ], 422);
-            }
+            abort_unless($bankAccount, 422, 'Selected bank account does not belong to this client.');
+
+            $targetProperty->fill([
+                'property_name' => $request->merged_property_name,
+                'bank_account_id' => (int) $request->bank_account_id,
+            ]);
+            $targetOriginalData = array_intersect_key($targetProperty->getRawOriginal(), $targetProperty->getDirty());
 
             // Create the merge record
             $merge = PropertyMerge::create([
@@ -273,6 +279,7 @@ class PropertyMergeController extends Controller
                 'merged_property_name' => $request->merged_property_name,
                 'target_property_id' => $request->target_property_id,
                 'bank_account_id' => $request->bank_account_id,
+                'target_original_data' => $targetOriginalData,
                 'notes' => $request->notes,
                 'current_status_id' => 1, // Pending
                 'created_by' => Auth::id(),
@@ -282,18 +289,20 @@ class PropertyMergeController extends Controller
             if ($request->merge_type === 'property') {
                 // Merge whole properties: move all units from source properties into target
                 foreach ($request->source_items as $sourcePropertyId) {
-                    $sourceProperty = Property::with('units')
-                        ->where('client_id', $request->client_id)
+                    $sourceProperty = Property::where('client_id', $request->client_id)
+                        ->lockForUpdate()
                         ->findOrFail($sourcePropertyId);
 
                     if ($sourceProperty->id === $targetProperty->id) {
                         continue; // Skip target property
                     }
 
+                    abort_if((int) $sourceProperty->current_status_id === 0, 409, 'A source property has already been merged into another property.');
+                    $units = $sourceProperty->units()->lockForUpdate()->get();
                     // Snapshot original data for reversal
                     $originalData = [
                         'property' => $sourceProperty->toArray(),
-                        'units' => $sourceProperty->units->toArray(),
+                        'units' => $units->toArray(),
                         'original_bank_account_id' => $sourceProperty->bank_account_id,
                     ];
 
@@ -306,7 +315,7 @@ class PropertyMergeController extends Controller
                     ]);
 
                     // Move all units from source to target property
-                    Unit::where('property_id', $sourcePropertyId)
+                    Unit::whereKey($units->modelKeys())
                         ->update(['property_id' => $request->target_property_id]);
 
                     // Mark source property as merged (inactive)
@@ -315,7 +324,7 @@ class PropertyMergeController extends Controller
             } else {
                 // Merge individual units: move selected units to target property
                 foreach ($request->source_items as $unitId) {
-                    $unit = Unit::findOrFail($unitId);
+                    $unit = Unit::lockForUpdate()->findOrFail($unitId);
 
                     if ($unit->property_id === $targetProperty->id) {
                         continue; // Already on target property
@@ -344,11 +353,8 @@ class PropertyMergeController extends Controller
                 }
             }
 
-            // Update target property name
-            $targetProperty->update([
-                'property_name' => $request->merged_property_name,
-                'bank_account_id' => $request->bank_account_id,
-            ]);
+            abort_unless($merge->items()->exists(), 422, 'Select at least one eligible property or unit to merge.');
+            $targetProperty->save();
 
             // Mark merge as completed
             $merge->update([
@@ -365,6 +371,9 @@ class PropertyMergeController extends Controller
                 'merge_reference' => $merge->merge_reference,
                 'encrypted_id' => Crypt::encrypt($merge->id),
             ]);
+        } catch (HttpException $e) {
+            DB::rollBack();
+            return response()->json(['success' => false, 'message' => $e->getMessage()], $e->getStatusCode());
         } catch (\Exception $e) {
             DB::rollBack();
             ErrorDispatcher::dispatch($e);
@@ -393,42 +402,46 @@ class PropertyMergeController extends Controller
 
         try {
             $id = Crypt::decrypt($encryptedId);
-            $merge = PropertyMerge::with('items')->findOrFail($id);
+            $merge = PropertyMerge::with('items')->lockForUpdate()->findOrFail($id);
+            abort_unless((int) $merge->current_status_id === 2, 422, 'Only completed merges can be reversed.');
 
-            if ((int) $merge->current_status_id !== 2) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Only completed merges can be reversed.',
-                ], 422);
+            $propertyIds = $merge->items->pluck('source_property_id')->push($merge->target_property_id)->unique()->all();
+            $properties = Property::withoutGlobalScope('status_active')->where('client_id', $merge->client_id)
+                ->whereKey($propertyIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+            abort_unless($properties->count() === count($propertyIds), 409, 'Verify that the original properties still belong to this landlord and are accessible before reversing the merge.');
+
+            $target = $properties->get($merge->target_property_id);
+            $laterMerge = PropertyMerge::where('target_property_id', $target->id)
+                ->where('id', '>', $merge->id)->where('current_status_id', 2)->exists();
+            abort_if($laterMerge || (int) $target->current_status_id === 0, 409, 'Reverse the later merge involving the target property first.');
+
+            $targetOriginalData = $merge->target_original_data ?? $this->recoverTargetOriginalData($merge);
+            foreach (array_keys($targetOriginalData) as $field) {
+                $mergedValue = $field === 'property_name' ? $merge->merged_property_name : $merge->bank_account_id;
+                abort_if((string) $target->$field !== (string) $mergedValue, 409, 'The target property name or bank account changed after this merge. Review the later change before reversing the merge.');
             }
 
             foreach ($merge->items as $item) {
                 $originalData = $item->original_data;
+                $source = $properties->get($item->source_property_id);
+                $unitIds = [$item->unit_id];
 
                 if ($merge->merge_type === 'property') {
-                    // Restore units back to original property
-                    $originalUnits = $originalData['units'] ?? [];
-                    $unitIds = collect($originalUnits)->pluck('id')->toArray();
+                    $originalProperty = $originalData['property'] ?? [];
+                    abort_unless(array_key_exists('current_status_id', $originalProperty) && isset($originalData['units']), 409,
+                        'Ask a system administrator to verify the source property status and original units from the merge history.');
+                    abort_if((string) $source->current_status_id !== '0', 409, 'A source property status changed after this merge. Review the change before reversing the merge.');
 
-                    Unit::whereIn('id', $unitIds)
-                        ->update(['property_id' => $item->source_property_id]);
-
-                    // Reactivate the source property
-                    Property::where('id', $item->source_property_id)
-                        ->update([
-                            'current_status_id' => 1,
-                            'bank_account_id' => $originalData['original_bank_account_id'] ?? null,
-                        ]);
-                } else {
-                    // Restore individual unit to original property
-                    $originalPropertyId = $originalData['original_property_id'];
-                    Unit::where('id', $item->unit_id)
-                        ->update(['property_id' => $originalPropertyId]);
+                    $unitIds = collect($originalData['units'])->pluck('id')->all();
+                    $source->update(['current_status_id' => $originalProperty['current_status_id']]);
                 }
+
+                $restoredUnits = Unit::whereKey($unitIds)->where('property_id', $target->id)
+                    ->update(['property_id' => $source->id]);
+                abort_unless($restoredUnits === count($unitIds), 409, 'A unit is no longer on the target property. Review its current assignment before reversing the merge.');
             }
 
-            // Restore target property's original bank account if we have snapshots
-            // The first item's original data can tell us what the target property's bank was
+            $target->update($targetOriginalData);
             $merge->update([
                 'current_status_id' => 3, // Reversed
                 'reversed_by' => Auth::id(),
@@ -442,6 +455,9 @@ class PropertyMergeController extends Controller
                 'success' => true,
                 'message' => 'Merge has been reversed successfully.',
             ]);
+        } catch (HttpException $e) {
+            DB::rollBack();
+            return response()->json(['success' => false, 'message' => $e->getMessage()], $e->getStatusCode());
         } catch (\Exception $e) {
             DB::rollBack();
             ErrorDispatcher::dispatch($e);
@@ -452,5 +468,40 @@ class PropertyMergeController extends Controller
                 'message' => 'Failed to reverse merge: ' . $e->getMessage(),
             ], 500);
         }
+    }
+
+    private function recoverTargetOriginalData(PropertyMerge $merge): array
+    {
+        $message = 'The original target property name or bank account could not be verified. Ask a system administrator to review the merge audit history.';
+        $mergeEvents = AuditLogs::where('table_name', $merge->getTable())->where('record_id', $merge->id)
+            ->where('user_id', $merge->created_by)->orderBy('id')->get();
+        $created = $mergeEvents->firstWhere('operation', 'create');
+        $completed = $mergeEvents->first(fn (AuditLogs $event) => $event->operation === 'update'
+            && (int) ($event->new_data['current_status_id'] ?? 0) === 2);
+        abort_unless($created && $completed && $created->id < $completed->id, 409, $message);
+
+        // The old merge saved the target and both merge audit events in the same transaction.
+        $targetEvents = AuditLogs::where('table_name', (new Property)->getTable())
+            ->where('record_id', $merge->target_property_id)->where('operation', 'update')
+            ->where('id', '>', $created->id)->where('id', '<', $completed->id)->get();
+        if ($targetEvents->isEmpty()) {
+            return []; // The target name and bank account were already the selected values.
+        }
+
+        abort_unless($targetEvents->count() === 1, 409, $message);
+        $event = $targetEvents->first();
+        abort_unless((int) $event->user_id === (int) $merge->created_by, 409, $message);
+
+        $mergedValues = ['property_name' => $merge->merged_property_name, 'bank_account_id' => $merge->bank_account_id];
+        $originalData = [];
+        foreach ($event->new_data ?? [] as $field => $value) {
+            abort_unless(array_key_exists($field, $mergedValues) && (string) $mergedValues[$field] === (string) $value
+                && array_key_exists($field, $event->old_data ?? []), 409, $message);
+            $originalData[$field] = $event->old_data[$field];
+        }
+
+        abort_if($originalData === [], 409, $message);
+
+        return $originalData;
     }
 }

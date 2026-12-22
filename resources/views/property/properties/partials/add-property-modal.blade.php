@@ -78,6 +78,14 @@
                             <input type="text" class="form-control" id="ap_zone_supervisor_id" value="Select a zone first" readonly>
                         </div>
 
+                        <div class="col-md-6 mb-3">
+                            <label for="ap_field_officer_id" class="form-label">Field Officer</label>
+                            <select class="form-select" id="ap_field_officer_id" name="field_officer_id" disabled>
+                                <option value="">Select a zone first</option>
+                            </select>
+                            <div class="invalid-feedback" id="ap_field_officer_id_error"></div>
+                        </div>
+
                         <div class="col-md-4 mb-3">
                             <label for="ap_lr_number" class="form-label">LR Number</label>
                             <input type="text" class="form-control" id="ap_lr_number" name="lr_number">
@@ -142,6 +150,32 @@
         ])->values(),
     ]) : 'null' !!};
     var apModalEl = document.getElementById('addPropertyModal');
+    var fromOnboarding = false;
+    var fieldOfficerRequest;
+    var fieldOfficerSelect = $('#ap_field_officer_id');
+
+    function loadFieldOfficers(zoneId) {
+        if (fieldOfficerRequest) fieldOfficerRequest.abort();
+        fieldOfficerSelect.prop('disabled', true).empty()
+            .append(new Option(zoneId ? 'Loading…' : 'Select a zone first', ''));
+        if (!zoneId) return;
+
+        fieldOfficerRequest = $.get("{{ route('ajax.staff.list') }}", {
+            zone_id: zoneId,
+            position_slug: 'field_officer'
+        }).done(function(response) {
+            var officers = response.staff || [];
+            fieldOfficerSelect.empty().append(new Option(officers.length ? 'Please select' : 'No field officers assigned to this zone', ''));
+            officers.forEach(function(officer) {
+                fieldOfficerSelect.append(new Option(officer.full_names, officer.id));
+            });
+            fieldOfficerSelect.prop('disabled', !officers.length);
+        }).fail(function(xhr, status) {
+            if (status === 'abort') return;
+            fieldOfficerSelect.empty().append(new Option('Could not load field officers', ''));
+            toastr.error('Could not load field officers. Select the zone again to retry.');
+        });
+    }
 
     function apLoadZones() {
         $.get("{{ route('ajax.zones.details') }}", function(response) {
@@ -161,7 +195,8 @@
     // these as plain native CustomEvents (literal type "show.bs.modal" etc., not a
     // jQuery-style base-type-plus-namespace pair), so jQuery's own dot-based event
     // parsing doesn't reliably catch them.
-    apModalEl.addEventListener('show.bs.modal', function() {
+    apModalEl.addEventListener('show.bs.modal', function(event) {
+        fromOnboarding = event.relatedTarget?.id === 'clientCreatedAddProperty';
         if (!apZonesLoaded) apLoadZones();
     });
 
@@ -171,6 +206,7 @@
         areaSel.empty().append('<option value="">Please select</option>');
         $('#ap_zone_manager_id').val('Not assigned');
         $('#ap_zone_supervisor_id').val('Not assigned');
+        loadFieldOfficers(zoneId);
         if (zoneId) {
             var zone = apZonesData.find(function(z) { return z.id == zoneId; });
             if (zone) {
@@ -246,6 +282,7 @@
         $('#addPropertyForm')[0].reset();
         $('#ap_zone_area_id').empty().append('<option value="">Please select</option>');
         $('#ap_zone_manager_id, #ap_zone_supervisor_id').val('Select a zone first');
+        loadFieldOfficers(null);
         apClearErrors();
         @if($presetClient)
         $('#ap_client_id').val('{{ $presetClient->id }}');
@@ -260,7 +297,12 @@
     apModalEl.addEventListener('hidden.bs.modal', apResetForm);
 
     $('#savePropertyBtn').on('click', function() {
+        if (fieldOfficerRequest && fieldOfficerRequest.state() === 'pending') {
+            toastr.info('Wait for the field officers to load before saving.');
+            return;
+        }
         apClearErrors();
+        var openUnits = fromOnboarding;
         var $btn = $(this);
         var $spinner = $btn.find('.spinner-border');
         $spinner.removeClass('d-none');
@@ -273,6 +315,10 @@
             headers: { 'X-Requested-With': 'XMLHttpRequest' },
             success: function(res) {
                 if (res.success) {
+                    if (openUnits && res.onboarding_url) {
+                        window.location.assign(res.onboarding_url);
+                        return;
+                    }
                     toastr.success(res.message || 'Property created successfully');
                     bootstrap.Modal.getOrCreateInstance(document.getElementById('addPropertyModal')).hide();
                     $(document).trigger('propertyCreated', [res]);
@@ -286,7 +332,7 @@
                     var fieldMap = {
                         client_id: 'ap_client_id', property_name: 'ap_property_name',
                         zone_id: 'ap_zone_id', zone_area_id: 'ap_zone_area_id',
-                        property_type_id: 'ap_property_type_id', latitude: 'ap_latitude',
+                        property_type_id: 'ap_property_type_id', field_officer_id: 'ap_field_officer_id', latitude: 'ap_latitude',
                         longitude: 'ap_longitude'
                     };
                     Object.keys(errors).forEach(function(field) {

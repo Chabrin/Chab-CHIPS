@@ -992,6 +992,35 @@ class TenantReviewTest extends TestCase
         $this->assertSame(1, \App\Models\TenantReviewWorkflowVersion::count());
     }
 
+    public function test_setup_shows_one_notice_in_the_editor_for_an_outdated_publication(): void
+    {
+        $session = session()->driver();
+        request()->setLaravelSession($session);
+        $session->flashInput(['workflow_key' => 'claim', 'version' => 1, 'steps' => [['role_id' => 9999]]]);
+        $error = 'Approval Setup changed. Refresh before publishing.';
+        $errors = (new \Illuminate\Support\ViewErrorBag)->put('default', new \Illuminate\Support\MessageBag(['request' => [$error]]));
+        $source = preg_replace('/^@extends.*\R/', '', file_get_contents(resource_path('views/property/tenant-reviews/setup.blade.php')), 1);
+
+        $html = \Illuminate\Support\Facades\Blade::render($source."\n@yield('content')", [
+            'canManageWorkflows' => true,
+            'version' => app(\App\Services\TenantReviewWorkflowService::class)->current(),
+            'roles' => DB::table('cb_roles')->get(),
+            'history' => collect(),
+            'errors' => $errors,
+            'unitVersions' => ['claim' => [
+                'version' => 2,
+                'steps' => [['role_id' => 2, 'label' => 'Zone Manager']],
+                'direct' => true,
+            ]],
+        ], true);
+
+        $this->assertSame(1, substr_count($html, 'role="alert"'));
+        $this->assertStringContainsString('aria-describedby="as-notice-claim"', $html);
+        $this->assertStringContainsString('Your changes weren’t published. You’re viewing version 2.', $html);
+        $this->assertStringContainsString('open("claim")', $html);
+        $this->assertStringNotContainsString($error, $html);
+    }
+
     public function test_onboarding_menus_and_permissions_are_registered_without_duplicate_grants(): void
     {
         (require database_path('migrations/2026_11_20_140000_register_tenant_onboarding_access.php'))->up();
