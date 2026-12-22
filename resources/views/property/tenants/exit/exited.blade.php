@@ -1,54 +1,40 @@
 @extends('layouts.main')
 
+@section('styles')
+    <link rel="stylesheet" href="{{ asset('assets/css/tenant-exit.css') }}">
+@endsection
+
 @section('content')
-<div class="page-body" style="padding-top:10px;">
+<div class="page-body tenant-exit-page">
 <div class="container-fluid">
 
 {{-- ══════════════════════════════════════════════════════════════════════════ --}}
 {{--  HEADER                                                                     --}}
 {{-- ══════════════════════════════════════════════════════════════════════════ --}}
-<div class="d-flex align-items-center justify-content-between mb-3">
+<header class="te-heading">
     <div>
-        <h4 class="mb-0 fw-bold" style="color:#1a1a2e;">
-            <span class="material-symbols-outlined align-middle me-1" style="font-size:24px;color:#e74c3c;">door_back</span>
-            Exited Tenants
-        </h4>
-        <small class="text-muted">All tenants whose exit has been finalised.</small>
+        <h1>Exited Tenants</h1>
+        <p>Tenants whose vacancy was approved, including those awaiting settlement.</p>
     </div>
-    <a href="{{ route('tenant.exit.index') }}" class="btn btn-sm btn-outline-primary">
-        <span class="material-symbols-outlined align-middle" style="font-size:15px;">exit_to_app</span>
-        Process New Exit
-    </a>
-</div>
+    <div class="te-actions">
+        <a href="{{ route('tenant-exit-reviews.index') }}" class="btn btn-outline-primary">Exit Approvals</a>
+        <a href="{{ route('tenant.exit.index') }}#tenantSearchInput" class="btn btn-primary">Start New Exit</a>
+    </div>
+</header>
 
 {{-- ══════════════════════════════════════════════════════════════════════════ --}}
 {{--  STATS STRIP                                                                --}}
 {{-- ══════════════════════════════════════════════════════════════════════════ --}}
-<div class="row g-2 mb-3">
-    <div class="col-4">
-        <div class="card border-0 shadow-sm text-center py-3">
-            <div class="fs-4 fw-bold" style="color:#1a1a2e;">{{ $stats['total'] }}</div>
-            <div class="text-muted" style="font-size:0.78rem;">Total Exits</div>
-        </div>
-    </div>
-    <div class="col-4">
-        <div class="card border-0 shadow-sm text-center py-3">
-            <div class="fs-4 fw-bold text-success">{{ $stats['this_month'] }}</div>
-            <div class="text-muted" style="font-size:0.78rem;">This Month</div>
-        </div>
-    </div>
-    <div class="col-4">
-        <div class="card border-0 shadow-sm text-center py-3">
-            <div class="fs-4 fw-bold text-warning">{{ $stats['pending_settlement'] }}</div>
-            <div class="text-muted" style="font-size:0.78rem;">Pending Settlement</div>
-        </div>
-    </div>
+<div class="te-stats">
+    <div><span>Approved Vacancies</span><strong>{{ $stats['total'] }}</strong></div>
+    <div><span>Exited This Month</span><strong>{{ $stats['this_month'] }}</strong></div>
+    <div><span>Pending Settlement</span><strong>{{ $stats['pending_settlement'] }}</strong></div>
 </div>
 
 {{-- ══════════════════════════════════════════════════════════════════════════ --}}
 {{--  FILTERS                                                                    --}}
 {{-- ══════════════════════════════════════════════════════════════════════════ --}}
-<div class="card border-0 shadow-sm mb-3">
+<div class="te-panel mb-3">
     <div class="card-body py-2 px-3">
         <form method="GET" action="{{ route('tenant.exit.exited') }}">
             <div class="row g-2 align-items-end">
@@ -138,14 +124,13 @@
 {{-- ══════════════════════════════════════════════════════════════════════════ --}}
 {{--  TABLE                                                                      --}}
 {{-- ══════════════════════════════════════════════════════════════════════════ --}}
-<div class="card border-0 shadow-sm">
+<div class="te-panel">
     <div class="card-body p-0">
         <div class="table-responsive">
-            <table class="table table-sm mb-0" style="font-size:0.83rem;">
-                <thead style="background:#1a1a2e;color:#fff;">
+            <table class="table table-sm mb-0 te-table">
+                <thead>
                     <tr>
-                        <th style="width:36px;" class="ps-2"></th>
-                        <th style="width:28px;">#</th>
+                        <th scope="col">Details</th>
                         <th>Tenant</th>
                         <th>Property / Unit</th>
                         <th>Landlord</th>
@@ -160,16 +145,9 @@
                 @forelse($exits as $exit)
 
                     {{-- ── MAIN ROW ────────────────────────────────────────── --}}
-                    <tr class="exit-row" id="row-{{ $exit->id }}" style="cursor:pointer;"
-                        onclick="togglePanel({{ $exit->id }}, this)">
-                        <td class="ps-2 text-center align-middle">
-                            <span class="material-symbols-outlined chevron-icon"
-                                  style="font-size:18px;color:#aaa;vertical-align:middle;">
-                                chevron_right
-                            </span>
-                        </td>
-                        <td class="text-muted align-middle">
-                            {{ $loop->iteration + ($exits->currentPage() - 1) * $exits->perPage() }}
+                    <tr class="exit-row" id="row-{{ $exit->id }}">
+                        <td class="align-middle">
+                            <button type="button" class="btn btn-sm btn-outline-primary te-detail-toggle" aria-expanded="false" aria-controls="panel-{{ $exit->id }}" aria-label="Exit details for {{ $exit->tenant_name }}" onclick="togglePanel({{ $exit->id }}, this)">View</button>
                         </td>
                         <td class="align-middle">
                             <div class="fw-semibold">{{ $exit->tenant_name }}</div>
@@ -208,9 +186,9 @@
                         </td>
                         <td class="align-middle">
                             @if($exit->current_status_id == 2)
-                                <span class="badge rounded-pill bg-success" style="font-size:0.68rem;">Settled</span>
+                                <span class="te-status closed">Account closed</span>
                             @else
-                                <span class="badge rounded-pill bg-warning text-dark" style="font-size:0.68rem;">Pending</span>
+                                <span class="te-status">Settlement pending</span>
                             @endif
                         </td>
                         <td class="text-end pe-3 align-middle">
@@ -281,7 +259,10 @@
                                     </div>
 
                                     {{-- PDF Downloads --}}
-                                    <div class="d-flex gap-2 flex-wrap mb-3 mt-2" data-field="pdf-links"></div>
+                                    <div class="d-flex gap-2 flex-wrap mb-3 mt-2">
+                                        <a class="btn btn-sm btn-primary" href="{{ route('tenant.exit.record', $exit->id) }}">{{ (int) $exit->current_status_id === 2 ? 'Open Tenant Exit' : 'Open Settlement' }}</a>
+                                        <div class="d-flex gap-2 flex-wrap" data-field="pdf-links"></div>
+                                    </div>
 
                                     {{-- Notes --}}
                                     <div class="d-none mb-3" data-field="notes-wrap">
@@ -413,8 +394,6 @@
 /* Table row states */
 .exit-row:hover td { background:#f0f4ff !important; }
 .exit-row.is-open td { background:#e8edf8 !important; }
-.exit-row.is-open .chevron-icon { transform:rotate(90deg); color:#1a1a2e !important; }
-.exit-row .chevron-icon { transition:transform .2s ease, color .2s ease; display:block; }
 
 /* Panel */
 .exit-panel {
@@ -587,7 +566,8 @@ makeAutocomplete('propertySearch', 'propertyDropdown', 'propertyId',
 makeAutocomplete('landlordSearch', 'landlordDropdown', 'landlordId',
     SEARCH_LANDLORDS_URL, 'names', 'reference_number');
 
-function togglePanel(exitId, row) {
+function togglePanel(exitId, button) {
+    const row = button.closest('tr');
     const panelRow = document.getElementById('panel-' + exitId);
     const isOpen   = !panelRow.classList.contains('d-none');
 
@@ -596,17 +576,23 @@ function togglePanel(exitId, row) {
         if (r.id !== 'row-' + exitId) {
             document.getElementById('panel-' + r.id.replace('row-', '')).classList.add('d-none');
             r.classList.remove('is-open');
+            r.querySelector('.te-detail-toggle').setAttribute('aria-expanded', 'false');
+            r.querySelector('.te-detail-toggle').textContent = 'View';
         }
     });
 
     if (isOpen) {
         panelRow.classList.add('d-none');
         row.classList.remove('is-open');
+        button.setAttribute('aria-expanded', 'false');
+        button.textContent = 'View';
         return;
     }
 
     panelRow.classList.remove('d-none');
     row.classList.add('is-open');
+    button.setAttribute('aria-expanded', 'true');
+    button.textContent = 'Hide';
 
     if (panelCache[exitId]) return; // already loaded
 

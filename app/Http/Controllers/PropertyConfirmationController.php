@@ -987,10 +987,51 @@ class PropertyConfirmationController extends Controller
         $settlement = \App\Models\TenantExitSettlement::where('exit_id', $review->exit_id)->findOrFail($data['settlement_id']);
         $reason = $this->applyTenantExitSettlementApproval($settlement, $data + ['review_id' => $review->id]);
         if ($reason !== null) {
+            if ($request->boolean('_inline')) {
+                return response()->json(['message' => $reason], 422);
+            }
             return back()->withErrors(['settlement' => $reason])->withInput();
         }
 
-        return back()->with('success', $data['action'] === 'return' ? 'Proposal returned for correction. The unit remains vacant.' : 'Settlement verified and tenant account closed.');
+        return $this->tenantExitDecisionResponse($request, $data['action']);
+    }
+
+    public function closeLegacyTenantExitAccount(Request $request, \App\Models\TenantExit $exit)
+    {
+        $reviewService = app(\App\Services\TenantExitReviewService::class);
+        abort_unless($reviewService->canViewCase($exit, $request->user())
+            && $reviewService->canReviewLegacySettlement($request->user()), 403);
+
+        $data = $request->validate([
+            'settlement_id' => 'required|integer',
+            'action' => 'required|in:close,return',
+            'verification' => 'required|string|size:64',
+            'outcome' => ['required_if:action,close', 'nullable', \Illuminate\Validation\Rule::in(array_keys(\App\Services\TenantExitReviewService::ACCOUNTS_OUTCOMES))],
+            'notes' => 'required|string|max:2000',
+            'reference' => 'nullable|required_if:outcome,adjusted|string|max:255',
+        ]);
+        $settlement = $exit->settlement()->findOrFail($data['settlement_id']);
+        $reason = DB::transaction(function () use ($settlement, $data) {
+            $reason = $this->applyTenantExitSettlementApproval($settlement, $data);
+            if ($reason === null) {
+                $this->logConfirmation('Tenant Exit Settlements', $data['action'] === 'return' ? 'reject' : 'approve',
+                    $settlement->id, null, ['notes' => $data['notes'], 'reference' => $data['reference'] ?? null, 'outcome' => $data['outcome'] ?? null]);
+            }
+
+            return $reason;
+        });
+        if ($reason !== null) {
+            return response()->json(['message' => $reason], 422);
+        }
+
+        return $this->tenantExitDecisionResponse($request, $data['action']);
+    }
+
+    private function tenantExitDecisionResponse(Request $request, string $action)
+    {
+        $message = $action === 'return' ? 'Proposal returned for correction. The unit remains vacant.' : 'Settlement verified and tenant account closed.';
+
+        return $request->boolean('_inline') ? response()->json(['message' => $message]) : back()->with('success', $message);
     }
 
     /** Apply the settlement and its ledger changes together, or return the reason it is blocked. */
@@ -1007,18 +1048,20 @@ class PropertyConfirmationController extends Controller
                 ? $exit->vacancyReview()->lockForUpdate()->first() : null;
             $exit->setRelation('vacancyReview', $review);
             $actor = Auth::user();
-            $director = $decision && $reviews->isDirector($actor);
-            if ($review && $decision) {
+            $reviewId = $decision['review_id'] ?? null;
+            $director = $reviewId && $reviews->isDirector($actor);
+            if ($review && $reviewId) {
                 abort_unless($reviews->canCloseReview($review, $actor), 403);
             }
-            if ($review && !$decision) {
-                return 'Verify and close this account from Tenant Exit Approvals.';
+            if ($review && !$reviewId) {
+                return 'Reopen this Tenant Exit record to review its current vacancy approval and settlement.';
             }
-            if ($decision && (!$review || (int) $review->id !== (int) $decision['review_id']
+            if ($reviewId && (!$review || (int) $review->id !== (int) $reviewId
                 || $review->revision !== (int) $decision['revision'] || $review->stage !== \App\Models\TenantExitReview::APPROVED)) {
                 return 'The approved vacancy has changed. Refresh to see the latest status.';
             }
-            if ((int) $settlement->settled_by === (int) Auth::id() && !$director) {
+            if ((int) $settlement->settled_by === (int) $actor->id
+                && (!$decision || !$reviews->canApproveOwnSettlement($actor, $review))) {
                 return 'A different user must approve this settlement.';
             }
             if ($reason = $reviews->settlementBlock($exit)) {
@@ -1034,8 +1077,14 @@ class PropertyConfirmationController extends Controller
             }
             if (($decision['action'] ?? null) === 'return') {
                 $settlement->update(['current_status_id' => 41, 'rejection_reason' => $decision['notes']]);
-                $reviews->recordSettlementReturn($review, $actor, $decision['notes']);
+                if ($review) {
+                    $reviews->recordSettlementReturn($review, $actor, $decision['notes']);
+                }
                 return null;
+            }
+            if ($calculated['settlement_type'] === 'Refund to Tenant'
+                && !\Illuminate\Support\Facades\Schema::hasColumn('cb_tenant_exit_deposit_refunds', 'approved_at')) {
+                return 'Install the tenant exit refund-payment migration before closing an account with a refund due.';
             }
             $settlement->fill($calculated);
             $refNum = 'EXIT-' . date('Ymd') . '-' . str_pad($settlement->id, 5, '0', STR_PAD_LEFT);
@@ -1201,7 +1250,7 @@ class PropertyConfirmationController extends Controller
             $settlement->approved_by = Auth::id();
             $settlement->approved_at = now();
             $settlement->save();
-            if ($review && $decision) {
+            if ($review && $reviewId) {
                 $reviews->recordClosure($review, $actor, $decision, $director);
             }
 

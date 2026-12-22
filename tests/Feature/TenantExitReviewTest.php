@@ -15,6 +15,7 @@ use App\Http\Middleware\EnsureStaffPasswordIsCurrent;
 use App\Http\Middleware\OneLogin;
 use App\Traits\TenantExitSettlementCalculatorTrait;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Notification;
@@ -35,31 +36,37 @@ class TenantExitReviewTest extends TestCase
         Bus::fake([\App\Jobs\ErrorDispatchJob::class]);
         $this->travelTo(\Illuminate\Support\Carbon::parse('2026-12-08 12:00:00'));
         $tables = [
-            'cb_modules' => 'id integer primary key, module_name text',
+            'cb_modules' => 'id integer primary key, module_name text, module_order integer, module_url text, icon text',
+            'cb_super_modules' => 'id integer primary key, "order" integer',
             'cb_sub_modules' => 'id integer primary key, sub_module_url text, sub_module_name text, module_id integer, "order" integer, added_by text, added_on text, created_at text, updated_at text',
             'cb_sub_module_permissions' => 'role_id integer, sub_module_id integer, added_by text, added_on text',
             'cb_permissions' => 'id integer primary key, name text, display_name text, description text, module_id integer, created_at text, updated_at text',
             'cb_permission_role' => 'permission_id integer, role_id integer',
             'cb_permission_user' => 'permission_id integer, user_id integer, user_type text',
             'cb_roles' => 'id integer primary key, name text, display_name text, is_global integer default 1',
-            'cb_role_user' => 'role_id integer, user_id integer',
+            'cb_role_user' => 'role_id integer, user_id integer, user_type text',
             'josya_users' => 'id integer primary key, name text, block integer default 0',
             'sys_user_staff_links' => 'user_id integer, staff_id integer',
+            'sys_staff' => 'id integer primary key',
             'sys_set_zones' => 'id integer primary key, zone_manager_id integer',
-            'sys_pm_properties' => 'id integer primary key, field_officer_id integer, zone_id integer, client_id integer, active integer default 1',
-            'sys_pm_units' => 'id integer primary key, property_id integer, client_id integer, occupancy_status_id integer, rent_amount decimal, unit_code text',
+            'sys_pm_properties' => 'id integer primary key, field_officer_id integer, zone_id integer, client_id integer, active integer default 1, property_name text, reference_number text',
+            'sys_pm_units' => 'id integer primary key, property_id integer, client_id integer, occupancy_status_id integer, rent_amount decimal, unit_code text, unit_name text',
             'sys_pm_lease_agreements' => 'id integer primary key, property_id integer, unit_id integer, tenant_id integer, date_start text, date_end text, lease_status text, current_status_id integer, open_ended boolean',
-            'cb_tenant_exits' => 'id integer primary key, tenant_id integer, property_id integer, unit_id integer, current_status_id integer, exit_reason text, actual_exit_date text, process_1_completed_at text, updated_by integer, finalised_by integer, finalised_at text, final_notes text, updated_at text, created_at text',
+            'cb_tenant_exits' => 'id integer primary key, tenant_id integer, property_id integer, unit_id integer, current_status_id integer, exit_reason text, exit_notes text, vacate_type text, vacate_notice_date text, intended_exit_date text, actual_exit_date text, process_1_completed_at text, created_by integer, updated_by integer, finalised_by integer, finalised_at text, final_notes text, updated_at text, created_at text',
             'cb_tenant_exit_settlements' => 'id integer primary key, exit_id integer, tenant_id integer, deposit_on_record decimal, arrears_amount decimal, inspection_damage decimal, cleaning_cost decimal, deposit_as_rent_applied decimal, other_deductions decimal, other_deductions_notes text, settlement_balance decimal, settlement_type text, notes text, settled_by integer, settled_at text, current_status_id integer, approved_by integer, approved_at text, rejection_reason text, created_at text, updated_at text',
             'cb_tenant_exit_inspections' => 'id integer primary key, exit_id integer, damage_amount decimal, cleaning_cost decimal',
+            'cb_tenant_exit_date_changes' => 'id integer primary key, exit_id integer, created_at text',
+            'cb_tenant_exit_field_visits' => 'id integer primary key, exit_id integer, visit_date text',
             'cb_tenant_exit_deposit_refunds' => 'id integer primary key, exit_id integer, tenant_id integer, refund_amount decimal, refund_notes text, refunded_by integer, refunded_at text, created_at text, updated_at text',
             'cb_payment_vouchers_headers_new' => 'id integer primary key, voucher_number text, voucher_status text, is_deleted integer default 0',
             'cb_deposit_applications' => 'id integer primary key, exit_id integer, tenant_id integer, type text, amount decimal, created_at text, updated_at text',
-            'sys_pm_deposits' => 'id integer primary key, tenant_id integer, property_id integer, unit_id integer, lease_id integer, invoice_id integer, amount decimal',
-            'sys_pm_debtors_invoices' => 'id integer primary key, tenant_id integer, property_id integer, unit_id integer, lease_id integer, debtor_type_id integer, item_type_id integer, date_time text, date_due text, reference_number text, narration text, total_amount decimal, current_balance decimal, current_status_id integer, created_by integer, created_date text',
+            'sys_pm_deposits' => 'id integer primary key, tenant_id integer, property_id integer, unit_id integer, lease_id integer, invoice_id text, amount decimal',
+            'sys_pm_debtors_invoices' => 'id integer primary key, tenant_id integer, property_id integer, unit_id integer, lease_id integer, debtor_type_id integer, item_type_id integer, date_time text, date_due text, reference_number text, narration text, total_amount decimal, current_balance decimal, current_status_id integer, created_by integer, created_date text, returns_period text',
             'sys_pm_tenants_accounts_trans' => 'id integer primary key, tenant_id integer, property_id integer, unit_id integer, lease_id integer, client_id integer, invoice_id integer, invoice_number text, date_time text, narration text, dr_cr text, entry_ref text, entry_by integer, current_status_id integer, pay_for text, credit_amount decimal, debit_amount decimal',
-            'sys_pm_clients' => 'id integer primary key, property_id integer, unit_id integer',
+            'sys_pm_clients' => 'id integer primary key, property_id integer, unit_id integer, type_id integer, names text',
+            'sys_pm_clients_66_repeat' => 'id integer primary key, parent_id integer',
             'cb_tenant_records' => 'id integer primary key, names text',
+            'confirmation_logs' => 'id integer primary key, section text, model text, action text, ids text, confirmed_by integer, confirmed_at text, approval_stage text, metadata text, created_at text, updated_at text',
             'cb_tenant_history' => 'id integer primary key, exit_id integer, tenant_id integer, landlord_id integer, property_id integer, unit_id integer, lease_start_date text, exit_date text, duration_days integer, exit_reason text, recorded_by integer, created_at text, updated_at text',
             'sys_set_invoiceable_items' => 'id integer primary key, billing_code text, item_name text',
             'temp_generated_invoices' => 'id integer primary key, property_id integer, lease_id integer, unit_id integer, tenant_id integer, returns_period text, date_due text, prorated_amount decimal, pushed_to_main boolean default false, push_error text, created_at text, updated_at text',
@@ -79,7 +86,7 @@ class TenantExitReviewTest extends TestCase
         (require database_path('migrations/2026_12_09_150000_track_tenant_exit_refund_payments.php'))->up();
         DB::table('sys_set_zones')->insert(['id' => 1, 'zone_manager_id' => 102]);
         DB::table('sys_pm_properties')->insert(['id' => 1, 'field_officer_id' => 101, 'zone_id' => 1, 'client_id' => 20]);
-        DB::table('sys_pm_clients')->insert(['id' => 10, 'property_id' => 1, 'unit_id' => 1]);
+        DB::table('sys_pm_clients')->insert(['id' => 10, 'property_id' => 1, 'unit_id' => 1, 'type_id' => 2, 'names' => 'Refund Demo Tenant']);
         DB::table('sys_pm_units')->insert(['id' => 1, 'property_id' => 1, 'occupancy_status_id' => 38, 'rent_amount' => 12000, 'unit_code' => '01']);
         DB::table('sys_pm_lease_agreements')->insert(['id' => 1, 'tenant_id' => 10, 'property_id' => 1, 'unit_id' => 1,
             'lease_status' => 'Active', 'date_start' => '2026-11-01', 'current_status_id' => 5, 'open_ended' => true]);
@@ -189,6 +196,32 @@ class TenantExitReviewTest extends TestCase
         $this->assertFalse(Unit::find(1)->isVacant());
     }
 
+    public function test_exit_details_autosave_updates_only_the_open_record(): void
+    {
+        $this->actingAs(User::find(1));
+        $url = route('tenant.exit.initiate');
+        $details = [
+            'exit_id' => 1, 'tenant_id' => 10, 'property_id' => 1, 'unit_id' => 1,
+            'vacate_type' => 'With Notice', 'vacate_notice_date' => '2026-12-01',
+            'intended_exit_date' => '2026-12-08', 'exit_reason' => 'Voluntary Vacate',
+            'exit_notes' => 'Move-out details confirmed.',
+        ];
+
+        $this->postJson($url, $details)->assertOk()->assertJsonPath('exit_id', 1);
+        $this->assertDatabaseHas('cb_tenant_exits', ['id' => 1, 'exit_notes' => $details['exit_notes']]);
+        $this->postJson($url, array_replace($details, ['exit_id' => 2]))->assertConflict();
+
+        $review = $this->submit(app(TenantExitReviewService::class));
+        $this->postJson($url, array_replace($details, ['exit_notes' => 'Stale change']))->assertConflict();
+        $this->actingAs(User::find(6));
+        Unit::withoutEvents(fn () => $this->postJson(route('tenant-exit-reviews.decide', $review), [
+            '_inline' => 1, 'revision' => 1, 'stage' => $review->stage, 'action' => 'direct_approve',
+            'notes' => 'Verified the move-out.',
+        ])->assertOk()->assertJsonPath('message', 'Vacancy decision recorded.'));
+        $this->assertDatabaseHas('cb_tenant_exits', ['id' => 1, 'exit_notes' => $details['exit_notes']]);
+        $this->assertDatabaseCount('cb_tenant_exits', 1);
+    }
+
     public function test_director_can_start_release_prepare_and_close_without_assigned_approvers(): void
     {
         DB::table('sys_pm_properties')->where('id', 1)->update(['field_officer_id' => null]);
@@ -249,6 +282,24 @@ class TenantExitReviewTest extends TestCase
         $this->assertDatabaseHas('sys_pm_debtors_invoices', ['id' => 1, 'current_balance' => 1000]);
     }
 
+    public function test_settlement_preview_includes_other_deductions_without_submitting_a_proposal(): void
+    {
+        DB::table('sys_pm_deposits')->insert(['tenant_id' => 10, 'amount' => 15000]);
+        $this->actingAs(User::find(6));
+
+        $this->postJson(route('tenant.exit.settlement-preview'), ['exit_id' => 1, 'other_deductions' => 500])
+            ->assertOk()->assertJson([
+                'success' => true,
+                'deposit_on_record' => 15000,
+                'other_deductions' => 500,
+                'settlement_balance' => 14500,
+                'settlement_type' => 'Refund to Tenant',
+            ]);
+        $this->postJson(route('tenant.exit.settlement-preview'), ['exit_id' => 1, 'other_deductions' => -500])
+            ->assertUnprocessable()->assertJsonValidationErrors('other_deductions');
+        $this->assertDatabaseCount('cb_tenant_exit_settlements', 0);
+    }
+
     public function test_legacy_deposits_and_unlinked_arrears_are_settled_in_the_statement(): void
     {
         DB::table('sys_pm_tenants_accounts_trans')->insert([
@@ -270,11 +321,16 @@ class TenantExitReviewTest extends TestCase
     {
         Notification::fake();
         $this->seedArrearsInvoice(12000);
-        DB::table('sys_pm_deposits')->insert(['tenant_id' => 10, 'lease_id' => 1, 'amount' => 15000]);
+        DB::table('sys_pm_debtors_invoices')->insert([
+            'id' => 2, 'tenant_id' => 10, 'lease_id' => 1, 'debtor_type_id' => 2,
+            'date_due' => '2026-10-01', 'total_amount' => 15000, 'current_balance' => 15000, 'current_status_id' => 1,
+        ]);
+        DB::table('sys_pm_deposits')->insert(['tenant_id' => 10, 'lease_id' => 1, 'invoice_id' => '2', 'amount' => 15000]);
         DB::table('cb_tenant_exit_inspections')->insert(['exit_id' => 1, 'damage_amount' => 500]);
 
         $this->closureRequest($this->releaseAndSubmitSettlement(), 4, ['outcome' => 'retained'])->assertSessionHas('success');
         $this->assertDatabaseHas('sys_pm_debtors_invoices', ['id' => 1, 'current_balance' => 0, 'current_status_id' => 9]);
+        $this->assertDatabaseHas('sys_pm_debtors_invoices', ['id' => 2, 'current_balance' => 15000, 'current_status_id' => 1]);
         $this->assertDatabaseHas('cb_deposit_applications', ['exit_id' => 1, 'type' => 'REPAIRS', 'amount' => 500]);
         $this->assertDatabaseHas('cb_tenant_exit_deposit_refunds', [
             'exit_id' => 1, 'refund_amount' => 2500, 'approved_at' => now()->toDateTimeString(), 'paid_at' => null, 'refunded_at' => null,
@@ -284,6 +340,111 @@ class TenantExitReviewTest extends TestCase
 
         $this->get(URL::temporarySignedRoute('property.exit-consents.show', now()->addHour(), ['encryptedId' => 'old']))
             ->assertGone();
+    }
+
+    public function test_one_exit_record_supports_vacancy_review_settlement_and_refund_payment(): void
+    {
+        $this->seedArrearsInvoice(12000);
+        DB::table('sys_pm_deposits')->insert(['tenant_id' => 10, 'lease_id' => 1, 'amount' => 15000]);
+        DB::table('cb_tenant_exit_inspections')->insert(['exit_id' => 1, 'damage_amount' => 500]);
+        $review = $this->submit(app(TenantExitReviewService::class));
+        $recordUrl = route('tenant.exit.record', $review->exit_id);
+        $actionsUrl = route('tenant.exit.actions', $review->exit_id);
+        $decisionUrl = route('tenant-exit-reviews.decide', $review);
+
+        $this->actingAs(User::find(5))->getJson($actionsUrl)->assertForbidden();
+        $this->getJson($recordUrl)->assertForbidden();
+        $this->actingAs(User::find(2))->get(route('tenant-exit-reviews.show', $review))->assertRedirect($recordUrl);
+        $this->get($recordUrl)->assertOk()->assertSee('exitCaseActions', false);
+        $this->getJson($actionsUrl)->assertOk()->assertJsonPath('can_review_vacancy', true);
+        $this->actingAs(User::find(4))->get(route('tenant-exit-reviews.index', ['view' => 'settlements']))
+            ->assertOk()->assertDontSee($recordUrl)->assertSee('No submitted settlements awaiting review.');
+        $this->actingAs(User::find(2));
+        $this->postJson($decisionUrl, ['_inline' => 1, 'revision' => 1, 'stage' => TenantExitReview::ZONE_MANAGER, 'action' => 'approve'])
+            ->assertOk()->assertJsonPath('message', 'Vacancy decision recorded.');
+        $this->actingAs(User::find(3));
+        Unit::withoutEvents(fn () => $this->postJson($decisionUrl, [
+            '_inline' => 1, 'revision' => 1, 'stage' => TenantExitReview::AUDITOR, 'action' => 'approve',
+        ])->assertOk());
+
+        $this->submitSettlement(1);
+        $this->getJson($actionsUrl)->assertOk()->assertJsonPath('can_close_settlement', false);
+        $actions = $this->actingAs(User::find(4))->getJson($actionsUrl)->assertOk()->assertJsonPath('can_close_settlement', true);
+        $this->assertStringContainsString('2,500.00', $actions->json('html'));
+        DB::table('cb_tenant_exits')->insert(['id' => 2, 'tenant_id' => 10, 'property_id' => 1, 'unit_id' => 2, 'current_status_id' => 1]);
+        $this->getJson(route('tenant.exit.profile', ['tenant_id' => Crypt::encrypt(10), 'exit_id' => $review->exit_id]))
+            ->assertOk()->assertJsonPath('exit_record.id', 1)->assertJsonPath('exit_record.actual_exit_date', '2026-12-05')
+            ->assertJsonPath('tenant.names', 'Refund Demo Tenant')->assertJsonPath('inspection.damage_amount', '500.00');
+        $this->closureRequest($review, 4, ['_inline' => 1, 'outcome' => 'retained', 'notes' => 'Verified the deposit application.'])
+            ->assertOk()->assertJsonPath('message', 'Settlement verified and tenant account closed.');
+        $refund = DB::table('cb_tenant_exit_deposit_refunds')->sole();
+        $this->getJson($actionsUrl)->assertOk()->assertJsonPath('can_close_settlement', false)
+            ->assertJsonPath('can_record_refund', true)->assertJsonPath('refund_pending', true)
+            ->assertJsonPath('refund_amount', '2,500.00');
+        $this->postJson(route('reports.accounts.deposit-refunds.record-payment', $refund->id), [
+            'paid_at' => now()->toDateString(), 'payment_reference' => 'DEMO-NET-REFUND',
+        ])->assertOk();
+        $this->getJson($actionsUrl)->assertOk()->assertJsonPath('can_record_refund', false)->assertJsonPath('refund_pending', false);
+        $this->assertDatabaseHas('cb_tenant_exits', ['id' => 1, 'current_status_id' => 2, 'finalised_by' => 4]);
+        $this->assertDatabaseHas('cb_tenant_exit_deposit_refunds', ['id' => $refund->id, 'payment_recorded_by' => 4]);
+    }
+
+    public function test_an_older_exit_requires_a_different_reviewer_in_production(): void
+    {
+        DB::table('cb_tenant_exits')->where('id', 1)->update(['actual_exit_date' => '2026-12-05', 'process_1_completed_at' => now()]);
+        DB::table('sys_pm_lease_agreements')->where('id', 1)->update(['lease_status' => 'Vacating']);
+        $this->submitSettlement(6);
+        $this->app->instance('env', 'production');
+        $proposal = TenantExitSettlement::sole();
+        $actionsUrl = route('tenant.exit.actions', 1);
+        $closeUrl = route('tenant.exit.legacy-settlement', 1);
+        $calculator = new class {
+            use TenantExitSettlementCalculatorTrait {
+                computeTenantExitSettlement as public calculate;
+            }
+        };
+        $decision = [
+            '_inline' => 1, 'settlement_id' => $proposal->id, 'action' => 'close', 'outcome' => 'none_due',
+            'notes' => 'Verified zero balance.',
+            'verification' => $proposal->verificationToken($calculator->calculate(TenantExit::find(1))),
+        ];
+
+        $this->getJson($actionsUrl)->assertOk()->assertJsonPath('can_close_settlement', false);
+        $decision['_token'] = csrf_token();
+        $this->postJson($closeUrl, $decision)->assertUnprocessable()
+            ->assertJsonPath('message', 'A different user must approve this settlement.');
+        $this->actingAs(User::find(4))->getJson($actionsUrl)->assertOk()->assertJsonPath('can_close_settlement', true);
+        $this->postJson($closeUrl, $decision)->assertOk();
+        $this->assertDatabaseHas('confirmation_logs', ['section' => 'Tenant Exit Settlements', 'confirmed_by' => 4]);
+        $this->assertDatabaseHas('cb_tenant_exits', ['id' => 1, 'current_status_id' => 2, 'finalised_by' => 4]);
+    }
+
+    public function test_director_can_find_and_close_their_older_settlement_on_the_local_app(): void
+    {
+        DB::table('cb_tenant_exits')->where('id', 1)->update(['actual_exit_date' => '2026-12-05', 'process_1_completed_at' => now()]);
+        DB::table('sys_pm_lease_agreements')->where('id', 1)->update(['lease_status' => 'Vacating']);
+        $this->submitSettlement(6);
+        $this->app->instance('env', 'local');
+
+        $recordUrl = route('tenant.exit.record', 1);
+        $indexUrl = route('tenant-exit-reviews.index');
+        $filteredUrl = route('tenant-exit-reviews.index', ['view' => 'settlements']);
+        $this->get($indexUrl)->assertOk()->assertSee($recordUrl)->assertSee('Settlements to review');
+        $this->get($filteredUrl)->assertOk()->assertSee($recordUrl)->assertSee('Settlement ready for review');
+        $this->actingAs(User::find(2))->get($indexUrl)->assertOk()->assertDontSee($recordUrl);
+
+        $actions = $this->actingAs(User::find(6))->getJson(route('tenant.exit.actions', 1))
+            ->assertOk()->assertJsonPath('can_close_settlement', true);
+        $this->assertStringContainsString('Verify Settlement and Close Account', $actions->json('html'));
+        preg_match('/name="verification" value="([a-f0-9]{64})"/', $actions->json('html'), $verification);
+        $this->postJson(route('tenant.exit.legacy-settlement', 1), [
+            '_inline' => 1, '_token' => csrf_token(),
+            'settlement_id' => TenantExitSettlement::sole()->id, 'verification' => $verification[1],
+            'action' => 'close', 'outcome' => 'none_due', 'notes' => 'Verified zero balance on the test record.',
+        ])->assertOk()->assertJsonPath('message', 'Settlement verified and tenant account closed.');
+        $this->assertDatabaseHas('cb_tenant_exits', ['id' => 1, 'current_status_id' => 2, 'finalised_by' => 6]);
+        $this->assertDatabaseHas('confirmation_logs', ['section' => 'Tenant Exit Settlements', 'confirmed_by' => 6]);
+        $this->get($filteredUrl)->assertOk()->assertDontSee($recordUrl);
     }
 
     public function test_refund_report_records_a_real_payment_once_and_shows_the_linked_voucher(): void

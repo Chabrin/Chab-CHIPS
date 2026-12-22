@@ -1,22 +1,6 @@
-@extends('layouts.main')
-
-@section('content')
-<div class="page-body"><div class="container-fluid">
-    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3">
-        <div>
-            <h1 class="h4 mb-1">{{ $review->exit->tenant?->names }} · Tenant Exit</h1>
-            <p class="mb-0 text-muted">{{ $review->exit->property?->property_name }} · {{ $review->exit->unit?->unit_code }} · {{ $review->lease?->ref_number }}</p>
-        </div>
-        <a href="{{ route('tenant-exit-reviews.index') }}" class="btn btn-sm btn-outline-secondary">Back to queue</a>
-    </div>
-    @if(session('success'))
-        <div class="alert alert-success">{{ session('success') }}</div>
-    @endif
-    @if($errors->any())
-        <div class="alert alert-danger">{{ $errors->first() }}</div>
-    @endif
-    <section class="card mb-3">
-        <div class="card-header"><h2 class="h6 mb-0">{{ $review->stageLabel() }}</h2></div>
+@if($review && $review->stage !== 'approved')
+    <section class="te-panel card mb-3" id="exitVacancyReview">
+        <div class="card-header"><h2 class="h6 mb-0">Vacancy review</h2><span class="te-status mt-2">{{ $review->stageLabel() }}</span></div>
         <div class="card-body">
             <dl class="row mb-0">
                 <dt class="col-sm-3">Move-out date</dt><dd class="col-sm-9">{{ $review->vacated_on->format('d M Y') }}</dd>
@@ -25,8 +9,8 @@
                 <dt class="col-sm-3">Keys returned</dt><dd class="col-sm-9">{{ $review->keys_returned }}</dd>
                 <dt class="col-sm-3">Evidence</dt><dd class="col-sm-9">{{ $review->evidence }}</dd>
             </dl>
-            @if($canDecide || ($isDirector && ($review->vacancyStep() || in_array($review->stage, ['zone_manager', 'internal_auditor'], true))))
-                <form action="{{ route('tenant-exit-reviews.decide', $review) }}" method="POST" class="mt-3">
+            @if($canDecide || $canDirect)
+                <form action="{{ route('tenant-exit-reviews.decide', $review) }}" method="POST" class="mt-3" data-case-action>
                     @csrf
                     <input type="hidden" name="revision" value="{{ $review->revision }}">
                     <input type="hidden" name="stage" value="{{ $review->stage }}">
@@ -37,30 +21,35 @@
                             <button class="btn btn-primary" name="action" value="approve">{{ $review->nextVacancyStage() ? 'Approve and forward' : 'Approve and release unit' }}</button>
                             <button class="btn btn-outline-secondary" name="action" value="return">Send back to preparer</button>
                         @endif
-                        @if($isDirector)
+                        @if($canDirect)
                             <button class="btn btn-primary" name="action" value="direct_approve">Approve Vacancy Directly</button>
                         @endif
                     </div>
+                    <p class="text-danger mt-2 mb-0" role="alert" data-case-error></p>
                 </form>
-            @endif
-            @if($canPrepare && ($review->stage === 'returned' || ($review->stage === 'approved' && (!$proposal || (int) $proposal->current_status_id === 41))))
-                <a class="btn btn-sm btn-outline-primary mt-2" href="{{ route('tenant.exit.index', ['tenant' => Crypt::encrypt((int) $review->exit->tenant_id)]) }}">Open Tenant Exit</a>
             @endif
         </div>
     </section>
+@endif
 
-    <section class="card mb-3">
-        <div class="card-header"><h2 class="h6 mb-0">{{ (int) $review->exit->current_status_id === 2 ? 'Tenant account closed' : 'Financial closure' }}</h2></div>
+@if($proposal || ($review && $canAccounts))
+    <section class="te-panel card mb-3" id="exitFinancialReview">
+        <div class="card-header"><h2 class="h6 mb-0">{{ (int) $exit->current_status_id === 2 ? 'Settlement outcome' : 'Settlement review' }}</h2></div>
         <div class="card-body">
-            <p>Routine rent and service-charge billing for this lease is held from {{ $review->billing_hold_from->format('F Y') }}. Accounts can check these charges while vacancy approval is pending.</p>
             @if($proposal)
                 <p>
                     <strong>Proposed settlement</strong> · {{ $proposal->settlement_type === 'Invoice to Tenant' ? 'Amount still owed by tenant' : $proposal->settlement_type }} · KES {{ number_format((float) $proposal->settlement_balance, 2) }}
                     @if($proposal->notes)<br>{{ $proposal->notes }}@endif
                     @if($proposal->other_deductions_notes)<br>{{ $proposal->other_deductions_notes }}@endif
                 </p>
+                @if($needsDifferentReviewer)
+                    <p>You submitted this settlement. Another authorized reviewer must close the account.</p>
+                @endif
             @endif
-            @if($canAccounts)
+            @if($review && $canAccounts)
+                <details class="te-details mb-3">
+                    <summary>Rent and service-charge handover</summary>
+                    <p class="mt-2">Routine billing for this lease is held from {{ $review->billing_hold_from->format('F Y') }}.</p>
                 <div class="table-responsive">
                     <table class="table table-sm">
                         <thead><tr><th>Reference</th><th>Invoice</th><th>Total (KES)</th><th>Balance (KES)</th></tr></thead>
@@ -84,7 +73,9 @@
                         @endforeach
                     </ul>
                 @endif
-                @if($canClose)
+                </details>
+            @endif
+            @if($canClose)
                     <h3 class="h6">Current settlement figures</h3>
                     <p class="text-muted">The deposit reduces existing arrears. Any refund shown here is recorded on closure and paid through Accounts.</p>
                     <dl class="row">
@@ -101,15 +92,15 @@
                         <dt class="col-sm-4">{{ $calculated['settlement_type'] === 'Invoice to Tenant' ? 'Amount still owed by tenant' : $calculated['settlement_type'] }}</dt>
                         <dd class="col-sm-8 fw-bold">KES {{ number_format($calculated['settlement_balance'], 2) }}</dd>
                     </dl>
-                    <form action="{{ route('tenant-exit-reviews.reconcile', $review) }}" method="POST" class="row g-3">
+                    <form action="{{ $review ? route('tenant-exit-reviews.reconcile', $review) : route('tenant.exit.legacy-settlement', $exit) }}" method="POST" class="row g-3" data-case-action>
                         @csrf
-                        <input type="hidden" name="revision" value="{{ $review->revision }}">
+                        @if($review)<input type="hidden" name="revision" value="{{ $review->revision }}">@endif
                         <input type="hidden" name="settlement_id" value="{{ $proposal->id }}">
                         <input type="hidden" name="verification" value="{{ $proposal->verificationToken($calculated) }}">
                         <div class="col-md-6">
                             <label for="accountsOutcome" class="form-label">Outcome</label>
                             <select id="accountsOutcome" name="outcome" class="form-select" required>
-                                <option value="">Select the Accounts decision</option>
+                                <option value="">Select the settlement outcome</option>
                                 @foreach($outcomes as $value => $label)
                                     <option value="{{ $value }}" @selected(old('outcome') === $value)>{{ $label }}</option>
                                 @endforeach
@@ -128,18 +119,20 @@
                             <button class="btn btn-primary" name="action" value="close">Verify Settlement and Close Account</button>
                             <button class="btn btn-outline-secondary" name="action" value="return" formnovalidate>Return Proposal for Correction</button>
                         </div>
+                        <p class="text-danger mb-0" role="alert" data-case-error></p>
                     </form>
-                @elseif($review->stage === 'returned')
-                    <p class="text-muted mb-0">Waiting for a corrected vacancy submission.</p>
-                @elseif((int) $review->exit->current_status_id !== 2)
-                    <p class="text-muted mb-0">{{ $review->stage === 'approved' ? 'Waiting for a proposed settlement and a separate financial reviewer, or a Director.' : 'Waiting for vacancy approval and a settlement proposal.' }}</p>
-                @endif
             @endif
         </div>
     </section>
+@endif
 
-    <section class="card">
-        <div class="card-header"><h2 class="h6 mb-0">Review history &middot; Workflow v{{ $review->workflow['version'] ?? 1 }}</h2></div>
+@foreach($refunds as $refund)
+    @include('property.tenants.exit.refund-payment')
+@endforeach
+
+@if($review && $events->isNotEmpty())
+    <details class="te-panel te-panel-body te-details mb-3">
+        <summary>Review history <span class="text-muted">&middot; Workflow v{{ $review->workflow['version'] ?? 1 }}</span></summary>
         <ol class="list-group list-group-flush list-group-numbered">
             @foreach($events as $event)
                 @php($details = json_decode($event->details ?? '{}', true))
@@ -159,6 +152,5 @@
                 </li>
             @endforeach
         </ol>
-    </section>
-</div></div>
-@endsection
+    </details>
+@endif

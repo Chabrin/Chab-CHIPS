@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\LeaseAgreement;
 use App\Models\Notification;
+use App\Models\Property;
 use App\Models\TenantExit;
 use App\Models\TenantExitReview;
 use App\Models\TenantHistory;
@@ -69,6 +70,35 @@ class TenantExitReviewService
     {
         return !$user->block && ($this->hasRole($user, ['internal_auditor', 'Internal Auditor', 'directors', 'Directors'])
             || $this->canReconcile($user));
+    }
+
+    public function canViewCase(TenantExit $exit, User $user): bool
+    {
+        if ($user->block) {
+            return false;
+        }
+        if ($this->canPrepare($exit, $user) || $this->canViewAll($user)) {
+            return true;
+        }
+
+        $review = Schema::hasTable('tenant_exit_reviews') ? $exit->vacancyReview : null;
+        if ($review && $this->visibleTo($user)->whereKey($review->id)->exists()) {
+            return true;
+        }
+
+        return (!$review || $this->canEditPreparation($exit->property_id, $user))
+            && Property::withoutGlobalScope('status_active')->whereKey($exit->property_id)->exists();
+    }
+
+    public function canReviewLegacySettlement(User $user): bool
+    {
+        return $this->canReconcile($user) || (!$user->block
+            && TenantReviewAccess::allows($user, 'update_tenant_exit_settlements', '/property/confirmations'));
+    }
+
+    public function canApproveOwnSettlement(User $user, ?TenantExitReview $review): bool
+    {
+        return $this->isDirector($user) && ($review !== null || app()->environment('local', 'testing'));
     }
 
     public function canViewSetup(User $user): bool

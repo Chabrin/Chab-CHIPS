@@ -1,0 +1,106 @@
+.tenant-exit-page {
+    --te-ink: #142943;
+    --te-muted: #4b6075;
+    --te-line: #dce5ed;
+    --te-tint: #edf5fb;
+    padding-top: 18px;
+}
+
+.tenant-exit-page .te-heading,
+.tenant-exit-page .te-next {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px 20px;
+    margin-bottom: 16px;
+}
+
+.tenant-exit-page .te-heading h1 {
+    color: var(--te-ink);
+    font-size: 1.45rem;
+    font-weight: 700;
+    margin: 0 0 4px;
+}
+
+.tenant-exit-page .te-heading p,
+.tenant-exit-page .te-panel-body p,
+.tenant-exit-page .te-next p {
+    color: var(--te-muted);
+    margin: 0;
+}
+
+.tenant-exit-page .te-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.tenant-exit-page .te-panel {
+    background: #fff;
+    border: 1px solid var(--te-line);
+    border-radius: 10px;
+}
+
+.tenant-exit-page .te-panel-body { padding: 18px; }
+.tenant-exit-page .te-panel-body h2 { color: var(--te-ink); font-size: 1.05rem; font-weight: 700; margin: 0 0 4px; }
+.tenant-exit-page .te-search-tabs { gap: 4px; margin: 14px 0 10px; }
+.tenant-exit-page .te-search-tabs .nav-link { color: var(--te-ink); padding: 8px 12px; }
+.tenant-exit-page .te-search-tabs .nav-link.active { color: #133d65; background: var(--te-tint); }
+.tenant-exit-page .te-result { background: #fff; color: var(--te-ink); border: 0; border-bottom: 1px solid var(--te-line); width: 100%; text-align: left; }
+.tenant-exit-page .te-result:focus-visible { outline-offset: -2px; background: var(--te-tint); }
+.tenant-exit-page .te-load-status:not(:empty) { color: var(--te-muted); margin-top: 10px; }
+
+.tenant-exit-page .te-flow,
+.tenant-exit-page .te-stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+    border: 1px solid var(--te-line);
+    border-radius: 10px;
+    background: #fff;
+    margin-bottom: 16px;
+}
+
+.tenant-exit-page .te-flow > div,
+.tenant-exit-page .te-stats > div { padding: 14px 18px; }
+.tenant-exit-page .te-flow > div + div,
+.tenant-exit-page .te-stats > div + div { border-inline-start: 1px solid var(--te-line); }
+.tenant-exit-page .te-flow strong,
+.tenant-exit-page .te-stats strong { display: block; color: var(--te-ink); }
+.tenant-exit-page .te-flow span,
+.tenant-exit-page .te-stats span { color: var(--te-muted); }
+.tenant-exit-page .te-stats strong { font-size: 1.4rem; }
+.tenant-exit-page .te-next { padding: 14px 18px; background: var(--te-tint); border: 1px solid #cfdeec; border-radius: 10px; }
+.tenant-exit-page .te-next strong { display: block; color: var(--te-ink); margin-bottom: 3px; }
+.tenant-exit-page .te-next[data-tone="pending"] { background: #fff7e4; border-color: #ecd8a5; }
+.tenant-exit-page .te-next[data-tone="complete"] { background: #eaf7ef; border-color: #c8e6d3; }
+.tenant-exit-page .te-pending-badge { background: #fff1cd !important; color: #684608 !important; }
+.tenant-exit-page .te-action-message { color: #205d40; background: #edf8f1; border: 1px solid #c8e6d3; border-radius: 8px; padding: 10px 14px; }
+.tenant-exit-page .te-details > summary { color: var(--te-ink); cursor: pointer; font-weight: 600; }
+.tenant-exit-page #exitCaseActions [data-case-error]:empty { display: none; }
+.tenant-exit-page #exitWorkspace,
+.tenant-exit-page #searchPanel,
+.tenant-exit-page #exitCaseActions,
+.tenant-exit-page #exitCaseActions section,
+.tenant-exit-page [id^="p1Tab-"],
+.tenant-exit-page [id^="p2Tab-"] { scroll-margin-top: 92px; }
+
+.tenant-exit-page .te-table { color: var(--te-ink); }
+.tenant-exit-page .te-table > thead > tr > th {
+    background: #eaf1f7;
+    color: var(--te-ink);
+    font-weight: 650;
+    white-space: nowrap;
+    padding: 12px;
+}
+.tenant-exit-page .te-table > tbody > .exit-row > td { padding: 12px; }
+.tenant-exit-page .te-table .te-detail-toggle { white-space: nowrap; }
+.tenant-exit-page .te-status { display: inline-block; font-weight: 600; background: #fff1cd; color: #684608; border-radius: 5px; padding: 3px 8px; }
+.tenant-exit-page .te-status.closed { background: #dff3e8; color: #205d40; }
+
+@media (max-width: 700px) {
+    .tenant-exit-page .te-flow, .tenant-exit-page .te-stats { grid-template-columns: 1fr; }
+    .tenant-exit-page .te-flow > div + div,
+    .tenant-exit-page .te-stats > div + div { border-inline-start: 0; border-top: 1px solid var(--te-line); }
+}

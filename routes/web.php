@@ -1546,6 +1546,9 @@ Route::middleware('throttle:5,1')->group(function () {
 
         // Page
         Route::get('/',                     [TenantExitController::class, 'index'])->name('index');
+        Route::get('/records/{exit}', [\App\Http\Controllers\TenantExitReviewController::class, 'record'])->whereNumber('exit')->name('record');
+        Route::get('/records/{exit}/actions', [\App\Http\Controllers\TenantExitReviewController::class, 'actions'])->whereNumber('exit')->name('actions');
+        Route::post('/records/{exit}/legacy-settlement', [PropertyConfirmationController::class, 'closeLegacyTenantExitAccount'])->whereNumber('exit')->name('legacy-settlement');
 
         // Exited tenants list page
         Route::get('/exited',              [TenantExitController::class, 'exitedTenantsIndex'])->name('exited');

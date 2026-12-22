@@ -1,41 +1,46 @@
 @extends('layouts.main')
 
+@section('styles')
+    <link rel="stylesheet" href="{{ asset('assets/css/tenant-exit.css') }}">
+@endsection
+
 @section('content')
-<div class="page-body" style="padding-top:10px;">
+<div class="page-body tenant-exit-page">
 <div class="container-fluid">
 
 {{-- ═══════════════════════════════════════════════════════════════════ --}}
 {{--  PAGE HEADER                                                         --}}
 {{-- ═══════════════════════════════════════════════════════════════════ --}}
-<div class="d-flex align-items-center justify-content-between mb-3">
+<header class="te-heading">
     <div>
-        <h4 class="mb-0 fw-bold" style="color:#1a1a2e;">
-            <span class="material-symbols-outlined align-middle me-1" style="font-size:22px;">exit_to_app</span>
-            Tenant Exit Processing
-        </h4>
-        <small class="text-muted">Manage tenant vacates and deposit settlements</small>
+        <h1>Tenant Exit</h1>
+        <p>Record a move-out and follow it through vacancy approval and settlement.</p>
     </div>
-    <a href="{{ route('tenant.exit.exited') }}" class="btn btn-sm btn-outline-secondary">
-        <span class="material-symbols-outlined align-middle" style="font-size:14px;">list</span> View Exited Tenants
-    </a>
-</div>
+    <div class="te-actions">
+        <a href="{{ route('tenant-exit-reviews.index') }}" class="btn btn-outline-primary">Exit Approvals</a>
+        <a href="{{ route('tenant.exit.exited') }}" class="btn btn-outline-primary">Exited Tenants</a>
+        <a href="{{ route('tenant.exit.index') }}#tenantSearchInput" id="startTenantExit" class="btn btn-primary">Start New Exit</a>
+    </div>
+</header>
 
 {{-- ═══════════════════════════════════════════════════════════════════ --}}
 {{--  SEARCH PANEL                                                         --}}
 {{-- ═══════════════════════════════════════════════════════════════════ --}}
-<div class="card border-0 shadow-sm mb-3" id="searchPanel">
-    <div class="card-body pb-2">
-        <ul class="nav nav-pills nav-fill mb-3" id="searchTabs">
+<section class="te-panel mb-3" id="searchPanel" aria-labelledby="exit-search-heading">
+    <div class="te-panel-body">
+        <h2 id="exit-search-heading">Find a tenant</h2>
+        <p>Choose the tenant to start an exit or pick up an existing one.</p>
+        <ul class="nav nav-pills te-search-tabs" id="searchTabs" aria-label="Search method">
             <li class="nav-item">
-                <button class="nav-link active" id="tab-tenant" onclick="switchSearchTab('tenant')">
+                <button type="button" class="nav-link active" id="tab-tenant" aria-pressed="true" aria-controls="tenantSearchPane" onclick="switchSearchTab('tenant')">
                     <span class="material-symbols-outlined align-middle" style="font-size:16px;">person_search</span>
-                    Search by Tenant
+                    By tenant
                 </button>
             </li>
             <li class="nav-item">
-                <button class="nav-link" id="tab-property" onclick="switchSearchTab('property')">
+                <button type="button" class="nav-link" id="tab-property" aria-pressed="false" aria-controls="propertySearchPane" onclick="switchSearchTab('property')">
                     <span class="material-symbols-outlined align-middle" style="font-size:16px;">location_city</span>
-                    Search by Property → Unit
+                    By property and unit
                 </button>
             </li>
         </ul>
@@ -44,8 +49,8 @@
         <div id="tenantSearchPane">
             <div class="input-group">
                 <span class="input-group-text bg-white"><span class="material-symbols-outlined" style="font-size:18px;">search</span></span>
-                <input type="text" id="tenantSearchInput" class="form-control" placeholder="Name, reference, phone, email or ID number…" autocomplete="off">
-                <button class="btn btn-outline-secondary" type="button" onclick="clearTenantSearch()">
+                <input type="text" role="searchbox" id="tenantSearchInput" class="form-control" aria-label="Search tenants" placeholder="Name, reference, phone, email or ID number" autocomplete="off">
+                <button class="btn btn-outline-secondary" type="button" aria-label="Clear tenant search" onclick="clearTenantSearch()">
                     <span class="material-symbols-outlined" style="font-size:16px;">close</span>
                 </button>
             </div>
@@ -58,18 +63,25 @@
                 <div class="col-md-6">
                     <div class="input-group">
                         <span class="input-group-text bg-white"><span class="material-symbols-outlined" style="font-size:18px;">apartment</span></span>
-                        <input type="text" id="propertySearchInput" class="form-control" placeholder="Search property…" autocomplete="off">
+                        <input type="search" id="propertySearchInput" class="form-control" aria-label="Search properties" placeholder="Search property" autocomplete="off">
                     </div>
                     <div id="propertySearchResults" class="position-relative"></div>
                 </div>
                 <div class="col-md-6">
-                    <select id="unitSelect" class="form-select" disabled>
+                    <select id="unitSelect" class="form-select" aria-label="Occupied unit" disabled>
                         <option value="">— Select unit —</option>
                     </select>
                 </div>
             </div>
         </div>
+        <div id="exitLoadStatus" class="te-load-status" role="status"></div>
     </div>
+</section>
+
+<div id="exitFlowOverview" class="te-flow" aria-label="Tenant exit steps">
+    <div><strong>Record exit details</strong><span>Save the reason and dates.</span></div>
+    <div><strong>Confirm vacancy</strong><span>Record the move-out and send it for approval.</span></div>
+    <div><strong>Settle the account</strong><span>Review the deposit, charges and any refund.</span></div>
 </div>
 
 {{-- ═══════════════════════════════════════════════════════════════════ --}}
@@ -87,7 +99,7 @@
     <input type="hidden" id="stateP1Done" value="0">
 
     {{-- ─── TENANT BANNER ────────────────────────────────────────────── --}}
-    <div class="card border-0 shadow-sm mb-3" style="border-left:4px solid #e74c3c !important;">
+    <div class="te-panel card mb-3">
         <div class="card-body py-2">
             <div class="row align-items-center g-2">
                 <div class="col-md-5">
@@ -109,25 +121,37 @@
                 <div class="col-md-2 text-md-end">
                     <div id="exitStatusBadges">
                         <div style="font-size:0.72rem;" class="text-muted mb-1">Exit Status</div>
-                        <span id="p1BannerBadge" class="badge me-1" style="background:#f59e0b;font-size:0.68rem;">Process 1: Pending</span>
-                        <span id="p2BannerBadge" class="badge" style="background:#6c757d;font-size:0.68rem;">Process 2: Pending</span>
+                        <span id="p1BannerBadge" class="badge me-1">Vacancy pending</span>
+                        <span id="p2BannerBadge" class="badge">Settlement pending</span>
                     </div>
                 </div>
             </div>
         </div>
     </div>
 
+    <div class="te-next" id="exitNextPanel">
+        <div aria-live="polite"><strong id="exitNextTitle"></strong><p id="exitNextText"></p></div>
+        <div class="te-actions">
+            <button type="button" class="btn btn-primary d-none" id="exitNextButton"></button>
+        </div>
+    </div>
+    <p id="exitActionMessage" class="te-action-message d-none" role="status"></p>
+    <div id="exitCaseActions" tabindex="-1"></div>
+
     {{-- ═══════════════════════════════════════════════════════════════ --}}
     {{--  PROCESS 1 — VACATE PROCESS                                     --}}
     {{-- ═══════════════════════════════════════════════════════════════ --}}
-    <div class="card border-0 shadow-sm mb-3" id="process1Card">
+    <div class="te-panel card mb-3" id="process1Card">
         <div class="card-header py-2 d-flex align-items-center justify-content-between"
              style="background:#1a1a2e;color:#fff;border-radius:8px 8px 0 0;">
             <div class="d-flex align-items-center gap-2">
                 <span class="material-symbols-outlined" style="font-size:18px;">how_to_reg</span>
-                <span class="fw-semibold">Process 1 — Vacate Process</span>
+                <span class="fw-semibold">Vacancy and move-out</span>
             </div>
-            <span id="p1StatusBadge" class="badge" style="background:#f59e0b;font-size:0.7rem;">In Progress</span>
+            <div class="te-actions">
+                <span id="p1StatusBadge" class="badge" style="font-size:0.7rem;">In Progress</span>
+                <button type="button" class="btn btn-sm btn-outline-secondary d-none" data-exit-details="process1Body" aria-controls="process1Body" aria-expanded="false">Show move-out details</button>
+            </div>
         </div>
         <div class="card-body p-0" id="process1Body">
 
@@ -138,14 +162,7 @@
                         <span class="material-symbols-outlined align-middle me-1" style="font-size:14px;">info</span>
                         What this process covers
                     </div>
-                    <p class="mb-1 text-muted">
-                        Process 1 handles the <strong>physical exit</strong> of the tenant from the unit. Record <strong>why</strong> the tenant is leaving, the <strong>intended and actual exit dates</strong>, and all pre-exit activity (communications, field officer visits, and date changes if the tenant postpones). Once the unit is physically empty, submit the vacancy for approval. Accounts reviews final charges in parallel.
-                    </p>
-                    <div class="d-flex flex-wrap gap-2 mt-1" style="font-size:0.78rem;">
-                        <span class="badge rounded-pill" style="background:#e0f2fe;color:#0369a1;">Step 1 — Exit Details: capture vacate type &amp; dates</span>
-                        <span class="badge rounded-pill" style="background:#e0f2fe;color:#0369a1;">Step 2 — Pre-Exit Tracking: comms, visits, date changes (With Notice only)</span>
-                        <span class="badge rounded-pill" style="background:#fee2e2;color:#b91c1c;">Step 3 — Submit vacancy for approval</span>
-                    </div>
+                    <p class="mb-0 text-muted">Submit vacancy only after the tenant has moved out and the unit is empty.</p>
                 </div>
             </div>
 
@@ -180,9 +197,11 @@
             <div id="p1Tab-details" class="p-3">
                 <form id="exitDetailsForm">
                     @csrf
+                    <input type="hidden" name="exit_id" id="exitDetailsId">
                     <input type="hidden" name="tenant_id" id="exitTenantId">
                     <input type="hidden" name="property_id" id="exitPropertyId">
                     <input type="hidden" name="unit_id" id="exitUnitId">
+                    <fieldset id="exitDetailsFields">
 
                     <div class="mb-3">
                         <label class="form-label form-label-sm mb-1 fw-semibold">Vacate Type <span class="text-danger">*</span></label>
@@ -243,13 +262,11 @@
                         </div>
                     </div>
                     <div class="mt-3 d-flex align-items-center gap-2">
-                        <button type="submit" class="btn btn-primary btn-sm">
-                            <span class="material-symbols-outlined align-middle" style="font-size:14px;">save</span> Save Exit Details
-                        </button>
-                        <div id="exitDetailsSaving" class="d-none align-items-center gap-2">
-                            <div class="spinner-border spinner-border-sm text-primary"></div> Saving…
-                        </div>
+                        <button type="submit" class="btn btn-primary" id="createExitRecord">Start Exit</button>
+                        <small id="exitDetailsStatus" class="text-muted" role="status"></small>
+                        <button type="button" id="retryExitDetails" class="btn btn-sm btn-outline-secondary d-none">Retry</button>
                     </div>
+                    </fieldset>
                 </form>
             </div>
 
@@ -290,15 +307,16 @@
                                                 <label class="form-check-label" for="commEmail" style="font-size:0.8rem;">Email</label>
                                             </div>
                                             <div class="form-check form-check-sm">
-                                                <input class="form-check-input" type="radio" name="comm_type" value="SMS" id="commSMS" onchange="toggleCommFields()">
+                                                <input class="form-check-input" type="radio" name="comm_type" value="SMS" id="commSMS" disabled>
                                                 <label class="form-check-label" for="commSMS" style="font-size:0.8rem;">SMS</label>
                                             </div>
                                             <div class="form-check form-check-sm">
-                                                <input class="form-check-input" type="radio" name="comm_type" value="Both" id="commBoth" onchange="toggleCommFields()">
+                                                <input class="form-check-input" type="radio" name="comm_type" value="Both" id="commBoth" disabled>
                                                 <label class="form-check-label" for="commBoth" style="font-size:0.8rem;">Both</label>
                                             </div>
                                         </div>
                                     </div>
+                                    <p class="small text-muted mb-2">SMS sending is unavailable.</p>
                                     <div id="emailFields">
                                         <div class="mb-2">
                                             <label class="form-label form-label-sm mb-1">Email To</label>
@@ -488,15 +506,14 @@
                 <div id="vacancyReviewStatus" class="alert alert-info d-none mb-3">
                     <strong id="vacancyReviewStage"></strong>
                     <span id="vacancyAccountsStatus" class="d-block"></span>
-                    <a id="vacancyReviewLink" href="#">Open vacancy review</a>
+                    <button type="button" class="btn btn-sm btn-outline-primary mt-2" onclick="showCasePanel('exitVacancyReview')">View vacancy review</button>
                 </div>
 
                 {{-- Done state --}}
                 <div id="panelP1Done" class="d-none">
                     <div class="alert alert-success mb-0 py-3" style="font-size:0.9rem;">
                         <span class="material-symbols-outlined align-middle me-1" style="font-size:18px;">task_alt</span>
-                        <strong>Process 1 Completed</strong> — Unit was vacated on <strong id="p1VacatedDate">—</strong>.
-                        <div class="mt-1 text-muted" style="font-size:0.82rem;">Lease status: <strong>Vacating</strong> (will be set to Terminated once deposit settlement is finalised). Scroll down to <strong>Process 2</strong> to continue.</div>
+                        <strong>Vacancy approved.</strong> The tenant moved out on <strong id="p1VacatedDate">-</strong>.
                     </div>
                 </div>
 
@@ -508,34 +525,16 @@
     {{-- ═══════════════════════════════════════════════════════════════ --}}
     {{--  PROCESS 2 — DEPOSIT SETTLEMENT                                 --}}
     {{-- ═══════════════════════════════════════════════════════════════ --}}
-    <div class="card border-0 shadow-sm mb-3" id="process2Card">
+    <div class="te-panel card mb-3" id="process2Card">
         <div class="card-header py-2 d-flex align-items-center justify-content-between"
              style="background:#1a1a2e;color:#fff;border-radius:8px 8px 0 0;">
             <div class="d-flex align-items-center gap-2">
                 <span class="material-symbols-outlined" style="font-size:18px;">payments</span>
-                <span class="fw-semibold">Process 2 — Deposit Settlement</span>
+                <span class="fw-semibold">Deposit settlement</span>
             </div>
-            <span id="p2StatusBadge" class="badge" style="background:#6c757d;font-size:0.7rem;">Pending</span>
-        </div>
-
-        {{-- Description — always visible, even when locked --}}
-        <div class="px-3 pt-3 pb-0">
-            <div class="alert alert-info mb-0 py-2 px-3" style="font-size:0.82rem;border-left:4px solid #8b5cf6;background:#faf5ff;border-radius:6px;">
-                <div class="fw-semibold mb-1" style="color:#6d28d9;">
-                    <span class="material-symbols-outlined align-middle me-1" style="font-size:14px;">info</span>
-                    What this process covers
-                </div>
-                <p class="mb-1 text-muted">
-                    Process 2 handles the <strong>financial settlement</strong> of the tenant's deposit after the unit has been vacated. Review the <strong>deposit held</strong>, check the tenant's <strong>account statement</strong> for arrears, capture <strong>unit inspection findings</strong> (damage and cleaning costs), then compute the final settlement balance.
-                </p>
-                <div class="d-flex flex-wrap gap-2 mt-1" style="font-size:0.78rem;">
-                    <span class="badge rounded-pill" style="background:#ede9fe;color:#6d28d9;">Step 1 — Deposit: see what is held &amp; optionally apply to final rent</span>
-                    <span class="badge rounded-pill" style="background:#ede9fe;color:#6d28d9;">Step 2 — Statement: confirm closing balance / arrears</span>
-                    <span class="badge rounded-pill" style="background:#ede9fe;color:#6d28d9;">Step 3 — Inspection: record damage &amp; cleaning costs</span>
-                    <span class="badge rounded-pill" style="background:#ede9fe;color:#6d28d9;">Step 4 — Settlement: auto-computed breakdown</span>
-                    <span class="badge rounded-pill" style="background:#fee2e2;color:#b91c1c;">Step 5 · Submit proposal for financial review</span>
-                </div>
-                <p class="mb-0 mt-1 text-muted">Outcome: <strong class="text-success">Refund to Tenant</strong>, <strong class="text-danger">Amount Owed by Tenant</strong>, or <strong class="text-secondary">Zero Balance</strong>.</p>
+            <div class="te-actions">
+                <span id="p2StatusBadge" class="badge" style="font-size:0.7rem;">Pending</span>
+                <button type="button" class="btn btn-sm btn-outline-secondary d-none" data-exit-details="process2Body" aria-controls="process2Body" aria-expanded="false">Show settlement details</button>
             </div>
         </div>
 
@@ -720,16 +719,21 @@
             <div id="p2Tab-inspection" class="p-3 d-none">
                 <div class="alert alert-light border mb-3 py-2 px-3" style="font-size:0.8rem;">
                     <span class="material-symbols-outlined align-middle me-1" style="font-size:14px;color:#6d28d9;">info</span>
-                    Record the physical condition of the unit after the tenant vacated. The <strong>damage cost</strong> and <strong>cleaning cost</strong> entered here flow directly into the settlement computation on the next tab.
+                    Record the condition of the unit after move-out. Damage and cleaning costs are included in the settlement. You can continue without an inspection if none was recorded.
                 </div>
                 {{-- Saved inspection view --}}
                 <div id="savedInspectionView" class="d-none mb-3">
                     <div class="alert alert-success py-2 mb-2" style="font-size:0.83rem;">
                         <span class="material-symbols-outlined align-middle" style="font-size:14px;">task_alt</span>
                         Inspection saved.
-                        <button class="btn btn-link btn-sm p-0 ms-2" onclick="editInspection()">Edit</button>
+                        <button id="editInspection" class="btn btn-link btn-sm p-0 ms-2" onclick="editInspection()">Edit</button>
                     </div>
                     <div id="savedInspectionSummary" class="row g-2" style="font-size:0.8rem;"></div>
+                </div>
+                <p id="noSavedInspection" class="text-muted d-none">No inspection recorded.</p>
+                <div id="inspectionHandover" class="d-none mb-3">
+                    <strong class="d-block">Move-out handover note</strong>
+                    <p class="mb-0 text-muted" id="inspectionHandoverNote"></p>
                 </div>
                 <form id="inspectionForm" enctype="multipart/form-data">
                     <input type="hidden" name="exit_id" id="inspExitId">
@@ -771,15 +775,15 @@
                         </div>
                         @endforeach
                         <div class="col-md-4">
-                            <label class="form-label form-label-sm mb-1">Keys Returned <span class="text-danger">*</span></label>
-                            <select name="keys_returned" class="form-select form-select-sm" required>
+                            <label for="inspectionKeysReturned" class="form-label form-label-sm mb-1">Keys Returned <span class="text-danger">*</span></label>
+                            <select id="inspectionKeysReturned" name="keys_returned" class="form-select form-select-sm" required>
                                 <option value="">Select…</option>
                                 <option>Yes</option><option>No</option><option>Partial</option>
                             </select>
                         </div>
                         <div class="col-md-8">
-                            <label class="form-label form-label-sm mb-1">Keys Notes</label>
-                            <input type="text" name="keys_notes" class="form-control form-control-sm" placeholder="e.g. 2 of 3 keys returned">
+                            <label for="inspectionKeysNotes" class="form-label form-label-sm mb-1">Additional Key Notes</label>
+                            <input id="inspectionKeysNotes" type="text" name="keys_notes" class="form-control form-control-sm" maxlength="500" placeholder="e.g. spare key found during inspection">
                         </div>
                         <div class="col-12">
                             <label class="form-label form-label-sm mb-1">Damage Description</label>
@@ -855,9 +859,12 @@
                         <span class="material-symbols-outlined align-middle me-1" style="font-size:15px;">calculate</span>
                         Settlement Breakdown
                     </h6>
-                    <button class="btn btn-sm btn-outline-secondary" onclick="refreshSettlementFromServer()">
-                        <span class="material-symbols-outlined align-middle" style="font-size:13px;">refresh</span> Refresh from Server
-                    </button>
+                    <div class="d-flex align-items-center gap-2 flex-wrap">
+                        <span id="settlementRefreshStatus" class="small text-muted" role="status"></span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="refreshSettlementFromServer()">
+                            <span class="material-symbols-outlined align-middle" style="font-size:13px;">refresh</span> Refresh from Server
+                        </button>
+                    </div>
                 </div>
                 <div class="row justify-content-center">
                     <div class="col-md-8">
@@ -927,15 +934,14 @@
             </div>
 
             {{-- P2 Tab 5: Finalise Settlement --}}
-            <div id="p2Tab-finalise" class="p-3 d-none" id="panelFinaliseSettlement">
+            <div id="p2Tab-finalise" class="p-3 d-none">
 
                 {{-- Done state --}}
                 <div id="settlementDoneView" class="d-none">
-                    <div class="alert alert-success py-3" style="font-size:0.9rem;">
-                        <span class="material-symbols-outlined align-middle me-1" style="font-size:18px;">task_alt</span>
+                    <div id="settlementStatusBox" class="alert alert-warning py-3" style="font-size:0.9rem;">
+                        <span id="settlementStatusIcon" class="material-symbols-outlined align-middle me-1" style="font-size:18px;" aria-hidden="true">schedule</span>
                         <strong id="settlementStatusTitle"></strong>
                         <div id="settlDoneSummary" class="mt-1 text-muted" style="font-size:0.82rem;"></div>
-                        <a id="settlementReviewLink" class="d-none" href="#">Open settlement review</a>
                     </div>
                 </div>
 
@@ -1025,6 +1031,8 @@
 
 /* ── Routes ─────────────────────────────────────────────────────────────── */
 const Routes = {
+    index:             "{{ route('tenant.exit.index', [], false) }}",
+    records:           "{{ url('tenant-exit/records') }}",
     searchTenants:     "{{ route('tenant.exit.search.tenants') }}",
     searchProperties:  "{{ route('tenant.exit.search.properties') }}",
     getOccupiedUnits:  "{{ url('tenant-exit/occupied-units') }}",
@@ -1048,6 +1056,16 @@ const Routes = {
 
 /* ── State ──────────────────────────────────────────────────────────────── */
 let currentProfile = null;
+let profileRequest;
+let exitDetailsTimer;
+let exitDetailsRequest;
+let savedExitDetails;
+
+$('#startTenantExit').on('click', function (event) {
+    event.preventDefault();
+    switchSearchTab('tenant');
+    clearTenantSearch();
+});
 
 /* ═══════════════════════════════════════════════════════════════════════
    SEARCH TAB SWITCHING
@@ -1057,6 +1075,8 @@ function switchSearchTab(tab) {
     document.getElementById('tab-property').classList.toggle('active', tab === 'property');
     document.getElementById('tenantSearchPane').classList.toggle('d-none',   tab !== 'tenant');
     document.getElementById('propertySearchPane').classList.toggle('d-none', tab !== 'property');
+    $('#tab-tenant').attr('aria-pressed', tab === 'tenant' ? 'true' : 'false');
+    $('#tab-property').attr('aria-pressed', tab === 'property' ? 'true' : 'false');
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
@@ -1065,12 +1085,15 @@ function switchSearchTab(tab) {
 let tenantSearchTimer;
 $('#tenantSearchInput').on('input', function () {
     clearTimeout(tenantSearchTimer);
+    clearTenantSelection();
     const q = $(this).val().trim();
     if (q.length < 2) { $('#tenantSearchResults').empty(); return; }
     tenantSearchTimer = setTimeout(() => {
         $.get(Routes.searchTenants, { search: q }, data => {
-            if (!data.success) return;
+            if (!data.success || $('#tenantSearchInput').val().trim() !== q) return;
             renderTenantDropdown(data.tenants);
+        }).fail(() => {
+            if ($('#tenantSearchInput').val().trim() === q) $('#tenantSearchResults').text('Tenant search failed. Try again.');
         });
     }, 300);
 });
@@ -1081,20 +1104,45 @@ function renderTenantDropdown(tenants) {
         $el.html('<div class="autocomplete-dropdown"><div class="autocomplete-item text-muted">No tenants found</div></div>');
         return;
     }
-    let html = '<div class="autocomplete-dropdown">';
+    const $results = $('<div>', {class: 'autocomplete-dropdown'});
     tenants.forEach(t => {
-        html += `<div class="autocomplete-item" onclick="selectTenant(${JSON.stringify(t).replace(/"/g,'&quot;')})">
-            <strong>${t.names}</strong> <span class="ref">${t.reference_number}</span><br>
-            <span class="ref">${t.mobile_number} &bull; ${t.property_name} / ${t.unit_name}</span>
-        </div>`;
+        $('<button>', {type: 'button', class: 'autocomplete-item te-result'}).append(
+            $('<strong>').text(t.names), ' ', $('<span>', {class: 'ref'}).text(t.reference_number), $('<br>'),
+            $('<span>', {class: 'ref'}).text([t.mobile_number, t.property_name, t.unit_name].filter(Boolean).join(' · '))
+        ).on('click', () => selectTenant(t)).appendTo($results);
     });
-    html += '</div>';
-    $el.html(html);
+    $el.empty().append($results);
 }
 
 function clearTenantSearch() {
-    $('#tenantSearchInput').val('');
+    clearTimeout(tenantSearchTimer);
+    clearTenantSelection();
+    $('#tenantSearchInput').val('').trigger('focus');
     $('#tenantSearchResults').empty();
+}
+
+function setSelectedExitUrl(tenantId, exitId) {
+    const url = new URL(exitId ? Routes.records + '/' + exitId : Routes.index, window.location.origin);
+    if (tenantId && !exitId) url.searchParams.set('tenant', tenantId);
+    if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url);
+}
+
+function clearTenantSelection() {
+    if (currentProfile || profileRequest) {
+        if (currentProfile?.exit_record && exitDetailsTimer) saveExitDetails();
+        clearTimeout(exitDetailsTimer);
+        exitDetailsTimer = null;
+        exitDetailsRequest = null;
+        profileRequest?.abort();
+        currentProfile = null;
+        $('#exitWorkspace').addClass('d-none');
+        $('#exitFlowOverview').removeClass('d-none');
+        $('#exitLoadStatus').empty();
+        $('#exitActionMessage').empty().addClass('d-none');
+        $('#exitCaseActions').empty();
+        $('#stateTenantId, #stateTenantEncId, #statePropertyId, #stateUnitId, #stateExitId, #unitSelect').val('');
+    }
+    setSelectedExitUrl();
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
@@ -1142,6 +1190,7 @@ $('#unitSelect').on('change', function () {
     const unitId = $(this).val();
     if (!unitId) return;
     $.get(Routes.getTenantByUnit + '/' + unitId, data => {
+        if ($('#unitSelect').val() !== unitId || !$('#tab-property').hasClass('active')) return;
         if (data.success && data.tenant) {
             loadTenantProfile(data.tenant.encrypted_id);
         } else {
@@ -1159,14 +1208,113 @@ function selectTenant(tenant) {
     loadTenantProfile(tenant.encrypted_id);
 }
 
-function loadTenantProfile(encId) {
-    $('#exitWorkspace').addClass('d-none');
-    $.get(Routes.getExitProfile, { tenant_id: encId }, data => {
-        if (!data.success) { toastr.error(data.message || 'Failed to load profile'); return; }
+function resetExitWorkspace() {
+    $('#exitCaseActions').empty();
+    $('#createExitRecord').prop('disabled', false);
+    $('#process1Body, #process2Body').removeClass('d-none');
+    $('[data-exit-details]').addClass('d-none').attr('aria-expanded', 'false');
+    $('#exitWorkspace form').each(function () { this.reset(); });
+    onExitReasonChange('');
+    $('#stateExitId, #inspExitId, #commExitId, #visitExitId, #dateChangeExitId, #settlExitId').val('');
+    $('#stateP1Done').val('0');
+    $('[id^="p1Chk-"], [id^="p2Chk-"], #depositAsRentFields').addClass('d-none');
+    $('#visitTableBody, #dateChangeTableBody, #commHistory').empty();
+    $('#otherDeductionsInput').val(0);
+    $('#otherDeductionsNotes').val('');
+    $('#settlementRefreshStatus').empty();
+    $('#settlDamage, #settlCleaning, #settlDepositAsRent').text('0.00');
+    updateCurrentIntendedDate('');
+    renderVacancyReview(null);
+    $('#p2Locked').show();
+    $('#process2Body').hide();
+    switchP1Tab('details');
+    switchP2Tab('statement');
+}
 
+function showExitNext(title, detail, buttonLabel, action, tone = '') {
+    $('#exitNextPanel').attr('data-tone', tone);
+    $('#exitNextTitle').text(title);
+    $('#exitNextText').text(detail);
+    $('#exitNextButton').toggleClass('d-none', !action).text(buttonLabel || '').off('click');
+    if (action) $('#exitNextButton').on('click', action);
+}
+
+function setExitDetails(body, expanded) {
+    $(`#${body}`).toggleClass('d-none', !expanded);
+    const label = body === 'process1Body' ? 'move-out details' : 'settlement details';
+    $(`[data-exit-details="${body}"]`).attr('aria-expanded', String(expanded)).text(`${expanded ? 'Hide' : 'Show'} ${label}`);
+}
+
+$('[data-exit-details]').on('click', function () {
+    setExitDetails(this.dataset.exitDetails, this.getAttribute('aria-expanded') !== 'true');
+});
+
+function showCasePanel(panelId) {
+    const panel = document.getElementById(panelId) || document.getElementById('exitCaseActions');
+    panel.scrollIntoView({block: 'start'});
+    (panel.querySelector('form input:not([type=hidden]), form select, form textarea') || panel).focus({preventScroll: true});
+}
+
+function showExitStep(process, step) {
+    setExitDetails(`process${process}Body`, true);
+    if (process === 1) switchP1Tab(step);
+    else switchP2Tab(step);
+    document.getElementById(`p${process}Tab-${step}`).scrollIntoView({block: 'start'});
+}
+
+function renderExitNext(data, actions = {}) {
+    const exit = data.exit_record;
+    const review = data.vacancy_review;
+    const settlement = data.settlement;
+    const closed = Number(exit?.current_status_id) === 2 || Number(settlement?.current_status_id) === 5;
+    const canEdit = data.can_edit_exit && (exit ? !exit.process_1_completed_at && (!review || review.stage === 'returned') : data.can_start_exit);
+    $('#exitDetailsFields').prop('disabled', !canEdit);
+    $('#createExitRecord').toggleClass('d-none', !canEdit || !!exit);
+    $('#process1Card, #process2Card').toggleClass('d-none', !exit && !canEdit);
+    $('#panelCompleteVacate button').prop('disabled', !data.can_submit_vacancy);
+
+    if (closed && actions.refund_pending) {
+        showExitNext('Account closed. Refund pending', `Accounts confirms and records the KES ${actions.refund_amount} refund after payment.`,
+            actions.can_record_refund ? 'Record Payment' : null,
+            actions.can_record_refund ? () => showCasePanel($('[data-refund-payment]').first().closest('section').attr('id')) : null, 'pending');
+    } else if (closed) {
+        showExitNext('Account closed', 'The outgoing tenancy and settlement are closed.', null, null, 'complete');
+    } else if (exit?.process_1_completed_at && Number(settlement?.current_status_id) === 1) {
+        showExitNext('Settlement ready for review', actions.can_close_settlement
+            ? 'Review the figures below and close the account from this record.'
+            : 'An authorized Accountant or Director can review the settlement and close the account here.',
+            actions.can_close_settlement ? 'Review Settlement' : null, actions.can_close_settlement ? () => showCasePanel('exitFinancialReview') : null, 'pending');
+    } else if (exit?.process_1_completed_at) {
+        const title = Number(settlement?.current_status_id) === 41 ? 'Settlement returned for correction' : 'Vacancy approved';
+        showExitNext(title, data.can_submit_settlement ? 'Review the statement and deposit, enter any inspection findings and deductions, then submit the settlement.' : 'The assigned Field Officer or a Director prepares the settlement.', data.can_submit_settlement ? 'Open Settlement' : null, data.can_submit_settlement ? () => showExitStep(2, 'statement') : null);
+    } else if (review && review.stage !== 'returned') {
+        showExitNext(review.label, 'The current reviewer checks the move-out evidence and records their decision.',
+            actions.can_review_vacancy ? 'Review vacancy' : null, actions.can_review_vacancy ? () => showCasePanel('exitVacancyReview') : null, 'pending');
+    } else if (!(exit || $('#stateExitId').val())) {
+        showExitNext(data.can_start_exit ? 'Ready to start' : 'No active lease found', canEdit ? 'Check the selected unit. Enter the exit reason and dates, then choose Start Exit.' : (data.can_start_exit ? 'Your role can view this profile. Ask the team responsible for this property to record the exit.' : 'Check the tenant’s current lease and unit assignment before starting an exit.'), canEdit ? 'Enter Exit Details' : null, canEdit ? () => showExitStep(1, 'details') : null);
+    } else {
+        showExitNext(review ? 'Vacancy returned for correction' : 'Exit details saved', 'The assigned Field Officer records the move-out date, key handover and evidence that the unit is empty.', data.can_submit_vacancy ? 'Open Vacancy' : null, data.can_submit_vacancy ? () => showExitStep(1, 'vacate') : null);
+    }
+}
+
+function loadTenantProfile(encId, exitId = null, message = '') {
+    profileRequest?.abort();
+    clearTimeout(exitDetailsTimer);
+    exitDetailsTimer = null;
+    exitDetailsRequest = null;
+    currentProfile = null;
+    $('#exitActionMessage').text(message).toggleClass('d-none', !message);
+    $('#exitWorkspace').addClass('d-none');
+    $('#exitLoadStatus').text('Loading tenant…');
+    profileRequest = $.get(Routes.getExitProfile, { tenant_id: encId, exit_id: exitId }, data => {
+        if (!data.success) { $('#exitLoadStatus').text(data.message || 'Failed to load tenant profile.'); return; }
+
+        resetExitWorkspace();
         currentProfile = data;
         const t = data.tenant;
         const er = data.exit_record || null;
+        setSelectedExitUrl(encId, er?.id);
+        if (er?.id) $('#stateExitId').val(er.id);
 
         /* banner */
         $('#bannerName').text(t.names);
@@ -1175,6 +1323,7 @@ function loadTenantProfile(encId) {
         $('#bannerEmail').text(t.email_address);
         $('#bannerProperty').text(t.property_name);
         $('#bannerUnit').text(t.unit_name);
+        if ($('#tab-tenant').hasClass('active')) $('#tenantSearchInput').val(t.names);
 
         const bal = parseFloat(data.closing_balance);
         $('#bannerBalance')
@@ -1190,6 +1339,7 @@ function loadTenantProfile(encId) {
         $('#stateUnitId').val(unitId);
 
         /* wire form ids */
+        $('#exitDetailsId').val(er?.id ?? '');
         $('#exitTenantId').val(t.id);
         $('#exitPropertyId').val(propId);
         $('#exitUnitId').val(unitId);
@@ -1215,9 +1365,9 @@ function loadTenantProfile(encId) {
             $('#stateVacateType').val(vt);
             onVacateTypeChange(vt);
 
-            $('#vacateNoticeDate').val(er.vacate_notice_date ?? '');
-            $('#intendedExitDate').val(er.intended_exit_date ?? '');
-            $('#actualExitDateTop').val(er.actual_exit_date ?? '');
+            $('#vacateNoticeDate').val(er.vacate_notice_date?.slice(0, 10) ?? '');
+            $('#intendedExitDate').val(er.intended_exit_date?.slice(0, 10) ?? '');
+            $('#actualExitDateTop').val(er.actual_exit_date?.slice(0, 10) ?? '');
             setExitReasonFromSaved(er.exit_reason ?? '');
             $('#exitNotes').val(er.exit_notes ?? '');
 
@@ -1235,7 +1385,7 @@ function loadTenantProfile(encId) {
                 $('#panelCompleteVacateGate').addClass('d-none');
                 $('#panelCompleteVacate').addClass('d-none');
                 $('#panelP1Done').removeClass('d-none');
-                $('#p1VacatedDate').text(er.actual_exit_date || er.process_1_completed_at);
+                $('#p1VacatedDate').text(er.actual_exit_date || 'Date unavailable');
                 $('#stateP1Done').val('1');
                 updateProcessBadges('p1-done');
                 // Mark all P1 tabs done
@@ -1254,7 +1404,7 @@ function loadTenantProfile(encId) {
             loadFieldVisits();
             loadDateChanges();
             loadCommunications();
-            updateCurrentIntendedDate(er.intended_exit_date);
+            updateCurrentIntendedDate(er.intended_exit_date?.slice(0, 10));
         } else {
             // Fresh — default state
             $('#stateExitId').val('');
@@ -1270,14 +1420,72 @@ function loadTenantProfile(encId) {
         /* P2 statement & deposits (always render for reference) */
         renderP2Statement(data.statement, data.closing_balance);
         renderP2Deposits(data.deposits);
+        if (data.settlement) {
+            $('#otherDeductionsInput').val(data.settlement.other_deductions ?? 0);
+            $('#otherDeductionsNotes').val(data.settlement.other_deductions_notes ?? '');
+            $('#settlFinalNotes').val(data.settlement.notes ?? '');
+        }
         populateSettlementFigures(data);
+        if (er?.process_1_completed_at && Number(er.current_status_id) !== 2 && ![1, 5].includes(Number(data.settlement?.current_status_id))) {
+            refreshSettlementFromServer(false);
+        }
 
         /* Show workspace */
+        $('#exitLoadStatus').empty();
+        $('#exitFlowOverview').addClass('d-none');
         $('#exitWorkspace').removeClass('d-none');
-        $('html, body').animate({ scrollTop: $('#exitWorkspace').offset().top - 20 }, 300);
+        renderExitNext(data);
+        savedExitDetails = $('#exitDetailsForm').serialize();
+        showExitDetailsStatus(er && !$('#exitDetailsFields').prop('disabled') ? 'Changes save automatically.' : '');
+        if (er?.process_1_completed_at) {
+            $('[data-exit-details="process1Body"]').removeClass('d-none');
+            setExitDetails('process1Body', false);
+        }
+        if (er?.process_1_completed_at && ([1, 5].includes(Number(data.settlement?.current_status_id)) || Number(er.current_status_id) === 2)) {
+            $('[data-exit-details="process2Body"]').removeClass('d-none');
+            setExitDetails('process2Body', false);
+        }
+        if (er) loadCaseActions(data);
+        document.getElementById('exitWorkspace').scrollIntoView({block: 'start'});
 
-    }).fail(() => toastr.error('Failed to load tenant profile.'));
+    }).fail((xhr, status) => {
+        if (status !== 'abort') $('#exitLoadStatus').text(xhr.responseJSON?.message || 'Failed to load tenant profile. Try again.');
+    }).always(() => {
+        profileRequest = null;
+    });
 }
+
+function loadCaseActions(profile) {
+    const $panel = $('#exitCaseActions');
+    $.getJSON(`${Routes.records}/${profile.exit_record.id}/actions`).done(actions => {
+        if (currentProfile !== profile) return;
+        $panel.html(actions.html);
+        renderExitNext(profile, actions);
+    }).fail(() => {
+        if (currentProfile === profile) $panel.text('Case actions could not be loaded. Refresh the record to try again.');
+    });
+}
+
+$('#exitCaseActions').on('submit', '[data-case-action]', function (event) {
+    event.preventDefault();
+    const profile = currentProfile;
+    const tenant = $('#stateTenantEncId').val();
+    const $form = $(this);
+    const $buttons = $form.find('button[type="submit"], button:not([type])');
+    const $error = $form.find('[data-case-error]').empty();
+    const data = $form.serializeArray();
+    const submitter = event.originalEvent?.submitter;
+    if (submitter?.name) data.push({name: submitter.name, value: submitter.value});
+    data.push({name: '_inline', value: 1});
+    $buttons.prop('disabled', true);
+
+    $.ajax({url: this.getAttribute('action'), method: 'POST', data, dataType: 'json'}).done(result => {
+        if (currentProfile === profile) loadTenantProfile(tenant, profile.exit_record.id, result.message);
+    }).fail(xhr => {
+        const errors = Object.values(xhr.responseJSON?.errors || {}).flat();
+        $error.text(errors.join(' ') || xhr.responseJSON?.message || 'This action could not be saved. Try again.');
+    }).always(() => $buttons.prop('disabled', false));
+});
 
 /* ── P1 tab switcher ────────────────────────────────────────────────────── */
 function switchP1Tab(name) {
@@ -1383,42 +1591,26 @@ function setExitReasonFromSaved(saved) {
 
 /* ── Process status badges ──────────────────────────────────────────────── */
 function updateProcessBadges(state) {
-    const $p1b = $('#p1StatusBadge, #p1BannerBadge');
-    const $p2b = $('#p2StatusBadge, #p2BannerBadge');
-    if (state === 'fresh') {
-        $p1b.text('Process 1: Pending').css('background','#f59e0b');
-        $p2b.text('Process 2: Pending').css('background','#6c757d');
-        $('#p1StatusBadge').text('In Progress').css('background','#f59e0b');
-        $('#p1BannerBadge').text('Process 1: In Progress').css('background','#f59e0b');
-    } else if (state === 'p1-inprogress') {
-        $('#p1StatusBadge').text('In Progress').css('background','#f59e0b');
-        $('#p1BannerBadge').text('Process 1: In Progress').css('background','#f59e0b');
-        $('#p2StatusBadge').text('Pending').css('background','#6c757d');
-        $('#p2BannerBadge').text('Process 2: Pending').css('background','#6c757d');
-    } else if (state === 'p1-done') {
-        $('#p1StatusBadge').text('Completed').css('background','#27ae60');
-        $('#p1BannerBadge').text('Process 1: Completed').css('background','#27ae60');
-        $('#p2StatusBadge').text('In Progress').css('background','#f59e0b');
-        $('#p2BannerBadge').text('Process 2: In Progress').css('background','#f59e0b');
-    } else if (state === 'p2-done') {
-        $('#p1StatusBadge').text('Completed').css('background','#27ae60');
-        $('#p1BannerBadge').text('Process 1: Completed').css('background','#27ae60');
-        $('#p2StatusBadge').text('Completed').css('background','#27ae60');
-        $('#p2BannerBadge').text('Process 2: Completed').css('background','#27ae60');
-    } else if (state === 'p2-pending-approval') {
-        $('#p1StatusBadge').text('Completed').css('background','#27ae60');
-        $('#p1BannerBadge').text('Process 1: Completed').css('background','#27ae60');
-        $('#p2StatusBadge').text('Pending Approval').css('background','#f59e0b');
-        $('#p2BannerBadge').text('Process 2: Pending Approval').css('background','#f59e0b');
-    }
+    const labels = {
+        fresh: ['Exit not started', 'Settlement pending'],
+        'p1-inprogress': ['Vacancy pending', 'Settlement pending'],
+        'p1-done': ['Vacancy approved', 'Settlement to prepare'],
+        'p2-done': ['Vacancy approved', 'Account closed'],
+        'p2-pending-approval': ['Vacancy approved', 'Settlement ready for review'],
+        'p2-returned': ['Vacancy approved', 'Settlement returned'],
+    };
+    const [vacancy, settlement] = labels[state];
+    $('#p1StatusBadge, #p1BannerBadge').text(vacancy).css('background', vacancy === 'Vacancy approved' ? '#205d40' : '#3e5772');
+    $('#p2StatusBadge, #p2BannerBadge').text(settlement).css('background', state === 'p2-done' ? '#205d40' : '#3e5772');
+    $('#p2StatusBadge, #p2BannerBadge').toggleClass('te-pending-badge', state === 'p2-pending-approval');
 }
 
 /* ── Unlock Process 2 ───────────────────────────────────────────────────── */
 function unlockProcess2(data, er) {
     $('#p2Locked').hide();
     $('#process2Body').show();
-    $('#settlementReviewLink, #settlementDoneView').addClass('d-none');
-    $('#finaliseSettlementForm').removeClass('d-none');
+    $('#settlementDoneView').addClass('d-none');
+    $('#finaliseSettlementForm').toggleClass('d-none', !data.can_submit_settlement);
 
     // Show deposit-as-rent section if With Notice
     if ((er.vacate_type || 'With Notice') === 'With Notice') {
@@ -1444,6 +1636,8 @@ function unlockProcess2(data, er) {
         $('#finaliseSettlementForm').addClass('d-none');
 
         if (stStatus === 5) {
+            $('#settlementStatusBox').removeClass('alert-warning').addClass('alert-success');
+            $('#settlementStatusIcon').text('task_alt');
             $('#settlementStatusTitle').text('Tenant account closed');
             updateProcessBadges('p2-done');
             $('#settlDoneSummary').html(
@@ -1451,22 +1645,38 @@ function unlockProcess2(data, er) {
                 ' &mdash; Approved on ' + (settlement.approved_at || '')
             );
         } else if (stStatus === 41) {
-            updateProcessBadges('p2-pending-approval');
+            $('#settlementStatusBox').removeClass('alert-success').addClass('alert-warning');
+            $('#settlementStatusIcon').text('assignment_return');
+            updateProcessBadges('p2-returned');
             $('#settlementStatusTitle').text('Settlement returned for correction');
             $('#settlDoneSummary').text(settlement.rejection_reason || 'Review and submit a corrected proposal.');
-            $('#finaliseSettlementForm').removeClass('d-none');
+            $('#finaliseSettlementForm').toggleClass('d-none', !data.can_submit_settlement);
         } else {
             updateProcessBadges('p2-pending-approval');
-            showSettlementPending(typeLabel, bal, data.vacancy_review?.url);
+            showSettlementPending(typeLabel, bal);
         }
         // Mark settlement computation tab as done too
         $('#p2Chk-settlement').removeClass('d-none');
         switchP2Tab('finalise');
     }
 
-    // Inspection checkmark
+    const canEditInspection = data.can_edit_exit && Number(er.current_status_id) !== 2 && ![1, 5].includes(Number(settlement?.current_status_id));
+    const $inspectionForm = $('#inspectionForm');
+    const handover = data.vacancy_review?.stage === 'approved' ? data.vacancy_review : null;
+    const handoverNote = handover?.evidence?.trim() || '';
+    $('#inspectionHandover').toggleClass('d-none', !handoverNote);
+    $('#inspectionHandoverNote').text(handoverNote);
+    $('#inspectionKeysReturned').val(handover?.keys_returned ?? '');
+    $inspectionForm.toggleClass('d-none', !!data.inspection || !canEditInspection);
+    $('#editInspection').toggleClass('d-none', !canEditInspection);
+    $('#savedInspectionView').addClass('d-none');
+    $('#noSavedInspection').toggleClass('d-none', !!data.inspection || canEditInspection);
     if (data.inspection) {
-        $('#p2Chk-inspection').removeClass('d-none');
+        $inspectionForm.find('[name]:not([type=hidden], [type=file])').each(function () {
+            $(this).val(data.inspection[this.name] ?? '');
+        });
+        syncInspectionToSettlement();
+        showSavedInspection();
     }
 }
 
@@ -1526,10 +1736,9 @@ function populateSettlementFigures(data) {
 
 function updateCurrentIntendedDate(d) {
     $('#currentIntendedDateDisplay').text(d || '—');
-    $('#intendedExitDate').on('change', function(){
-        $('#currentIntendedDateDisplay').text($(this).val() || '—');
-    });
 }
+
+$('#intendedExitDate').on('change', function () { updateCurrentIntendedDate(this.value); });
 
 /* ═══════════════════════════════════════════════════════════════════════
    SETTLEMENT COMPUTATION
@@ -1565,65 +1774,111 @@ function syncInspectionToSettlement() {
     computeSettlement();
 }
 
-function refreshSettlementFromServer() {
+function refreshSettlementFromServer(showMessage = true) {
     const exitId = $('#stateExitId').val();
     if (!exitId) { toastr.warning('No exit record found.'); return; }
-    $.get(Routes.settlementPreview, { exit_id: exitId }, data => {
-        if (!data.success) { toastr.error(data.message || 'Failed to refresh'); return; }
-        if (data.deposit_held !== undefined)  $('#settlDepositOnRecord').text(parseFloat(data.deposit_held).toLocaleString('en',{minimumFractionDigits:2}));
-        if (data.arrears !== undefined)       $('#settlArrears').text(parseFloat(data.arrears).toLocaleString('en',{minimumFractionDigits:2}));
-        if (data.damage_amount !== undefined) $('#settlDamage').text(parseFloat(data.damage_amount).toLocaleString('en',{minimumFractionDigits:2}));
+    const $status = $('#settlementRefreshStatus').text('Refreshing settlement…');
+    $.ajax({
+        url: Routes.settlementPreview,
+        type: 'POST',
+        dataType: 'json',
+        headers: {'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content')},
+        data: { exit_id: exitId, other_deductions: $('#otherDeductionsInput').val() || 0 },
+    }).done(data => {
+        if ($('#stateExitId').val() !== exitId) return;
+        if (!data.success) {
+            $status.text(data.message || 'Failed to refresh settlement.');
+            return;
+        }
+        if (data.deposit_on_record !== undefined) $('#settlDepositOnRecord').text(parseFloat(data.deposit_on_record).toLocaleString('en',{minimumFractionDigits:2}));
+        if (data.arrears_amount !== undefined) $('#settlArrears').text(parseFloat(data.arrears_amount).toLocaleString('en',{minimumFractionDigits:2}));
+        if (data.inspection_damage !== undefined) $('#settlDamage').text(parseFloat(data.inspection_damage).toLocaleString('en',{minimumFractionDigits:2}));
         if (data.cleaning_cost !== undefined) $('#settlCleaning').text(parseFloat(data.cleaning_cost).toLocaleString('en',{minimumFractionDigits:2}));
-        if (data.deposit_as_rent !== undefined) $('#settlDepositAsRent').text(parseFloat(data.deposit_as_rent).toLocaleString('en',{minimumFractionDigits:2}));
+        if (data.deposit_as_rent_applied !== undefined) $('#settlDepositAsRent').text(parseFloat(data.deposit_as_rent_applied).toLocaleString('en',{minimumFractionDigits:2}));
         computeSettlement();
-        toastr.success('Settlement figures refreshed.');
-    }).fail(() => toastr.error('Failed to refresh settlement.'));
+        $status.text('Settlement figures refreshed.');
+    }).fail(xhr => {
+        if ($('#stateExitId').val() !== exitId) return;
+        const message = xhr.status === 419 ? 'Your session expired. Refresh the page and try again.' : (xhr.responseJSON?.message || 'Failed to refresh settlement.');
+        $status.text(message);
+        if (!showMessage) toastr.error(message);
+    });
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
    FORM: SAVE EXIT DETAILS
 ═══════════════════════════════════════════════════════════════════════ */
-$('#exitDetailsForm').on('submit', function (e) {
-    e.preventDefault();
-    $('#exitDetailsSaving').removeClass('d-none').addClass('d-flex');
-    const formData = Object.fromEntries(new FormData(this));
-    formData._token = '{{ csrf_token() }}';
-    $.ajax({
-        url: Routes.initiateExit, type: 'POST',
-        data: formData,
-        headers: {'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content')},
-        success: res => {
-            if (res.success) {
-                toastr.success(res.message || 'Exit details saved.');
-                if (res.exit_id) {
-                    const eid = res.exit_id;
-                    $('#stateExitId').val(eid);
-                    $('#inspExitId').val(eid);
-                    $('#commExitId').val(eid);
-                    $('#visitExitId').val(eid);
-                    $('#dateChangeExitId').val(eid);
-                    $('#settlExitId').val(eid);
-                    $('#settlTenantId').val($('#stateTenantId').val());
-                }
-                // Show Complete Vacate panel, hide gate
-                $('#panelCompleteVacateGate').addClass('d-none');
-                $('#panelCompleteVacate').removeClass('d-none');
-                // Sync current intended date display
-                updateCurrentIntendedDate($('#intendedExitDate').val());
-                updateProcessBadges('p1-inprogress');
-            } else {
-                toastr.error(res.message || 'Failed to save exit details');
-            }
-        },
-        error: (xhr) => {
-            if (xhr.status === 422 && xhr.responseJSON?.errors) {
-                const msgs = Object.values(xhr.responseJSON.errors).flat();
-                toastr.error(msgs.join('<br>'), 'Validation Error', { escapeHtml: false });
-            } else {
-                toastr.error(xhr.responseJSON?.message || 'Failed to save exit details.');
-            }
-        },
-    }).always(() => $('#exitDetailsSaving').addClass('d-none').removeClass('d-flex'));
+function showExitDetailsStatus(message, error = false, retry = false) {
+    $('#exitDetailsStatus').text(message).toggleClass('text-danger', error).toggleClass('text-muted', !error);
+    $('#retryExitDetails').toggleClass('d-none', !retry);
+}
+
+async function saveExitDetails() {
+    clearTimeout(exitDetailsTimer);
+    exitDetailsTimer = null;
+    const profile = currentProfile;
+    if (!profile || $('#exitDetailsFields').prop('disabled')) return false;
+    if (exitDetailsRequest) {
+        const saved = await exitDetailsRequest;
+        return saved && currentProfile === profile && saveExitDetails();
+    }
+
+    const $form = $('#exitDetailsForm');
+    const data = $form.serialize();
+    if (profile.exit_record && data === savedExitDetails) {
+        showExitDetailsStatus('Exit details saved.');
+        return true;
+    }
+    if (!$form[0].checkValidity() || !$('#exitReason').val()?.trim()) {
+        showExitDetailsStatus('Changes are unsaved. Complete the required exit details.', true);
+        return false;
+    }
+
+    const tenant = $('#stateTenantEncId').val();
+    const $start = $('#createExitRecord').prop('disabled', true);
+    if (!profile.exit_record) $('#exitDetailsFields').prop('disabled', true);
+    showExitDetailsStatus('Saving exit details…');
+    const request = Promise.resolve($.ajax({url: Routes.initiateExit, method: 'POST', data, dataType: 'json'})).then(result => {
+        if (currentProfile !== profile) return false;
+        if (!profile.exit_record) {
+            loadTenantProfile(tenant, result.exit_id);
+            return true;
+        }
+        savedExitDetails = data;
+        showExitDetailsStatus('Exit details saved.');
+        return true;
+    }, xhr => {
+        if (currentProfile !== profile) return false;
+        const errors = Object.values(xhr.responseJSON?.errors || {}).flat();
+        const message = errors.join(' ') || xhr.responseJSON?.message || 'Try saving again.';
+        showExitDetailsStatus(`Exit details could not be saved. ${message}`, true, ![409, 422].includes(xhr.status));
+        return false;
+    }).finally(() => {
+        if (exitDetailsRequest === request) exitDetailsRequest = null;
+        if (currentProfile === profile) {
+            $start.prop('disabled', false);
+            if (!profile.exit_record) $('#exitDetailsFields').prop('disabled', false);
+        }
+    });
+    exitDetailsRequest = request;
+    const saved = await request;
+    return saved && profile.exit_record && currentProfile === profile && $form.serialize() !== savedExitDetails
+        ? saveExitDetails()
+        : saved;
+}
+
+$('#exitDetailsForm').on('submit', function (event) {
+    event.preventDefault();
+    saveExitDetails();
+}).on('input change', function () {
+    if (!currentProfile?.exit_record || $('#exitDetailsFields').prop('disabled')) return;
+    clearTimeout(exitDetailsTimer);
+    showExitDetailsStatus('Changes pending…');
+    exitDetailsTimer = setTimeout(saveExitDetails, 500);
+});
+$('#retryExitDetails').on('click', saveExitDetails);
+$('#actualExitDateTop').on('change', function () {
+    if (this.value) $('#actualExitDateFinal').val(this.value);
 });
 
 /* ═══════════════════════════════════════════════════════════════════════
@@ -1633,13 +1888,12 @@ function renderVacancyReview(review) {
     $('#vacancyReviewStatus').toggleClass('d-none', !review);
     if (!review) {
         $('#vacancyKeys, #vacancyEvidence, #directorVacancyReason').val('');
-        $('#actualExitDateFinal').val('{{ date('Y-m-d') }}');
+        $('#actualExitDateFinal').val($('#actualExitDateTop').val() || '{{ date('Y-m-d') }}');
         return;
     }
 
     $('#vacancyReviewStage').text(review.label);
-    $('#vacancyAccountsStatus').text(review.accounts_resolved ? 'Accounts decision recorded' : 'Financial closure pending');
-    $('#vacancyReviewLink').attr('href', review.url);
+    $('#vacancyAccountsStatus').text(review.accounts_resolved ? 'Financial closure recorded' : 'Financial closure pending');
     $('#actualExitDateFinal').val(review.vacated_on);
     $('#vacancyKeys').val(review.keys_returned);
     $('#vacancyEvidence').val(review.evidence);
@@ -1647,7 +1901,8 @@ function renderVacancyReview(review) {
     if (review.stage !== 'approved') switchP1Tab('vacate');
 }
 
-$('#completeVacateBtn, #directVacateBtn').on('click', function () {
+$('#completeVacateBtn, #directVacateBtn').on('click', async function () {
+    const profile = currentProfile;
     const exitId = $('#stateExitId').val();
     const exitDate = $('#actualExitDateFinal').val();
     const keys = $('#vacancyKeys').val();
@@ -1664,6 +1919,13 @@ $('#completeVacateBtn, #directVacateBtn').on('click', function () {
         return;
     }
     const buttons = $('#completeVacateBtn, #directVacateBtn').prop('disabled', true);
+    if (!await saveExitDetails() || currentProfile !== profile) {
+        if (currentProfile === profile) {
+            buttons.prop('disabled', false);
+            showExitStep(1, 'details');
+        }
+        return;
+    }
     $.ajax({
         url: Routes.completeVacate, type: 'POST',
         data: {
@@ -1672,12 +1934,7 @@ $('#completeVacateBtn, #directVacateBtn').on('click', function () {
             director_reason: reason, _token: '{{ csrf_token() }}'
         },
         success: response => {
-            if (response.vacancy_review.stage === 'approved') {
-                loadTenantProfile($('#stateTenantEncId').val());
-            } else {
-                renderVacancyReview(response.vacancy_review);
-            }
-            toastr.success(response.message);
+            if ($('#stateExitId').val() === exitId) loadTenantProfile($('#stateTenantEncId').val(), exitId, response.message);
         },
         error: xhr => toastr.error(xhr.responseJSON?.message || 'Failed to submit vacancy for approval.'),
         complete: () => buttons.prop('disabled', false)
@@ -1695,7 +1952,12 @@ $('#fieldVisitForm').on('submit', function (e) {
         url: Routes.fieldVisit, type: 'POST', data: data,
         headers: {'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content')},
         success: res => {
-            if (res.success) { toastr.success(res.message || 'Visit saved.'); this.reset(); loadFieldVisits(); }
+            if (res.success) {
+                toastr.success(res.message || 'Visit saved.');
+                this.reset();
+                $('#visitExitId').val($('#stateExitId').val());
+                loadFieldVisits();
+            }
             else toastr.error(res.message || 'Failed to save visit.');
         },
         error: () => toastr.error('Failed to save visit.')
@@ -1706,7 +1968,7 @@ function loadFieldVisits() {
     const exitId = $('#stateExitId').val();
     if (!exitId) return;
     $.get(Routes.getFieldVisits + '/' + exitId, data => {
-        if (!data.success || !data.visits.length) return;
+        if ($('#stateExitId').val() !== exitId || !data.success || !data.visits.length) return;
         let html = '';
         data.visits.forEach(v => {
             html += `<tr><td>${v.visit_date}</td><td>${v.officer_name}</td><td>${v.unit_status_found}</td><td>${v.notes || '—'}</td></tr>`;
@@ -1722,8 +1984,13 @@ function toggleDateChangeForm() {
     $('#dateChangeFormWrapper').toggleClass('d-none');
 }
 
-$('#dateChangeForm').on('submit', function (e) {
+$('#dateChangeForm').on('submit', async function (e) {
     e.preventDefault();
+    const profile = currentProfile;
+    if (!await saveExitDetails() || currentProfile !== profile) {
+        if (currentProfile === profile) showExitStep(1, 'details');
+        return;
+    }
     const data = Object.fromEntries(new FormData(this));
     data._token = '{{ csrf_token() }}';
     $.ajax({
@@ -1737,6 +2004,7 @@ $('#dateChangeForm').on('submit', function (e) {
                 if (res.new_date) {
                     $('#intendedExitDate').val(res.new_date);
                     updateCurrentIntendedDate(res.new_date);
+                    savedExitDetails = $('#exitDetailsForm').serialize();
                 }
                 loadDateChanges();
             } else toastr.error(res.message || 'Failed to save date change.');
@@ -1749,7 +2017,7 @@ function loadDateChanges() {
     const exitId = $('#stateExitId').val();
     if (!exitId) return;
     $.get(Routes.getDateChanges + '/' + exitId, data => {
-        if (!data.success || !data.changes.length) return;
+        if ($('#stateExitId').val() !== exitId || !data.success || !data.changes.length) return;
         let html = '';
         data.changes.forEach(c => {
             html += `<tr><td>${c.previous_date}</td><td>${c.new_date}</td><td>${c.reason}</td><td>${c.changed_by_name || '—'}</td><td>${c.created_at}</td></tr>`;
@@ -1793,7 +2061,7 @@ function loadCommunications() {
     const exitId = $('#stateExitId').val();
     if (!exitId) return;
     $.get(Routes.getComms + '/' + exitId, data => {
-        if (!data.success) return;
+        if ($('#stateExitId').val() !== exitId || !data.success) return;
         if (!data.communications.length) {
             $('#commHistory').html('<div class="text-center text-muted py-3" style="font-size:0.78rem;">No communications yet.</div>');
             return;
@@ -1975,6 +2243,8 @@ document.getElementById('exitInspectionVideos').addEventListener('change', funct
 
 function showSavedInspection() {
     $('#savedInspectionView').removeClass('d-none');
+    $('#p2Chk-inspection').removeClass('d-none');
+    $('#inspectionForm').addClass('d-none');
     const summaryFields = [
         ['Inspection Date', 'input[name=inspection_date]'],
         ['Overall Condition', 'select[name=overall_condition]'],
@@ -1992,15 +2262,17 @@ function showSavedInspection() {
 
 function editInspection() {
     $('#savedInspectionView').addClass('d-none');
+    $('#inspectionForm').removeClass('d-none');
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
    FINALISE SETTLEMENT
 ═══════════════════════════════════════════════════════════════════════ */
-function showSettlementPending(type, balance, reviewUrl) {
-    $('#settlementStatusTitle').text(reviewUrl ? 'Awaiting financial review' : 'Awaiting settlement approval');
+function showSettlementPending(type, balance) {
+    $('#settlementStatusBox').removeClass('alert-success').addClass('alert-warning');
+    $('#settlementStatusIcon').text('schedule');
+    $('#settlementStatusTitle').text('Settlement ready for review');
     $('#settlDoneSummary').text(type + ' · KES ' + balance);
-    $('#settlementReviewLink').toggleClass('d-none', !reviewUrl).attr('href', reviewUrl || '#');
 }
 
 $('#settlementForm').on('submit', function (e) {
@@ -2022,14 +2294,9 @@ $('#settlementForm').on('submit', function (e) {
         headers: {'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content')},
         success: res => {
             if (res.success) {
-                toastr.success(res.message || 'Settlement submitted for approval.');
-                updateProcessBadges('p2-pending-approval');
-                $('#p2Chk-finalise, #p2Chk-settlement').removeClass('d-none');
-                $('#settlementDoneView').removeClass('d-none');
-                $('#finaliseSettlementForm').addClass('d-none');
-                const stBal = Number(res.computed.settlement_balance).toLocaleString('en', {minimumFractionDigits:2});
-                const outcome = res.computed.settlement_type === 'Invoice to Tenant' ? 'Amount Owed by Tenant' : res.computed.settlement_type;
-                showSettlementPending(outcome, stBal, res.review_url);
+                if ($('#stateExitId').val() === exitId) {
+                    loadTenantProfile($('#stateTenantEncId').val(), exitId, res.message || 'Settlement submitted for approval.');
+                }
             } else toastr.error(res.message || 'Failed to submit settlement.');
         },
         error: xhr => toastr.error(xhr.responseJSON?.message || 'Failed to submit settlement.')
@@ -2047,8 +2314,10 @@ $(document).on('click', function (e) {
 });
 
 /* ── Pre-load tenant if passed via URL (from controller) ──────────────── */
-@if($tenant)
-$(function () { loadTenantProfile('{{ Crypt::encrypt($tenant->id) }}'); });
+@if(isset($caseTenant) || $tenant)
+$(function () { loadTenantProfile(@json($caseTenant ?? Crypt::encrypt($tenant->id)), @json($caseExitId ?? ((int) request('exit_id') ?: null))); });
+@else
+if (window.location.hash === '#tenantSearchInput') $('#tenantSearchInput').trigger('focus');
 @endif
 </script>
 @endsection
