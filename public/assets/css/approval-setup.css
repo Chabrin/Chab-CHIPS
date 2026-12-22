@@ -24,6 +24,10 @@
 .approval-setup .as-dialog .uc-head h2 { font-size:20px }
 .approval-setup .as-dialog form { display:flex; flex-direction:column; min-height:0 }
 .approval-setup .as-body { overflow-y:auto; padding:14px 22px 20px }
+.approval-setup .as-notice { display:flex; align-items:flex-start; gap:10px; margin:0 0 14px; padding:10px 12px; border:1px solid #efd5d8; border-radius:8px; background:#fff7f8; color:#822f3c }
+.approval-setup .as-notice-warning { border-color:#eddcb8; background:#fffbef; color:#724c16 }
+.approval-setup .as-notice svg { margin-top:2px }
+.approval-setup .as-notice p { color:inherit; margin-top:2px }
 .approval-setup .as-step { display:flex; align-items:center; gap:12px; border:1px solid var(--line); border-radius:9px; padding:12px; margin:12px 0 }
 .approval-setup .as-fixed { background:#f7fafd }
 .approval-setup .as-step b { display:grid; flex:none; place-items:center; border-radius:50%; background:#e3effd; color:var(--blue); width:26px; height:26px; font-size:12px }

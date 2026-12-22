@@ -204,6 +204,10 @@ class UnitChangeController extends Controller
             'steps.*.role_id' => 'required|integer', 'steps.*.user_id' => 'nullable|integer', 'direct' => 'nullable|boolean']);
         $this->workflow->publish($kind, $data, $request->user());
 
-        return redirect(route('tenant-reviews.setup').'#unit-workflows')->with('published_kind', $kind)->with('success', UnitChange::LABELS[$kind].' approval sequence published.');
+        $version = $data['version'] + 1;
+
+        return redirect(route('tenant-reviews.setup').'#'.$kind.'-approval')
+            ->with('published_kind', $kind)
+            ->with('success', UnitChange::LABELS[$kind].' version '.$version.' published.');
     }
 }

@@ -1,18 +1,34 @@
 @php
     $staffPicker=$exitFlow || array_key_exists('testing',$flow);
     $roleOptions=$exitFlow ? ($exitRoles ?? []) : ($roles ?? []);
-    $sameVersion=$editing===$key && (int)old('version')===(int)$flow['version'];
+    $submittedVersion=filter_var(old('version'), FILTER_VALIDATE_INT);
+    $hasErrors=$editing===$key && $errors->any();
+    $sameVersion=$editing===$key && $submittedVersion===(int)$flow['version'];
+    $staleVersion=$editing===$key && $submittedVersion!==false && !$sameVersion;
     $steps=$editable && $sameVersion && is_array(old('steps')) ? array_values(old('steps')) : $flow['steps'];
     $maximum=$staffPicker?10:11;
 @endphp
-<dialog id="as-{{ $key }}" aria-labelledby="as-title-{{ $key }}" class="as-dialog">
+<dialog id="as-{{ $key }}" aria-labelledby="as-title-{{ $key }}" @if($hasErrors) aria-describedby="as-notice-{{ $key }}" @endif class="as-dialog">
     <div class="uc-head">
         <div><small>Approval Setup &middot; Version {{ $flow['number'] }}</small><h2 id="as-title-{{ $key }}">{{ $flow['name'] }}</h2></div>
         <button type="button" class="btn uc-gear" data-close aria-label="Close">&times;</button>
     </div>
     <form action="{{ $flow['url'] }}" method="post" data-max="{{ $maximum }}">
         <div class="as-body">
-            @if($editing===$key && $errors->any())<div class="alert alert-danger" role="alert">{{ $errors->first() }}</div>@endif
+            @if($hasErrors)
+                <div id="as-notice-{{ $key }}" class="as-notice{{ $staleVersion ? ' as-notice-warning' : '' }}" role="alert">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#uc-{{ $staleVersion ? 'clock' : 'cross' }}"/></svg>
+                    <div>
+                        @if($staleVersion)
+                            <strong>This workflow has changed</strong>
+                            <p>Your changes weren’t published. You’re viewing version {{ $flow['number'] }}. Check Version history before reapplying any changes.</p>
+                        @else
+                            <strong>Changes weren’t published</strong>
+                            @foreach($errors->all() as $error)<p>{{ $error }}</p>@endforeach
+                        @endif
+                    </div>
+                </div>
+            @endif
             <p>{{ $flow['hint'] }}</p>
             @if($editable)
                 @csrf

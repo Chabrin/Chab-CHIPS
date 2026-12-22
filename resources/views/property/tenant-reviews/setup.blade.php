@@ -25,6 +25,7 @@
     }
     $icons=['tenant'=>'user','exit'=>'exit','rent'=>'trending-up','movement'=>'move','claim'=>'receipt','status'=>'home','returns'=>'list'];
     $editing=old('workflow_key');
+    $editing=is_string($editing) && isset($flows[$editing]) ? $editing : null;
 @endphp
 <div class="page-body uc approval-setup"><div class="container-fluid">
     @include('property.unit-changes.shared')
@@ -36,7 +37,15 @@
         </div>
         <span class="as-count">{{ count($flows) }} {{ count($flows)===1?'workflow':'workflows' }}</span>
     </div>
-    @include('property.unit-changes.messages')
+    @if($errors->any() && !$editing)
+        <div class="as-notice" role="alert">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#uc-cross"/></svg>
+            <div>
+                <strong>Changes weren’t published</strong>
+                @foreach($errors->all() as $error)<p>{{ $error }}</p>@endforeach
+            </div>
+        </div>
+    @endif
     <section class="uc-panel as-list" aria-label="Approval workflows">
         <div class="as-row as-labels" aria-hidden="true"><span>Workflow</span><span>Approval sequence</span><span>Direct approval</span><span></span></div>
         @foreach($flows as $key=>$flow)
