@@ -1366,6 +1366,10 @@
             }
         });
 
+        if (@json(request()->query('tab') === 'units')) {
+            document.getElementById('units-tab').click();
+        }
+
         function loadUnits(propertyId) {
             // Show spinner
             $('#propertySpinner').show();

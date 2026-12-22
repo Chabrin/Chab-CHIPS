@@ -208,6 +208,12 @@
                 if (sequence !== section.sequence) return false;
                 section.rows = response.data; section.loaded = true;
                 if (section.rows.length) dirty = true;
+                if (section.kind === 'nextofkin' && section.rows.length) {
+                    summary.querySelectorAll('[data-error-target="next_of_kin"]').forEach(function (link) {
+                        link.closest('li').remove();
+                    });
+                    summary.hidden = !summary.querySelector('[data-error-target]');
+                }
                 renderRows(section);
                 return true;
             } catch (error) {

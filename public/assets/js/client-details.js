@@ -13,7 +13,7 @@
     if (addProperty) {
         addProperty.addEventListener('click', function () {
             page.querySelector('#properties-tab').click();
-            window.bootstrap.Modal.getOrCreateInstance(document.getElementById('addPropertyModal')).show();
+            window.bootstrap.Modal.getOrCreateInstance(document.getElementById('addPropertyModal')).show(addProperty);
         });
     }
 

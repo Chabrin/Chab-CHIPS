@@ -462,6 +462,10 @@ class PropertiesController extends Controller
                     'success' => true,
                     'message' => 'Property created successfully with reference number: ' . $referenceNumber,
                     'redirect_url' => $redirectUrl,
+                    'onboarding_url' => route('property.properties.show', [
+                        'encryptedId' => Crypt::encrypt($property->id),
+                        'tab' => 'units',
+                    ]),
                     'property' => ['id' => $property->id, 'encrypted_id' => Crypt::encrypt($property->id)],
                 ]);
             }
