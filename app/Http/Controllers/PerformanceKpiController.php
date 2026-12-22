@@ -90,7 +90,8 @@ class PerformanceKpiController extends Controller
         $position = Position::findOrFail($data['position_id']);
 
         $kpi = PerformanceKpi::create($data + [
-            'sort_order' => $data['sort_order'] ?? (((int) PerformanceKpi::where('position_id', $position->id)->max('sort_order')) + 10),
+            // Numbered 1, 2, 3 and so on when HR leaves Order blank; it only decides the order they are shown in
+            'sort_order' => $data['sort_order'] ?? (((int) PerformanceKpi::where('position_id', $position->id)->max('sort_order')) + 1),
             'is_active' => true,
             'created_by' => Auth::id(),
         ]);
@@ -156,7 +157,7 @@ class PerformanceKpiController extends Controller
         ]);
 
         $have = PerformanceKpi::where('position_id', $data['to_position_id'])->pluck('name')->map(fn ($name) => mb_strtolower($name))->all();
-        $next = ((int) PerformanceKpi::where('position_id', $data['to_position_id'])->max('sort_order')) + 10;
+        $next = ((int) PerformanceKpi::where('position_id', $data['to_position_id'])->max('sort_order')) + 1;
         $copied = 0;
 
         foreach (PerformanceKpi::where('position_id', $data['from_position_id'])->active()->ordered()->get() as $kpi) {
@@ -172,7 +173,7 @@ class PerformanceKpiController extends Controller
                 'is_active' => true,
                 'created_by' => Auth::id(),
             ]);
-            $next += 10;
+            $next += 1;
             $copied++;
         }
 

@@ -9,6 +9,31 @@ class Notification extends Model
 {
     use HasFactory;
 
+    /**
+     * The notifications that pop up on screen when they arrive, besides the ones waiting for someone's action (which always do): the HR
+     * ones, because staff, leave, payroll, advances, bonuses, final dues, performance, probation, discipline, risk and exits all need
+     * to be seen at once. A type belongs when it starts with one of these, so a new "SalaryAdvanceCancelled" joins without a change here.
+     */
+    public const POPUP_TYPE_PREFIXES = [
+        'BonusRequest', 'SalaryAdvance', 'FinalDues', 'PayrollRun', 'Performance', 'Probation', 'RiskEscalation',
+        'StaffExit', 'StaffOnboarding', 'StaffRehire', 'Discipline', 'Leave', 'EmployeeContract',
+    ];
+
+    /** Whether a notification of this type pops up when it arrives. */
+    public static function popsUp(?string $type): bool
+    {
+        if ($type === null) {
+            return false;
+        }
+        foreach (self::POPUP_TYPE_PREFIXES as $prefix) {
+            if (str_starts_with($type, $prefix)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     protected $fillable = [
         'type',
         'notifiable_type',

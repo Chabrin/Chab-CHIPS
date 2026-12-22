@@ -29,13 +29,45 @@ class StaffOnboardingTracker
     /** The tabs that the employee fills in on the invitation form; HR does the rest on Add Staff. */
     private const EMPLOYEE_STAGES = ['personal', 'contact', 'banking', 'documents'];
 
+    /** A queued invitation that has still not gone out after this long is stuck (most often the queue worker is not running). */
+    private const STUCK_AFTER_MINUTES = 15;
+
     private const INVITATION_LABELS = [
+        'sending' => 'Sending the email',
         'sent' => 'Link sent',
         'submitted' => 'Awaiting review',
         'reviewed' => 'Approved, staff record not yet created',
         'approved' => 'Staff created',
         'revoked' => 'Cancelled',
         'mail_failed' => 'Email failed',
+    ];
+
+    public const SOURCE_INVITATION = 'Invitation';
+    public const SOURCE_HR = 'Added by HR';
+
+    /** What the "Started as" filter offers: the value in the address => the source a row carries. */
+    public const SOURCES = ['invitation' => self::SOURCE_INVITATION, 'hr' => self::SOURCE_HR];
+
+    /** Every status a row can have: key => [short label, colour]. The long wording stays in a row's status_label. */
+    public const STATUSES = [
+        'sending' => ['Sending', 'info'],
+        'not_sent' => ['Not sent yet', 'danger'],
+        'link_sent' => ['Link sent', 'info'],
+        'link_expired' => ['Link expired', 'warning'],
+        'awaiting_review' => ['Awaiting review', 'primary'],
+        'approved' => ['Approved', 'primary'],
+        'draft' => ['Draft', 'secondary'],
+        'no_contract' => ['No contract yet', 'warning'],
+        'created' => ['Staff created', 'success'],
+        'cancelled' => ['Cancelled', 'secondary'],
+        'mail_failed' => ['Email failed', 'danger'],
+    ];
+
+    /** The statuses that can occur in each group, in the order the filter lists them. */
+    private const GROUP_STATUSES = [
+        self::GROUP_IN_PROGRESS => ['sending', 'not_sent', 'link_sent', 'link_expired', 'awaiting_review', 'approved', 'draft', 'no_contract'],
+        self::GROUP_FINISHED => ['created'],
+        self::GROUP_CLOSED => ['cancelled', 'mail_failed'],
     ];
 
     /** @return array<string, string> stage key => what people read, in order */
@@ -94,6 +126,51 @@ class StaffOnboardingTracker
         return ($group === self::GROUP_IN_PROGRESS ? $rows->sortBy(fn ($row) => $row['started_at']->timestamp) : $rows->sortByDesc(fn ($row) => $row['started_at']->timestamp))->values();
     }
 
+    /** @return array<string, array{0: string, 1: string}> the statuses worth filtering by in a group: key => [label, colour] */
+    public static function statusOptions(string $group): array
+    {
+        $options = [];
+        foreach (self::GROUP_STATUSES[$group] ?? [] as $key) {
+            $options[$key] = self::STATUSES[$key];
+        }
+
+        return $options;
+    }
+
+    /**
+     * Narrow rows by what was typed and by how they started. The search looks at the name, the email, the staff number and who
+     * started it, and ignores capital letters.
+     *
+     * @param string|null $source a key of SOURCES
+     */
+    public static function filter(Collection $rows, ?string $search, ?string $source = null): Collection
+    {
+        $needle = mb_strtolower(trim((string) $search));
+        $wanted = self::SOURCES[$source] ?? null;
+
+        return $rows->filter(function (array $row) use ($needle, $wanted) {
+            if ($wanted !== null && $row['source'] !== $wanted) {
+                return false;
+            }
+            if ($needle === '') {
+                return true;
+            }
+            foreach ([$row['name'] ?? null, $row['email'] ?? null, $row['staff_number'] ?? null, $row['started_by'] ?? null] as $field) {
+                if ($field !== null && str_contains(mb_strtolower((string) $field), $needle)) {
+                    return true;
+                }
+            }
+
+            return false;
+        })->values();
+    }
+
+    /** @return array<string, int> how many rows have each status */
+    public static function statusCounts(Collection $rows): array
+    {
+        return $rows->countBy('status_key')->all();
+    }
+
     /** @return array<string, int> */
     public static function counts(Collection $rows): array
     {
@@ -113,7 +190,7 @@ class StaffOnboardingTracker
 
         if (in_array($status, ['revoked', 'mail_failed'], true)) {
             $group = self::GROUP_CLOSED;
-        } elseif (in_array($status, ['sent', 'submitted', 'reviewed'], true)) {
+        } elseif (in_array($status, ['sending', 'sent', 'submitted', 'reviewed'], true)) {
             $group = self::GROUP_IN_PROGRESS;
         } else {
             $group = self::GROUP_FINISHED; // approved, and the older 'completed' invitations
@@ -143,20 +220,38 @@ class StaffOnboardingTracker
         if ($status === 'sent' && $invitation->expires_at && $invitation->expires_at->isPast()) {
             $label = 'Link expired';
         }
+        $stuck = $status === 'sending' && $invitation->created_at && $invitation->created_at->diffInMinutes(now(), true) >= self::STUCK_AFTER_MINUTES;
+        if ($stuck) {
+            $label = 'Email not sent yet, it is still waiting to go out';
+        }
         if ($status === 'approved' && $group === self::GROUP_IN_PROGRESS) {
             $label = 'Staff created, no contract yet';
         }
 
-        $row = $this->base('invitation-' . $invitation->id, 'Invitation', $invitation->created_at, $stages);
+        $row = $this->base('invitation-' . $invitation->id, self::SOURCE_INVITATION, $invitation->created_at, $stages);
         $row['name'] = ($draft?->title) ?: ($person?->full_names) ?: $invitation->recipient_email;
         $row['email'] = $invitation->recipient_email;
         $row['started_by'] = $people[$invitation->invited_by] ?? null;
         $row['status_label'] = $label;
+        $row['status_key'] = match (true) {
+            $status === 'mail_failed' => 'mail_failed',
+            $status === 'revoked' => 'cancelled',
+            $stuck => 'not_sent',
+            $status === 'sending' => 'sending',
+            $status === 'sent' && $invitation->expires_at && $invitation->expires_at->isPast() => 'link_expired',
+            $status === 'sent' => 'link_sent',
+            $status === 'submitted' => 'awaiting_review',
+            $status === 'reviewed' => 'approved',
+            $status === 'approved' && $group === self::GROUP_IN_PROGRESS => 'no_contract',
+            default => 'created',
+        };
         $row['staff_number'] = $person?->staff_number ?: $draft?->staff_number;
         $row['expires_at'] = in_array($status, ['sent', 'submitted'], true) ? $invitation->expires_at : null;
         $row['finished_at'] = $group === self::GROUP_FINISHED ? ($draft?->completed_at ?: $invitation->reviewed_at ?: $invitation->created_at) : null;
         $row['group'] = $group;
         $row['now_at'] = match (true) {
+            $stuck => 'The email has not gone out. Ask IT to check that the queue worker is running, or cancel and send it again',
+            $status === 'sending' => 'The email is being sent',
             $status === 'sent' => 'Waiting for the employee to fill in the form',
             $status === 'submitted' => 'Waiting for HR to review what was submitted',
             $group === self::GROUP_CLOSED => '—',
@@ -177,7 +272,7 @@ class StaffOnboardingTracker
         $statuses = $draft->stageStatuses();
         $stages = $this->stages($statuses, $finished, $hasContract);
 
-        $row = $this->base('draft-' . $draft->id, 'Added by HR', $draft->created_at, $stages);
+        $row = $this->base('draft-' . $draft->id, self::SOURCE_HR, $draft->created_at, $stages);
         $row['name'] = $draft->title ?: ($person?->full_names) ?: 'Untitled (nothing typed yet)';
         $row['email'] = null;
         $row['started_by'] = $people[$draft->created_by] ?? null;
@@ -186,6 +281,7 @@ class StaffOnboardingTracker
         $row['finished_at'] = $finished && $hasContract ? $draft->completed_at : null;
         $row['group'] = $finished && $hasContract ? self::GROUP_FINISHED : self::GROUP_IN_PROGRESS;
         $row['status_label'] = !$finished ? 'Draft' : ($hasContract ? 'Staff created' : 'Staff created, no contract yet');
+        $row['status_key'] = !$finished ? 'draft' : ($hasContract ? 'created' : 'no_contract');
         $row['now_at'] = $this->nowAt($stages);
         $row['actions'] = [];
 
@@ -259,9 +355,9 @@ class StaffOnboardingTracker
             $actions = $this->afterSaving($person, $hasContract);
         }
 
-        if (in_array($status, ['sent', 'submitted', 'reviewed'], true)) {
+        if (in_array($status, ['sending', 'sent', 'submitted', 'reviewed'], true)) {
             $actions[] = [
-                'label' => $status === 'sent' ? 'Revoke' : 'Reject', 'url' => route('staff.onboarding.revoke', $invitation), 'method' => 'delete', 'style' => 'outline-danger',
+                'label' => in_array($status, ['sending', 'sent'], true) ? 'Revoke' : 'Reject', 'url' => route('staff.onboarding.revoke', $invitation), 'method' => 'delete', 'style' => 'outline-danger',
                 'confirm' => 'Cancel this onboarding? Any submitted details and files will be deleted.',
             ];
         }

@@ -409,4 +409,210 @@ class StaffOnboardingListTest extends TestCase
         $this->assertStringNotContainsString('88888888', $page);
         $this->assertSame($invitation->recipient_email, $this->row('invitation-' . $invitation->id)['name']);
     }
+
+    // ── filters ───────────────────────────────────────────────────────────
+
+    private function listing(array $query = []): string
+    {
+        return $this->get(route('staff.onboarding.index', $query))->assertOk()->getContent();
+    }
+
+    public function test_every_row_has_a_status_that_says_where_it_is(): void
+    {
+        $expired = $this->invitation('sent', ['expires_at' => now()->subDay()]);
+        $staffId = $this->staff();
+        $noContract = $this->invitation('approved', ['staff_id' => $staffId]);
+
+        $keys = [
+            $this->row('invitation-' . $this->invitation('sent')->id)['status_key'] => 'link_sent',
+            $this->row('invitation-' . $expired->id)['status_key'] => 'link_expired',
+            $this->row('invitation-' . $this->invitation('submitted')->id)['status_key'] => 'awaiting_review',
+            $this->row('invitation-' . $this->invitation('reviewed')->id)['status_key'] => 'approved',
+            $this->row('invitation-' . $noContract->id)['status_key'] => 'no_contract',
+            $this->row('invitation-' . $this->invitation('revoked')->id)['status_key'] => 'cancelled',
+            $this->row('invitation-' . $this->invitation('mail_failed')->id)['status_key'] => 'mail_failed',
+            $this->row('draft-' . $this->draft()->id)['status_key'] => 'draft',
+        ];
+
+        foreach ($keys as $got => $want) {
+            $this->assertSame($want, $got);
+        }
+        $this->assertSame(8, count($keys), 'each kind of row came out with its own status');
+    }
+
+    public function test_a_finished_person_has_the_staff_created_status(): void
+    {
+        $staffId = $this->staff();
+        $draft = $this->finishedDraft($staffId);
+        $this->contractFor($staffId);
+
+        $this->assertSame('created', $this->row('draft-' . $draft->id)['status_key']);
+    }
+
+    public function test_every_status_a_row_can_have_is_offered_by_its_group(): void
+    {
+        $offered = array_merge(...array_map(fn ($group) => array_keys(StaffOnboardingTracker::statusOptions($group)), ['in_progress', 'finished', 'closed']));
+
+        $this->assertEqualsCanonicalizing(array_keys(StaffOnboardingTracker::STATUSES), $offered);
+    }
+
+    public function test_the_status_chips_count_what_is_in_the_tab_and_filter_it(): void
+    {
+        $sent = $this->invitation('sent', ['recipient_email' => 'sent.one@example.test']);
+        $this->invitation('sent', ['recipient_email' => 'sent.two@example.test']);
+        $this->invitation('submitted', ['recipient_email' => 'waiting.review@example.test']);
+        $this->draft(['title' => 'A DRAFT PERSON']);
+
+        $all = $this->listing();
+        $this->assertStringContainsString('Link sent <span class="ob-chip-count">2</span>', preg_replace('/\s+/', ' ', $all));
+        $this->assertStringContainsString('Awaiting review <span class="ob-chip-count">1</span>', preg_replace('/\s+/', ' ', $all));
+        $this->assertStringNotContainsString('Link expired', $all, 'a status nobody has is not offered');
+
+        $only = $this->listing(['status' => 'link_sent']);
+        $this->assertStringContainsString('sent.one@example.test', $only);
+        $this->assertStringContainsString('sent.two@example.test', $only);
+        $this->assertStringNotContainsString('waiting.review@example.test', $only);
+        $this->assertStringNotContainsString('A DRAFT PERSON', $only);
+        $this->assertSame(2, substr_count($only, 'data-onboarding="invitation-'));
+        $this->assertStringContainsString('Showing 1–2 of 2 matching', $only);
+    }
+
+    public function test_a_status_that_does_not_belong_to_the_tab_is_ignored(): void
+    {
+        $this->invitation('sent');
+        $this->draft();
+
+        $page = $this->listing(['status' => 'mail_failed']);
+
+        $this->assertSame(2, substr_count($page, 'data-onboarding="'), 'nothing was hidden');
+        $this->assertListingIsNotFiltered($page);
+    }
+
+    private function assertListingIsNotFiltered(string $page): void
+    {
+        $this->assertStringNotContainsString('Clear filters', $page);
+    }
+
+    public function test_the_search_finds_a_name_an_email_a_staff_number_or_who_started_it(): void
+    {
+        $this->invitation('sent', ['recipient_email' => 'grace.mwende@example.test']);
+        $this->draft(['title' => 'PETER OTIENO', 'staff_number' => '734']);
+        $this->draft(['title' => 'JANE AKINYI', 'created_by' => 8]);
+
+        $byEmail = $this->listing(['q' => 'MWENDE']);
+        $this->assertStringContainsString('grace.mwende@example.test', $byEmail);
+        $this->assertStringNotContainsString('PETER OTIENO', $byEmail);
+
+        $byName = $this->listing(['q' => 'peter']);
+        $this->assertStringContainsString('PETER OTIENO', $byName);
+        $this->assertStringNotContainsString('JANE AKINYI', $byName);
+
+        $byNumber = $this->listing(['q' => '734']);
+        $this->assertStringContainsString('PETER OTIENO', $byNumber);
+        $this->assertSame(1, substr_count($byNumber, 'data-onboarding="'));
+
+        $byPerson = $this->listing(['q' => 'Colleague Two']);
+        $this->assertStringContainsString('JANE AKINYI', $byPerson);
+        $this->assertStringNotContainsString('PETER OTIENO', $byPerson);
+    }
+
+    public function test_started_as_separates_invitations_from_staff_added_by_hr(): void
+    {
+        $invitation = $this->invitation('sent');
+        $this->draft(['title' => 'DIRECT PERSON']);
+
+        $invitations = $this->listing(['source' => 'invitation']);
+        $this->assertStringContainsString($invitation->recipient_email, $invitations);
+        $this->assertStringNotContainsString('DIRECT PERSON', $invitations);
+
+        $direct = $this->listing(['source' => 'hr']);
+        $this->assertStringContainsString('DIRECT PERSON', $direct);
+        $this->assertStringNotContainsString($invitation->recipient_email, $direct);
+
+        $this->assertSame(2, substr_count($this->listing(['source' => 'nonsense']), 'data-onboarding="'), 'an unknown value filters nothing');
+    }
+
+    public function test_the_status_counts_follow_the_search_and_started_as(): void
+    {
+        $this->invitation('sent', ['recipient_email' => 'keep.me@example.test']);
+        $this->invitation('sent', ['recipient_email' => 'other.person@example.test']);
+        $this->draft(['title' => 'KEEP DRAFT']);
+
+        $page = preg_replace('/\s+/', ' ', $this->listing(['q' => 'keep']));
+
+        $this->assertStringContainsString('Link sent <span class="ob-chip-count">1</span>', $page);
+        $this->assertStringContainsString('Draft <span class="ob-chip-count">1</span>', $page);
+        $this->assertStringContainsString('All <span class="ob-chip-count">2</span>', $page);
+    }
+
+    public function test_the_filters_stay_when_you_change_tab_or_page_but_the_status_does_not(): void
+    {
+        $this->invitation('sent', ['recipient_email' => 'someone@example.test']);
+
+        $page = $this->listing(['q' => 'someone', 'source' => 'invitation', 'status' => 'link_sent']);
+
+        $finishedTab = e(route('staff.onboarding.index', ['show' => 'finished', 'q' => 'someone', 'source' => 'invitation']));
+        $this->assertStringContainsString('href="' . $finishedTab . '"', $page, 'the search and Started as go with you to the next tab');
+        $this->assertStringContainsString('name="status" value="link_sent"', $page, 'pressing Search keeps the chosen status');
+        $this->assertStringNotContainsString('status=link_sent" aria-current="page"', $page);
+    }
+
+    public function test_nothing_matching_says_so_and_offers_to_clear_the_filters(): void
+    {
+        $this->invitation('sent');
+
+        $page = $this->listing(['q' => 'zzzz-nobody']);
+
+        $this->assertStringContainsString('Nothing here matches these filters.', $page);
+        $this->assertStringContainsString('Clear filters', $page);
+        $this->assertStringNotContainsString('Nobody is being onboarded right now.', $page);
+        $this->assertStringNotContainsString('Showing', $page);
+    }
+
+    public function test_an_empty_tab_without_filters_keeps_its_plain_message(): void
+    {
+        $page = $this->listing();
+
+        $this->assertStringContainsString('Nobody is being onboarded right now.', $page);
+        $this->assertListingIsNotFiltered($page);
+    }
+
+    public function test_a_row_shows_its_status_as_a_badge_with_the_full_wording_on_hover_and_how_far_it_has_got(): void
+    {
+        $staffId = $this->staff();
+        $this->finishedDraft($staffId);
+
+        $page = $this->listing();
+
+        $this->assertStringContainsString('class="ob-badge warning" title="Staff created, no contract yet">No contract yet</span>', $page);
+        $this->assertMatchesRegularExpression('/\d+ of \d+ done/', $page);
+    }
+
+    public function test_the_filtered_list_is_still_paged_with_the_filters_kept(): void
+    {
+        for ($i = 1; $i <= 27; $i++) {
+            $this->draft(['title' => 'MATCH ' . str_pad((string) $i, 2, '0', STR_PAD_LEFT)]);
+        }
+        $this->draft(['title' => 'UNRELATED']);
+
+        $first = $this->listing(['q' => 'match']);
+
+        $this->assertSame(25, substr_count($first, 'data-onboarding="draft-'));
+        $this->assertStringContainsString('Showing 1–25 of 27 matching', $first);
+        $this->assertStringContainsString('q=match', $first, 'the next page link carries the search');
+        $this->assertSame(2, substr_count($this->listing(['q' => 'match', 'page' => 2]), 'data-onboarding="draft-'));
+    }
+
+    public function test_the_cancelled_tab_leaves_out_the_stage_columns_that_have_nothing_to_show(): void
+    {
+        $this->invitation('revoked');
+        $this->invitation('mail_failed');
+
+        $closed = $this->listing(['show' => 'closed']);
+        $this->assertStringNotContainsString('<th>Stages</th>', $closed);
+        $this->assertStringNotContainsString('<th>Now at</th>', $closed);
+        $this->assertStringContainsString('Email failed', $closed);
+
+        $this->assertStringContainsString('<th>Stages</th>', $this->listing());
+    }
 }

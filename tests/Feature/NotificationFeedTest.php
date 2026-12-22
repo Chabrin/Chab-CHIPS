@@ -93,4 +93,64 @@ class NotificationFeedTest extends TestCase
         $this->expectException(\Illuminate\Database\Eloquent\ModelNotFoundException::class);
         app(NotificationController::class)->markAsRead($notification->id);
     }
+
+    // ── which notifications pop up ────────────────────────────────────────
+
+    /** Every HR type the app creates today, from the HR modules, plus ones from other modules that must stay quiet. */
+    private const POPUP_TYPES = [
+        'BonusRequestRequested' => true, 'BonusRequestApproved' => true, 'BonusRequestRejected' => true, 'BonusRequestCancelled' => true,
+        'SalaryAdvanceRequested' => true, 'SalaryAdvanceWith_accountant' => true, 'SalaryAdvancePaid' => true,
+        'FinalDuesSubmitted' => true, 'FinalDuesApproved' => true, 'FinalDuesPaid' => true, 'PayrollRun' => true,
+        'PerformanceReviewWaitingForHr' => true, 'PerformanceMeetingScheduled' => true, 'PerformanceAppealFiled' => true,
+        'ProbationMeetingScheduled' => true, 'RiskEscalation' => true, 'StaffExitCompleted' => true,
+        'StaffOnboardingInvitationSent' => true, 'StaffOnboardingInvitationFailed' => true, 'Discipline' => true,
+        'LeaveApplicationSubmitted' => true, 'LeaveAutoApproved' => true, 'LeaveRecall' => true,
+        'EmployeeContractExpirySummary' => true, 'EmployeeContractExpiry' => true,
+        // not HR: these keep their old behaviour
+        'LeaseExpiring' => false, 'ReturnApprovalAssigned' => false, 'ReturnApprovalUpdated' => false, 'SupportTicket' => false,
+        'Communication' => false, 'TenantExitLandlordConsentRequested' => false, 'StaffPasswordExpiring' => false, 'PropertyOwnershipTransferDue' => false,
+    ];
+
+    public function test_the_hr_types_pop_up_and_the_others_do_not(): void
+    {
+        foreach (self::POPUP_TYPES as $type => $pops) {
+            $this->assertSame($pops, Notification::popsUp($type), $type . ($pops ? ' pops up' : ' stays quiet'));
+        }
+        $this->assertFalse(Notification::popsUp(null));
+        $this->assertFalse(Notification::popsUp(''));
+        $this->assertTrue(Notification::popsUp('SalaryAdvanceCancelled'), 'a new type of an HR family joins without a change');
+        $this->assertFalse(Notification::popsUp('XLeaveSomething'), 'it has to start with the family name, not just contain it');
+    }
+
+    public function test_the_feed_tells_the_browser_which_notifications_to_pop_up(): void
+    {
+        $baseline = $this->notification(1, true);
+        foreach (array_keys(self::POPUP_TYPES) as $type) {
+            Notification::create(['type' => $type, 'notifiable_type' => User::class, 'notifiable_id' => 1, 'data' => [], 'title' => $type, 'message' => 'm']);
+        }
+
+        $feed = $this->feed(1, $baseline->id);
+
+        $this->assertCount(count(self::POPUP_TYPES), $feed['notifications']);
+        $this->assertSame(self::POPUP_TYPES, array_column($feed['notifications'], 'popup', 'title'));
+        $this->assertArrayNotHasKey('type', $feed['notifications'][0], 'only the flag is sent, not the internal type');
+        $this->assertArrayNotHasKey('data', $feed['notifications'][0]);
+    }
+
+    public function test_an_item_waiting_for_action_is_still_marked_as_pending_whatever_its_type(): void
+    {
+        // The columns action items use, which the shared setup of this class leaves out
+        Schema::table('notifications', function (Blueprint $table) {
+            $table->string('assignment_key')->nullable();
+            $table->dateTime('resolved_at')->nullable();
+            $table->string('action_subject')->nullable();
+        });
+        $baseline = $this->notification(1, true);
+        Notification::create(['type' => 'ReturnApprovalAssigned', 'notifiable_type' => User::class, 'notifiable_id' => 1, 'data' => [], 'title' => 'Return', 'message' => 'm', 'assignment_key' => 'return:5']);
+
+        $item = $this->feed(1, $baseline->id)['notifications'][0];
+
+        $this->assertSame('pending', $item['action_status']);
+        $this->assertFalse($item['popup'], 'it pops through the action rule, not the HR one');
+    }
 }

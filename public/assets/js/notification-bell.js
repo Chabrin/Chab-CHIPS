@@ -138,7 +138,7 @@
                 const link = document.createElement('a');
                 link.href = target;
                 link.className = 'notification-toast-link';
-                link.textContent = item.action_label || 'Review request';
+                link.textContent = item.action_label || (item.action_status === 'pending' ? 'Review request' : 'Open');
                 link.addEventListener('click', event => open(item, event, target));
                 box.appendChild(link);
             }
@@ -169,7 +169,8 @@
                 count(data.unread_count);
                 more = data.has_more === true;
                 if (!document.hidden) {
-                    if (!quiet && toasts) arrivals.filter(item => item.action_status === 'pending').forEach(toast);
+                    // What is waiting for action pops up, and so do the HR notifications the server marks with popup
+                    if (!quiet && toasts) arrivals.filter(item => item.action_status === 'pending' || item.popup === true).forEach(toast);
                     if (!more) quiet = false;
                     if (list && page === 1 && !listBusy
                         && !list.contains(document.activeElement)) loadList(1, true);

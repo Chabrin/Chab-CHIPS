@@ -268,6 +268,8 @@ class NotificationController extends Controller
             'stage' => $item->data['stage'] ?? null,
             'action_status' => $item->assignment_key ? ($item->resolved_at ? 'complete' : 'pending') : null,
             'action_label' => $item->assignment_key ? ($item->data['action_label'] ?? null) : null,
+            // HR updates pop up when they arrive too, not only the items waiting for action (see Notification::POPUP_TYPE_PREFIXES)
+            'popup' => Notification::popsUp($item->type),
         ];
     }
 
