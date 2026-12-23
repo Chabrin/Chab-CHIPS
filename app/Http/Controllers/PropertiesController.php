@@ -192,7 +192,8 @@ class PropertiesController extends Controller
             $unitTopologies = \App\Models\UnitTopology::orderBy('topology_name')->get();
             $unitCategories = \App\Models\UnitCategory::orderBy('category_name')->get();
 
-            return view('property.properties.details', compact('property', 'unitTopologies', 'unitCategories'));
+            $totalTenants = $property->leaseAgreements()->occupyingUnit()->distinct()->count('tenant_id');
+            return view('property.properties.details', compact('property', 'unitTopologies', 'unitCategories', 'totalTenants'));
         } catch (\Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error loading property details: ' . $e->getMessage());
@@ -209,7 +210,7 @@ class PropertiesController extends Controller
             $propertyId = Crypt::decrypt($encryptedId);
 
             $leases = LeaseAgreement::with(['tenant', 'unit'])
-                ->select(['id', 'ref_number', 'tenant_id', 'unit_id', 'date_start', 'date_end', 'service_charges_amount'])
+                ->select(['id', 'ref_number', 'tenant_id', 'unit_id', 'date_start', 'date_end', 'service_charges_amount', 'lease_status', 'current_status_id'])
                 ->where('property_id', $propertyId)
                 ->orderBy('date_start', 'desc')
                 ->get()
@@ -223,6 +224,11 @@ class PropertiesController extends Controller
                         'date_start' => $lease->date_start ? $lease->date_start->toDateString() : null,
                         'date_end' => $lease->date_end ? $lease->date_end->toDateString() : null,
                         'service_charges_amount' => $lease->service_charges_amount,
+                        'status' => match ($lease->lease_status) {
+                            'Vacating' => 'Vacated · settlement pending',
+                            'Terminated' => 'Terminated',
+                            default => $lease->lease_status ?: ((int) $lease->current_status_id === 1 ? 'Pending approval' : '—'),
+                        },
                     ];
                 });
 
@@ -242,12 +248,15 @@ class PropertiesController extends Controller
         try {
             $propertyId = Crypt::decrypt($encryptedId);
 
-            // Load leases for this property and derive tenants from tenant_id on leases.
-            // Use unique tenant_id to avoid duplicates if multiple leases exist for same tenant.
+            // An occupying lease takes priority if a former tenant has returned.
             $leases = LeaseAgreement::with(['tenant', 'unit'])
-                ->select(['id', 'tenant_id', 'unit_id', 'ref_number', 'date_start', 'date_end'])
+                ->select(['id', 'tenant_id', 'unit_id', 'ref_number', 'lease_status'])
                 ->where('property_id', $propertyId)
+                ->whereNotNull('tenant_id')
+                ->where(fn ($query) => $query->occupyingUnit()->orWhereIn('lease_status', ['Vacating', 'Terminated']))
+                ->orderByRaw("CASE WHEN lease_status IN ('Vacating', 'Terminated') THEN 1 ELSE 0 END")
                 ->orderBy('date_start', 'desc')
+                ->orderByDesc('id')
                 ->get();
 
             // Map unique tenants based on tenant_id
@@ -260,6 +269,7 @@ class PropertiesController extends Controller
                     'mobile_number' => $tenant->mobile_number ?? '-',
                     'national_id' => $tenant->national_id ?? '-',
                     'unit_name' => $lease->unit->unit_name ?? '-',
+                    'tenant_status' => in_array($lease->lease_status, ['Vacating', 'Terminated'], true) ? 'Moved out' : 'Active',
                     'lease_ref' => $lease->ref_number ?? '-',
                 ];
             })->values();

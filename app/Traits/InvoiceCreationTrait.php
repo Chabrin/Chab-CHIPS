@@ -62,7 +62,11 @@ trait InvoiceCreationTrait
         $routineCharge = in_array($invoiceableItem?->billing_code, [InvoiceBillingService::RENT_CODE, '2001'], true)
             || in_array(strtoupper((string) $invoiceableItem?->item_name), ['RENT', 'SERVICE CHARGE'], true);
         $scheduledCharge = !empty($data['scheduled_billing']) && $routineCharge;
-        $lease = LeaseAgreement::query()->when($scheduledCharge, fn ($query) => $query->lockForUpdate())->find($data['lease_id']);
+        $lease = LeaseAgreement::query()->when($routineCharge, fn ($query) => $query->lockForUpdate())->find($data['lease_id']);
+        if ($routineCharge && $lease?->date_end && in_array($lease->lease_status, ['Vacating', 'Terminated'], true)
+            && $data['returns_period'] > $lease->date_end->format('Y-m-01')) {
+            throw new \RuntimeException('Rent and service charges cannot be raised for a month after this lease ended.');
+        }
         if ($scheduledCharge
             && TenantExitReview::billingHoldQuery($data['returns_period'])?->where('lease_id', $data['lease_id'])->exists()) {
             throw new \RuntimeException('Rent or service charges for this lease are with Accounts in Tenant Exit Approvals.');

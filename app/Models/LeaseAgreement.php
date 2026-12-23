@@ -67,6 +67,13 @@ class LeaseAgreement extends Model
         });
     }
 
+    public function scopeOccupyingUnit($query)
+    {
+        return $query->whereIn('sys_pm_lease_agreements.current_status_id', [1, 5])
+            ->where(fn ($status) => $status->whereNull('sys_pm_lease_agreements.lease_status')
+                ->orWhereNotIn('sys_pm_lease_agreements.lease_status', ['Vacating', 'Terminated', 'Withdrawn', 'Cancelled']));
+    }
+
     /**
      * The service agreement linked directly on this lease, if any.
      */

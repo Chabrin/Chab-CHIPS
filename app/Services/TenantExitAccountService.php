@@ -7,6 +7,8 @@ use App\Models\Deposit;
 use App\Models\LeaseAgreement;
 use App\Models\TenantAccountTransaction;
 use App\Models\TenantExit;
+use App\Models\TempGeneratedInvoice;
+use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
@@ -16,6 +18,7 @@ class TenantExitAccountService
 {
     public const LEGACY_DEPOSIT_ITEMS = ['HOUSE DEPOSIT', 'ELECTRICITY DEPOSIT', 'WATER DEPOSIT'];
     public const DEPOSIT_ITEMS = ['SECURITY DEPOSIT', ...self::LEGACY_DEPOSIT_ITEMS];
+    public const ADVANCE_INVOICE_REVERSAL = 'tenant-exit-reversal';
 
     public function leaseId(TenantExit $exit): ?int
     {
@@ -39,6 +42,61 @@ class TenantExitAccountService
                     $lease->orWhere('lease_id', $leaseId);
                 }
             });
+    }
+
+    /** Reconcile whole months after the approved move-out while the caller holds the exit row lock. */
+    public function reconcileAdvanceInvoices(TenantExit $exit, User $user): array
+    {
+        $result = ['cancelled' => 0, 'blocked' => []];
+        if (!$exit->process_1_completed_at || !$exit->actual_exit_date || (int) $exit->current_status_id === 2) {
+            return $result;
+        }
+        $leaseId = $this->leaseId($exit);
+        if (!$leaseId) {
+            return $result;
+        }
+
+        $firstUnusedPeriod = $exit->actual_exit_date->copy()->startOfMonth()->addMonth()->toDateString();
+        if (Schema::hasTable('temp_generated_invoices')) {
+            TempGeneratedInvoice::where('lease_id', $leaseId)->where('pushed_to_main', false)
+                ->whereDate('returns_period', '>=', $firstUnusedPeriod)->delete();
+        }
+
+        $items = DB::table('sys_set_invoiceable_items')->pluck('item_name', 'id');
+        $invoices = DebtorInvoice::tenantInvoices()->where('lease_id', $leaseId)->where('tenant_id', $exit->tenant_id)
+            ->whereIn('current_status_id', [1, 6, 8, 9])
+            ->where(fn ($query) => $query->whereDate('returns_period', '>=', $firstUnusedPeriod)->orWhereNull('returns_period'))
+            ->orderBy('id')->lockForUpdate()->get();
+        $reversals = app(TenantReviewInvoiceService::class);
+        foreach ($invoices as $invoice) {
+            $invoice->item_name = $items[$invoice->item_type_id] ?? null;
+            if (!in_array(InvoiceBillingService::itemName($invoice), ['RENT', 'SERVICE CHARGE'], true)) {
+                continue;
+            }
+            if (!$invoice->returns_period) {
+                // Imported invoices can carry the billing month in their narration only.
+                if (!preg_match('/\bFOR\s+([a-z]+\s+\d{4})\b/i', $invoice->narration ?? '', $period)
+                    || !($month = strtotime('1 '.$period[1])) || date('Y-m-01', $month) < $firstUnusedPeriod) {
+                    continue;
+                }
+            }
+            unset($invoice->item_name);
+            $approvedReturn = Schema::hasTable('cb_returns_clients') && Schema::hasTable('cb_returns_summary')
+                && \App\Models\ReturnClient::where('invoice_id', $invoice->id)->whereHas('summary', fn ($summary) => $summary
+                    ->where(fn ($status) => $status->where('approved_status', 1)->orWhere('paid_status', 1)))->exists();
+            if (!$approvedReturn && $reversals->voidUnpaidInvoice($invoice, $user, self::ADVANCE_INVOICE_REVERSAL, 'Charge after approved move-out')) {
+                $result['cancelled']++;
+            } else {
+                $result['blocked'][] = $invoice->reference_number ?: $invoice->id;
+            }
+        }
+
+        return $result;
+    }
+
+    public function advanceInvoiceReviewMessage(array $references): string
+    {
+        return 'Accounts must reconcile advance invoices '.implode(', ', $references).' before settlement. Check payments, posted journals and approved landlord returns.';
     }
 
     public function lockArrearsInvoices(TenantExit $exit, ?int $leaseId): Collection

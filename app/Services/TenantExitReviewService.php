@@ -343,9 +343,13 @@ class TenantExitReviewService
             409, 'The unit or lease changed. Review the assignment before approving this vacancy.');
 
         $date = $review->vacated_on->toDateString();
-        $lease->update(['lease_status' => 'Vacating', 'date_end' => $date, 'open_ended' => false]);
+        $lease->update(['lease_status' => 'Vacating', 'current_status_id' => 2, 'date_end' => $date, 'open_ended' => false]);
         $unit->update(['occupancy_status_id' => 31]);
         $exit->update(['actual_exit_date' => $date, 'process_1_completed_at' => now(), 'updated_by' => $user->id]);
+        app(TenantExitAccountService::class)->reconcileAdvanceInvoices($exit, $user);
+        \App\Models\Client::withoutGlobalScopes()->whereKey($exit->tenant_id)
+            ->where('property_id', $exit->property_id)->where('unit_id', $exit->unit_id)
+            ->update(['unit_id' => null, 'property_id' => null]);
         TenantHistory::updateOrCreate(['exit_id' => $exit->id], [
             'tenant_id' => $exit->tenant_id, 'property_id' => $exit->property_id, 'unit_id' => $unit->id,
             'landlord_id' => $unit->client_id ?: DB::table('sys_pm_properties')->where('id', $exit->property_id)->value('client_id'),

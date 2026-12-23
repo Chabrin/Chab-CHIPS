@@ -216,11 +216,6 @@
                                         ->where('current_status_id', 5)
                                         ->filter(fn($l) => $l->open_ended || ($l->date_end && \Carbon\Carbon::parse($l->date_end)->endOfDay()->isFuture()))
                                         ->count();
-                                    $totalTenants      = $property->leaseAgreements
-                                        ->where('current_status_id', 5)
-                                        ->filter(fn($l) => $l->open_ended || ($l->date_end && \Carbon\Carbon::parse($l->date_end)->endOfDay()->isFuture()))
-                                        ->unique('tenant_id')
-                                        ->count();
                                     $expiringLeases    = $property->leaseAgreements
                                         ->where('current_status_id', 5)
                                         ->filter(function($l) use ($today, $threeMonthsLater) {
@@ -335,7 +330,7 @@
                                             <div class="ps-icon"><span class="material-symbols-outlined">group</span></div>
                                             <div class="ps-body">
                                                 <div class="ps-value">{{ $totalTenants }}</div>
-                                                <div class="ps-label">Total Tenants</div>
+                                            <div class="ps-label">Active Tenants</div>
                                             </div>
                                         </div>
                                     </div>
@@ -416,6 +411,7 @@
                                                     <th>Phone</th>
                                                     <th>ID Number</th>
                                                     <th>Unit</th>
+                                                    <th>Status</th>
                                                 </tr>
                                             </thead>
                                             <tbody></tbody>
@@ -444,6 +440,7 @@
                                                     <th>Unit</th>
                                                     <th>Start</th>
                                                     <th>End</th>
+                                                    <th>Status</th>
                                                     <th>Service Charges</th>
                                                     <th>Actions</th>
                                                 </tr>
@@ -1031,6 +1028,10 @@
                     }
                 },
                 {
+                    data: 'status',
+                    render: $.fn.dataTable.render.text()
+                },
+                {
                     data: 'service_charges_amount',
                     render: function(data) {
                         return data !== null && data !== undefined ? Number(data).toFixed(2) : '-';
@@ -1170,9 +1171,19 @@
                 },
                 {
                     data: 'unit_name'
+                },
+                {
+                    data: 'tenant_status',
+                    render: function(data, type) {
+                        if (type !== 'display') return data;
+                        return data === 'Active'
+                            ? '<span class="badge bg-success text-white">Active</span>'
+                            : '<span class="badge bg-secondary text-white">Moved out</span>';
+                    }
                 }
             ],
             order: [
+                [5, 'asc'],
                 [1, 'asc']
             ],
             initComplete: function() {

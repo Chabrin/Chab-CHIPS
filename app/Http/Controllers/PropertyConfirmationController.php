@@ -1069,6 +1069,12 @@ class PropertyConfirmationController extends Controller
             }
 
             $accounts = app(TenantExitAccountService::class);
+            if (($decision['action'] ?? 'close') === 'close') {
+                $billing = $accounts->reconcileAdvanceInvoices($exit, $actor);
+                if ($billing['blocked']) {
+                    return $accounts->advanceInvoiceReviewMessage($billing['blocked']);
+                }
+            }
             $leaseId = $accounts->leaseId($exit);
             $arrearsInvoices = $accounts->lockArrearsInvoices($exit, $leaseId);
             $calculated = $this->computeTenantExitSettlement($exit, (float) $settlement->other_deductions);
