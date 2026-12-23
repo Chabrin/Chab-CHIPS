@@ -52,15 +52,15 @@
                     <p class="mt-2">Routine billing for this lease is held from {{ $review->billing_hold_from->format('F Y') }}.</p>
                 <div class="table-responsive">
                     <table class="table table-sm">
-                        <thead><tr><th>Reference</th><th>Invoice</th><th>Total (KES)</th><th>Balance (KES)</th></tr></thead>
+                        <thead><tr><th>Reference</th><th>Invoice</th><th>Status</th><th>Total (KES)</th><th>Balance (KES)</th></tr></thead>
                         <tbody>
                             @forelse($invoices as $invoice)
                                 <tr>
                                     <td><a href="{{ route('invoices.tenant.items.show', Crypt::encryptString((string) $invoice->id)) }}">{{ $invoice->reference_number }}</a></td>
-                                    <td>{{ $invoice->narration }}</td><td>{{ number_format((float) $invoice->total_amount, 2) }}</td><td>{{ number_format((float) $invoice->current_balance, 2) }}</td>
+                                    <td>{{ $invoice->narration }}</td><td>{{ $invoice->status_name }}</td><td>{{ number_format((float) $invoice->total_amount, 2) }}</td><td>{{ number_format((float) $invoice->current_balance, 2) }}</td>
                                 </tr>
                             @empty
-                                <tr><td colspan="4" class="text-muted">No rent or service-charge invoices found for this lease in the affected billing periods.</td></tr>
+                                <tr><td colspan="5" class="text-muted">No rent or service-charge invoices found for this lease in the affected billing periods.</td></tr>
                             @endforelse
                         </tbody>
                     </table>

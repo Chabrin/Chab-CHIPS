@@ -136,6 +136,7 @@
         </div>
     </div>
     <p id="exitActionMessage" class="te-action-message d-none" role="status"></p>
+    <p id="advanceInvoiceWarning" class="alert alert-warning d-none" role="alert"></p>
     <div id="exitCaseActions" tabindex="-1"></div>
 
     {{-- ═══════════════════════════════════════════════════════════════ --}}
@@ -1222,6 +1223,7 @@ function resetExitWorkspace() {
     $('#otherDeductionsInput').val(0);
     $('#otherDeductionsNotes').val('');
     $('#settlementRefreshStatus').empty();
+    $('#advanceInvoiceWarning').empty().addClass('d-none');
     $('#settlDamage, #settlCleaning, #settlDepositAsRent').text('0.00');
     updateCurrentIntendedDate('');
     renderVacancyReview(null);
@@ -1426,7 +1428,7 @@ function loadTenantProfile(encId, exitId = null, message = '') {
             $('#settlFinalNotes').val(data.settlement.notes ?? '');
         }
         populateSettlementFigures(data);
-        if (er?.process_1_completed_at && Number(er.current_status_id) !== 2 && ![1, 5].includes(Number(data.settlement?.current_status_id))) {
+        if (er?.process_1_completed_at && Number(er.current_status_id) !== 2) {
             refreshSettlementFromServer(false);
         }
 
@@ -1788,6 +1790,11 @@ function refreshSettlementFromServer(showMessage = true) {
         if ($('#stateExitId').val() !== exitId) return;
         if (!data.success) {
             $status.text(data.message || 'Failed to refresh settlement.');
+            return;
+        }
+        $('#advanceInvoiceWarning').text(data.advance_invoice_warning || '').toggleClass('d-none', !data.advance_invoice_warning);
+        if (data.advance_invoices_cancelled > 0) {
+            loadTenantProfile($('#stateTenantEncId').val(), exitId, 'Advance invoices after the move-out were reversed.');
             return;
         }
         if (data.deposit_on_record !== undefined) $('#settlDepositOnRecord').text(parseFloat(data.deposit_on_record).toLocaleString('en',{minimumFractionDigits:2}));

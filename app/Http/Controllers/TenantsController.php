@@ -126,6 +126,7 @@ class TenantsController extends Controller
             // Find the active lease agreement for this unit
             $lease = LeaseAgreement::where('property_id', $propertyId)
                 ->where('unit_id', $unitId)
+                ->occupyingUnit()
                 ->where('current_status_id', 5) // Active lease
                 ->whereDate('date_start', '<=', now())
                 ->where(fn ($q) => $q->where('open_ended', true)->orWhereDate('date_end', '>=', now()))

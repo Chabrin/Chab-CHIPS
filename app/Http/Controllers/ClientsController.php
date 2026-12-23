@@ -512,14 +512,12 @@ class ClientsController extends Controller
             // at 1 (Pending) or 2 (Terminated-equivalent), never 5, and
             // 56,000+ have a null date_end — matches the current_status_id IN
             // (1, 5), no-date-filter convention established this session.
-            $activeLeases = DB::table('sys_pm_lease_agreements')
+            $activeLeases = LeaseAgreement::query()->occupyingUnit()
                 ->whereIn('property_id', $propertyIds)
-                ->whereIn('current_status_id', [1, 5])
                 ->count();
 
-            $totalTenants = DB::table('sys_pm_lease_agreements')
+            $totalTenants = LeaseAgreement::query()->occupyingUnit()
                 ->whereIn('property_id', $propertyIds)
-                ->whereIn('current_status_id', [1, 5])
                 ->distinct('tenant_id')
                 ->count('tenant_id');
 
@@ -1277,6 +1275,17 @@ class ClientsController extends Controller
                 ])
                 ->tenants()
                 ->where('property_id', $propertyId)
+                ->where(function ($assigned) {
+                    $assigned->whereHas('lease', fn ($lease) => $lease->occupyingUnit()
+                        ->whereColumn('sys_pm_lease_agreements.unit_id', 'sys_pm_clients.unit_id'))
+                        ->orWhereNotExists(function ($exits) {
+                            $exits->selectRaw('1')->from('cb_tenant_exits')
+                                ->whereColumn('cb_tenant_exits.tenant_id', 'sys_pm_clients.id')
+                                ->whereColumn('cb_tenant_exits.property_id', 'sys_pm_clients.property_id')
+                                ->whereColumn('cb_tenant_exits.unit_id', 'sys_pm_clients.unit_id')
+                                ->whereNotNull('cb_tenant_exits.process_1_completed_at');
+                        });
+                })
                 ->get()
                 ->map(function ($tenant) {
                     return [
@@ -1312,7 +1321,7 @@ class ClientsController extends Controller
             $propertyId = $request->property_id;
 
             $query = LeaseAgreement::with(['tenant', 'property', 'unit'])
-                ->select(['id', 'ref_number', 'tenant_id', 'property_id', 'unit_id', 'date_start', 'date_end', 'service_charges_amount', 'current_status_id'])
+                ->select(['id', 'ref_number', 'tenant_id', 'property_id', 'unit_id', 'date_start', 'date_end', 'service_charges_amount', 'current_status_id', 'lease_status'])
                 ->where('client_id', $clientId);
 
             if ($propertyId) {
@@ -1333,7 +1342,11 @@ class ClientsController extends Controller
                     'date_end' => $lease->date_end ? $lease->date_end->format('d-m-Y') : '-',
                     'service_charges_amount' => $lease->service_charges_amount,
                     'current_status_id' => $lease->current_status_id,
-                    'status' => $leaseStatusLabels[$lease->current_status_id] ?? 'Unknown',
+                    'status' => match ($lease->lease_status) {
+                        'Vacating' => 'Vacated · settlement pending',
+                        'Terminated' => 'Terminated',
+                        default => $leaseStatusLabels[$lease->current_status_id] ?? 'Unknown',
+                    },
                 ];
             });
 
@@ -1477,7 +1490,10 @@ class ClientsController extends Controller
                 ->leftJoin('cb_tenant_records', 'cb_tenant_records.id', '=', 'sys_pm_clients.id')
                 ->leftJoin('cb_tenant_exits', function ($join) {
                     $join->on('cb_tenant_exits.tenant_id', '=', 'sys_pm_clients.id')
-                         ->where('cb_tenant_exits.current_status_id', 2);
+                        ->where(fn ($exit) => $exit->where('cb_tenant_exits.current_status_id', 2)
+                            ->orWhereNotNull('cb_tenant_exits.process_1_completed_at'))
+                        ->whereNotExists(LeaseAgreement::query()->occupyingUnit()->selectRaw('1')
+                            ->whereColumn('sys_pm_lease_agreements.tenant_id', 'sys_pm_clients.id')->toBase());
                 })
                 ->select(
                     'sys_pm_clients.id',
@@ -1508,7 +1524,7 @@ class ClientsController extends Controller
             } elseif ($status === 'pending_unit') {
                 // Bulk-uploaded tenants whose row had no Unit Code — awaiting manual
                 // assignment via TenantsController::assignUnit().
-                $query->whereNull('sys_pm_clients.property_id');
+                $query->whereNull('sys_pm_clients.property_id')->whereNull('cb_tenant_exits.id');
             }
 
 

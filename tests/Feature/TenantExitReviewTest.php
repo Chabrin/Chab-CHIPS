@@ -50,8 +50,8 @@ class TenantExitReviewTest extends TestCase
             'sys_staff' => 'id integer primary key',
             'sys_set_zones' => 'id integer primary key, zone_manager_id integer',
             'sys_pm_properties' => 'id integer primary key, field_officer_id integer, zone_id integer, client_id integer, active integer default 1, property_name text, reference_number text',
-            'sys_pm_units' => 'id integer primary key, property_id integer, client_id integer, occupancy_status_id integer, rent_amount decimal, unit_code text, unit_name text',
-            'sys_pm_lease_agreements' => 'id integer primary key, property_id integer, unit_id integer, tenant_id integer, date_start text, date_end text, lease_status text, current_status_id integer, open_ended boolean',
+            'sys_pm_units' => 'id integer primary key, property_id integer, client_id integer, occupancy_status_id integer, rent_amount decimal, unit_code text, unit_name text, unit_number text',
+            'sys_pm_lease_agreements' => 'id integer primary key, property_id integer, unit_id integer, tenant_id integer, date_start text, date_end text, lease_status text, current_status_id integer, open_ended boolean, ref_number text, service_charges_amount decimal',
             'cb_tenant_exits' => 'id integer primary key, tenant_id integer, property_id integer, unit_id integer, current_status_id integer, exit_reason text, exit_notes text, vacate_type text, vacate_notice_date text, intended_exit_date text, actual_exit_date text, process_1_completed_at text, created_by integer, updated_by integer, finalised_by integer, finalised_at text, final_notes text, updated_at text, created_at text',
             'cb_tenant_exit_settlements' => 'id integer primary key, exit_id integer, tenant_id integer, deposit_on_record decimal, arrears_amount decimal, inspection_damage decimal, cleaning_cost decimal, deposit_as_rent_applied decimal, other_deductions decimal, other_deductions_notes text, settlement_balance decimal, settlement_type text, notes text, settled_by integer, settled_at text, current_status_id integer, approved_by integer, approved_at text, rejection_reason text, created_at text, updated_at text',
             'cb_tenant_exit_inspections' => 'id integer primary key, exit_id integer, damage_amount decimal, cleaning_cost decimal',
@@ -200,6 +200,76 @@ class TenantExitReviewTest extends TestCase
         $this->assertSame(2, $corrected->revision);
         $this->assertNull($corrected->accounts_resolved_at);
         $this->assertFalse(Unit::find(1)->isVacant());
+    }
+
+    public function test_november_vacancy_reverses_december_rent_and_releases_the_unit_before_settlement(): void
+    {
+        $this->seedArrearsInvoice(35000);
+        $this->seedArrearsInvoice(35000, 2);
+        $this->seedArrearsInvoice(12000, 3, 2);
+        DB::table('sys_pm_debtors_invoices')->where('id', 1)->update(['returns_period' => '2026-11-01']);
+        DB::table('sys_pm_debtors_invoices')->whereIn('id', [2, 3])->update([
+            'returns_period' => '2026-12-01', 'date_time' => '2026-11-28', 'narration' => 'RENT FOR December 2026',
+        ]);
+        DB::table('sys_pm_tenants_accounts_trans')->update(['dr_cr' => 'DR']);
+        DB::table('sys_pm_tenants_accounts_trans')->insert([
+            'tenant_id' => 10, 'property_id' => 1, 'unit_id' => 1, 'lease_id' => 1, 'invoice_id' => 1,
+            'current_status_id' => 1, 'pay_for' => 'RENT', 'credit_amount' => 8500, 'dr_cr' => 'CR',
+        ]);
+        DB::table('temp_generated_invoices')->insert(['id' => 1, 'lease_id' => 1, 'returns_period' => '2027-01-01']);
+        $this->actingAs(User::find(6));
+        Unit::withoutEvents(fn () => $this->postJson(route('tenant.exit.complete-vacate'), [
+            'exit_id' => 1, 'tenant_id' => 10, 'actual_exit_date' => '2026-11-30', 'keys_returned' => 'Yes',
+            'evidence' => 'Unit empty.', 'action' => 'direct_approve', 'director_reason' => 'Verified move-out.',
+        ])->assertOk());
+
+        $this->assertDatabaseHas('sys_pm_debtors_invoices', ['id' => 2, 'current_status_id' => 3, 'current_balance' => 0]);
+        $this->assertDatabaseHas('sys_pm_debtors_invoices', ['id' => 3, 'current_status_id' => 1, 'current_balance' => 12000]);
+        $this->assertDatabaseMissing('temp_generated_invoices', ['id' => 1]);
+        $this->assertDatabaseHas('sys_pm_clients', ['id' => 10, 'property_id' => null, 'unit_id' => null]);
+        $this->assertDatabaseHas('sys_pm_lease_agreements', ['id' => 1, 'lease_status' => 'Vacating', 'current_status_id' => 2]);
+        $this->getJson(route('property.properties.tenants', Crypt::encrypt(1)))->assertOk()
+            ->assertJsonPath('data.0.id', 10)->assertJsonPath('data.0.tenant_status', 'Moved out');
+        $this->getJson(route('units.tenants.vacant-units', ['property_id' => 1]))->assertOk()->assertJsonPath('results.0.id', 1);
+        // An already-approved case can have a legacy invoice from before advance-invoice reconciliation was installed.
+        $this->seedArrearsInvoice(9000, 4);
+        DB::table('sys_pm_debtors_invoices')->where('id', 4)->update(['narration' => 'SERVICE CHARGE FOR January 2027']);
+        DB::table('sys_pm_tenants_accounts_trans')->where('invoice_id', 4)->update(['dr_cr' => 'DR']);
+        $this->actingAs(User::find(4))->postJson(route('tenant.exit.settlement-preview'), ['exit_id' => 1])->assertOk()
+            ->assertJsonPath('arrears_amount', 26500)->assertJsonPath('advance_invoices_cancelled', 1);
+        $this->postJson(route('tenant.exit.settlement-preview'), ['exit_id' => 1])->assertOk()
+            ->assertJsonPath('arrears_amount', 26500)->assertJsonPath('advance_invoices_cancelled', 0);
+        $this->assertSame(1, DB::table('sys_pm_tenants_accounts_trans')->where('invoice_id', 2)->where('dr_cr', 'CR')->count());
+    }
+
+    public function test_property_tenants_prioritise_current_occupancy_over_past_leases(): void
+    {
+        $this->actingAs(User::find(6));
+        $url = route('property.properties.tenants', Crypt::encrypt(1));
+        DB::table('sys_pm_lease_agreements')->where('id', 1)->update(['lease_status' => 'Terminated', 'current_status_id' => 2]);
+        $this->getJson($url)->assertOk()->assertJsonPath('data.0.tenant_status', 'Moved out');
+        DB::table('sys_pm_lease_agreements')->insert(['id' => 2, 'tenant_id' => 10, 'property_id' => 1, 'unit_id' => 1,
+            'lease_status' => 'Active', 'date_start' => '2026-12-01', 'current_status_id' => 5, 'open_ended' => true]);
+        $this->getJson($url)->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.tenant_status', 'Active');
+    }
+
+    public function test_advance_rent_with_a_payment_stays_for_accounts_to_reconcile(): void
+    {
+        $this->seedArrearsInvoice(35000);
+        DB::table('sys_pm_debtors_invoices')->where('id', 1)->update([
+            'returns_period' => '2027-01-01', 'narration' => 'RENT FOR January 2027',
+            'current_balance' => 30000, 'current_status_id' => 8,
+        ]);
+        $this->actingAs(User::find(6));
+        Unit::withoutEvents(fn () => $this->postJson(route('tenant.exit.complete-vacate'), [
+            'exit_id' => 1, 'tenant_id' => 10, 'actual_exit_date' => '2026-12-05', 'keys_returned' => 'Yes',
+            'evidence' => 'Unit empty.', 'action' => 'direct_approve', 'director_reason' => 'Verified move-out.',
+        ])->assertOk());
+        $this->assertTrue(Unit::find(1)->isVacant());
+        $this->postJson(route('tenant.exit.settlement'), ['exit_id' => 1])->assertConflict()->assertJsonFragment([
+            'message' => 'Accounts must reconcile advance invoices RENT-1 before settlement. Check payments, posted journals and approved landlord returns.',
+        ]);
+        $this->assertDatabaseHas('sys_pm_debtors_invoices', ['id' => 1, 'current_status_id' => 8, 'current_balance' => 30000]);
     }
 
     public function test_exit_details_autosave_updates_only_the_open_record(): void

@@ -261,8 +261,12 @@ class TenantExitController extends Controller
                 ->findOrFail($tenantId);
 
             // ── Statement ────────────────────────────────────────────────────
+            $reversedAdvanceInvoices = TenantAccountTransaction::where('tenant_id', $tenantId)
+                ->where('entry_ref', 'like', \App\Services\TenantExitAccountService::ADVANCE_INVOICE_REVERSAL.':%')
+                ->whereNotNull('invoice_id')->select('invoice_id');
             $transactions = TenantAccountTransaction::where('tenant_id', $tenantId)
                 ->where('current_status_id', 1)
+                ->where(fn ($entries) => $entries->whereNull('invoice_id')->orWhereNotIn('invoice_id', $reversedAdvanceInvoices))
                 ->orderBy('date_time', 'asc')
                 ->orderBy('id', 'asc')
                 ->get();
@@ -1555,14 +1559,24 @@ class TenantExitController extends Controller
             'exit_id' => 'required|integer|exists:cb_tenant_exits,id',
             'other_deductions' => 'nullable|numeric|min:0',
         ]);
+        $reviews = app(TenantExitReviewService::class);
+        $user = $request->user();
+        abort_unless($reviews->canViewCase(TenantExit::findOrFail($validated['exit_id']), $user), 403);
 
         try {
-            $exit = TenantExit::with('inspection')->findOrFail($validated['exit_id']);
-            $otherDeductions = (float) ($validated['other_deductions'] ?? 0);
+            return DB::transaction(function () use ($validated, $reviews, $user) {
+                $exit = TenantExit::with('inspection')->lockForUpdate()->findOrFail($validated['exit_id']);
+                $accounts = app(\App\Services\TenantExitAccountService::class);
+                $billing = $reviews->canReconcile($user) || $reviews->canPrepare($exit, $user)
+                    ? $accounts->reconcileAdvanceInvoices($exit, $user) : ['cancelled' => 0, 'blocked' => []];
 
-            $result = $this->computeTenantExitSettlement($exit, $otherDeductions);
-
-            return response()->json(array_merge(['success' => true], $result));
+                return response()->json([
+                    'success' => true,
+                    'advance_invoices_cancelled' => $billing['cancelled'],
+                    'advance_invoice_warning' => $billing['blocked'] ? $accounts->advanceInvoiceReviewMessage($billing['blocked']) : null,
+                    ...$this->computeTenantExitSettlement($exit, (float) ($validated['other_deductions'] ?? 0)),
+                ]);
+            });
         } catch (\Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('TenantExit: getSettlementPreview — ' . $e->getMessage());
@@ -1605,6 +1619,12 @@ class TenantExitController extends Controller
                 }
                 if ($reason = $reviews->settlementBlock($exit)) {
                     return response()->json(['success' => false, 'message' => $reason], 409);
+                }
+
+                $accounts = app(\App\Services\TenantExitAccountService::class);
+                $billing = $accounts->reconcileAdvanceInvoices($exit, $request->user());
+                if ($billing['blocked']) {
+                    return response()->json(['success' => false, 'message' => $accounts->advanceInvoiceReviewMessage($billing['blocked'])], 409);
                 }
 
                 // A Pending or already-Approved settlement blocks a new submission (idempotency —
