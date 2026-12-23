@@ -8,6 +8,26 @@ use Illuminate\Support\Facades\DB;
 
 class ReturnTenantExitSnapshotService
 {
+    /** SQL for invoice alias i. Compare the billed month, even when the invoice was posted early. */
+    public static function eligiblePeriodSql(string $itemExpression): string
+    {
+        // Older installations without exit history still use the invoice status rules.
+        if (!\Illuminate\Support\Facades\Schema::hasTable('cb_tenant_history')) {
+            return 'TRUE';
+        }
+
+        $cutoff = InvoiceBillingService::RENT_EXIT_CUTOFF_DAY;
+        return "NOT EXISTS (
+            SELECT 1 FROM cb_tenant_history h
+            LEFT JOIN sys_pm_lease_agreements outgoing ON outgoing.id = i.lease_id
+            WHERE h.property_id = i.property_id AND h.unit_id = i.unit_id AND h.tenant_id = i.tenant_id
+              AND UPPER(TRIM({$itemExpression})) IN ('RENT', 'RENT CURRENT', 'RENT ARREARS', 'SERVICE CHARGE', 'SERVICE CHARGES')
+              AND h.exit_date::date < date_trunc('month', i.returns_period::date)::date
+                  + CASE WHEN UPPER(TRIM({$itemExpression})) IN ('RENT', 'RENT CURRENT', 'RENT ARREARS') THEN {$cutoff} ELSE 0 END
+              AND (outgoing.date_start IS NULL OR outgoing.date_start::date <= h.exit_date)
+        )";
+    }
+
     /** Capture occupancy and former-tenant invoice amounts when the property return is generated. */
     public function capture(ReturnSummary $return): array
     {
@@ -49,6 +69,7 @@ class ReturnTenantExitSnapshotService
         $openInvoices = DB::table('sys_pm_debtors_invoices as i')
             ->join('sys_pm_lease_agreements as l', 'l.id', '=', 'i.lease_id')
             ->leftJoin('sys_set_invoiceable_items as item', 'item.id', '=', 'i.item_type_id')
+            ->whereRaw(self::eligiblePeriodSql("COALESCE(item.item_name, NULLIF(i.return_type_id, ''), split_part(i.narration, ' FOR ', 1))"))
             ->where('i.property_id', $propertyId)->whereIn('i.unit_id', $unitIds)
             ->whereIn('i.tenant_id', $exits->pluck('tenant_id')->unique())
             ->where('i.debtor_type_id', '2')->whereIn('i.current_status_id', [1, 8])->where('i.current_balance', '>', 0)

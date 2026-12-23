@@ -202,6 +202,34 @@ class TenantExitReviewTest extends TestCase
         $this->assertFalse(Unit::find(1)->isVacant());
     }
 
+    public static function rentExitDates(): array
+    {
+        return [['2026-12-01', 3], ['2026-12-10', 3], ['2026-12-11', 1], ['2026-12-31', 1]];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('rentExitDates')]
+    public function test_rent_cutoff_uses_actual_move_out_and_billing_month(string $date, int $expected): void
+    {
+        $this->travelTo(\Illuminate\Support\Carbon::parse('2027-01-02'));
+        foreach ([1 => 'RENT FOR December 2026', 2 => 'SERVICE CHARGE FOR December 2026', 3 => 'RENT FOR January 2027'] as $id => $label) {
+            $this->seedArrearsInvoice(35000, $id);
+            DB::table('sys_pm_debtors_invoices')->where('id', $id)->update([
+                'returns_period' => $id === 3 ? null : '2026-12-01', 'date_time' => '2026-11-28', 'narration' => $label,
+            ]);
+        }
+        DB::table('sys_pm_tenants_accounts_trans')->update(['dr_cr' => 'DR']);
+        DB::table('temp_generated_invoices')->insert(['id' => 1, 'lease_id' => 1, 'returns_period' => '2026-12-01']);
+        $this->actingAs(User::find(6));
+        Unit::withoutEvents(fn () => $this->postJson(route('tenant.exit.complete-vacate'), [
+            'exit_id' => 1, 'tenant_id' => 10, 'actual_exit_date' => $date, 'keys_returned' => 'Yes',
+            'evidence' => 'Unit empty.', 'action' => 'direct_approve', 'director_reason' => 'Verified move-out.',
+        ])->assertOk());
+        $this->assertDatabaseCount('temp_generated_invoices', $expected === 3 ? 0 : 1);
+        $this->assertDatabaseHas('sys_pm_debtors_invoices', ['id' => 1, 'current_status_id' => $expected]);
+        $this->assertDatabaseHas('sys_pm_debtors_invoices', ['id' => 2, 'current_status_id' => 1]);
+        $this->assertDatabaseHas('sys_pm_debtors_invoices', ['id' => 3, 'current_status_id' => 3]);
+    }
+
     public function test_november_vacancy_reverses_december_rent_and_releases_the_unit_before_settlement(): void
     {
         $this->seedArrearsInvoice(35000);

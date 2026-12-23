@@ -14,6 +14,15 @@ namespace App\Services;
 class InvoiceBillingService
 {
     const RENT_CODE = '0024';
+    public const RENT_EXIT_CUTOFF_DAY = 10;
+
+    public static function firstExcludedPeriod(\DateTimeInterface $moveOut, bool $rent): string
+    {
+        $date = \Carbon\CarbonImmutable::instance($moveOut);
+        return $rent && $date->day <= self::RENT_EXIT_CUTOFF_DAY
+            ? $date->format('Y-m-01')
+            : $date->startOfMonth()->addMonth()->toDateString();
+    }
     const VAT_RATE = 16;
 
     /**

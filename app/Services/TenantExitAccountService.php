@@ -44,7 +44,7 @@ class TenantExitAccountService
             });
     }
 
-    /** Reconcile whole months after the approved move-out while the caller holds the exit row lock. */
+    /** Reconcile advance charges while the caller holds the approved exit row lock. */
     public function reconcileAdvanceInvoices(TenantExit $exit, User $user): array
     {
         $result = ['cancelled' => 0, 'blocked' => []];
@@ -56,7 +56,8 @@ class TenantExitAccountService
             return $result;
         }
 
-        $firstUnusedPeriod = $exit->actual_exit_date->copy()->startOfMonth()->addMonth()->toDateString();
+        $firstUnusedPeriod = InvoiceBillingService::firstExcludedPeriod($exit->actual_exit_date, true);
+        $serviceCutoff = InvoiceBillingService::firstExcludedPeriod($exit->actual_exit_date, false);
         if (Schema::hasTable('temp_generated_invoices')) {
             TempGeneratedInvoice::where('lease_id', $leaseId)->where('pushed_to_main', false)
                 ->whereDate('returns_period', '>=', $firstUnusedPeriod)->delete();
@@ -70,15 +71,19 @@ class TenantExitAccountService
         $reversals = app(TenantReviewInvoiceService::class);
         foreach ($invoices as $invoice) {
             $invoice->item_name = $items[$invoice->item_type_id] ?? null;
-            if (!in_array(InvoiceBillingService::itemName($invoice), ['RENT', 'SERVICE CHARGE'], true)) {
+            $item = InvoiceBillingService::itemName($invoice);
+            if (!in_array($item, ['RENT', 'RENT CURRENT', 'RENT ARREARS', 'SERVICE CHARGE', 'SERVICE CHARGES'], true)) {
                 continue;
             }
+            $cutoff = str_starts_with($item, 'RENT') ? $firstUnusedPeriod : $serviceCutoff;
             if (!$invoice->returns_period) {
                 // Imported invoices can carry the billing month in their narration only.
                 if (!preg_match('/\bFOR\s+([a-z]+\s+\d{4})\b/i', $invoice->narration ?? '', $period)
-                    || !($month = strtotime('1 '.$period[1])) || date('Y-m-01', $month) < $firstUnusedPeriod) {
+                    || !($month = strtotime('1 '.$period[1])) || date('Y-m-01', $month) < $cutoff) {
                     continue;
                 }
+            } elseif (substr((string) $invoice->returns_period, 0, 10) < $cutoff) {
+                continue;
             }
             unset($invoice->item_name);
             $approvedReturn = Schema::hasTable('cb_returns_clients') && Schema::hasTable('cb_returns_summary')
