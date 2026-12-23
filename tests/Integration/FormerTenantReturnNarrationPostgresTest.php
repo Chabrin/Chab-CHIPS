@@ -17,6 +17,42 @@ class FormerTenantReturnNarrationPostgresTest extends TestCase
 {
     use PostgresReturnFixtures;
 
+    public function test_december_return_excludes_rent_after_november_exit_even_if_invoice_remains_open(): void
+    {
+        DB::statement('CREATE TEMP TABLE cb_tenant_history (property_id bigint, unit_id bigint, tenant_id bigint, exit_date date) ON COMMIT DROP');
+        DB::statement('CREATE TEMP TABLE sys_pm_lease_agreements (id bigint, date_start date) ON COMMIT DROP');
+        DB::table('cb_tenant_history')->insert(['property_id' => 2, 'unit_id' => 2, 'tenant_id' => 10, 'exit_date' => '2026-11-30']);
+        DB::table('sys_pm_lease_agreements')->insert([['id' => 2, 'date_start' => '2026-01-01'], ['id' => 3, 'date_start' => '2026-12-01']]);
+        $invoices = DB::table('sys_pm_debtors_invoices');
+        $invoices->where('id', 3)->update(['total_amount' => 35000, 'current_balance' => 35000]);
+        $generator = new class {
+            use ReturnsRentLinesTrait;
+            public function run(): int
+            {
+                $this->insertRentLines('202612', '2026-12-01', '05-Dec-2026', 100, 1, 'December', 2026, 2);
+                return $this->countApprovedInvoices('2026-12-01', 2);
+            }
+        };
+        $this->assertSame(0, $generator->run());
+        $this->assertSame(0, DB::table('cb_returns_clients')->where('property_id', 2)->count());
+        DB::table('cb_tenant_history')->update(['exit_date' => '2026-12-10']);
+        $this->assertSame(0, $generator->run());
+        $this->assertSame(0, DB::table('cb_returns_clients')->where('property_id', 2)->count());
+        DB::table('cb_tenant_history')->update(['exit_date' => '2026-12-11']);
+        $this->assertSame(1, $generator->run());
+        $this->assertSame('RENT CURRENT', DB::table('cb_returns_clients')->where('invoice_id', 3)->value('entry_type'));
+        DB::table('cb_returns_clients')->where('invoice_id', 3)->delete();
+        DB::table('cb_tenant_history')->update(['exit_date' => '2026-11-30']);
+        $invoice = (array) $invoices->first();
+        $invoices->insert(array_replace($invoice, ['id' => 4, 'lease_id' => 3, 'reference_number' => 'NEW']));
+        $invoices->insert(array_replace($invoice, ['id' => 5, 'returns_period' => '2026-11-01', 'current_balance' => 0, 'reference_number' => 'OLD']));
+        DB::table('cb_returns_clients')->insert(['invoice_id' => 5, 'property_id' => 2, 'return_period' => 202611,
+            'return_code' => 'R1202611LAN-OLDP2', 'dr_cr' => 'CR', 'net_amount' => 8500]);
+        $this->assertSame(1, $generator->run());
+        $this->assertSame([4 => 'RENT CURRENT', 5 => 'RENT ARREARS'], DB::table('cb_returns_clients')
+            ->where('property_id', 2)->where('return_period', 202612)->orderBy('invoice_id')->pluck('entry_type', 'invoice_id')->all());
+    }
+
     public static function occupancy(): array
     {
         return ['relet' => [true, 'Incoming tenant'], 'vacant' => [false, '[VACANT]'],

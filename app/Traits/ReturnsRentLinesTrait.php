@@ -3,6 +3,7 @@
 namespace App\Traits;
 
 use App\Services\InvoiceBillingService;
+use App\Services\ReturnTenantExitSnapshotService;
 use App\Services\UtilityReturnsService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -115,6 +116,7 @@ trait ReturnsRentLinesTrait
             ? "i.returns_period::date <= {$month} AND {$paidSome}"
             : "(i.returns_period::date = {$month} OR (i.returns_period::date < {$month} AND {$paidSome}))";
 
+        $eligiblePeriod = ReturnTenantExitSnapshotService::eligiblePeriodSql($itemName);
         $invoiceWhere = "
             i.debtor_type_id = '2'
             AND i.current_status_id IN (" . InvoiceBillingService::RETURNABLE_STATUSES . ")
@@ -125,6 +127,7 @@ trait ReturnsRentLinesTrait
             AND NOT EXISTS (SELECT 1 FROM sys_pm_deposits dep WHERE dep.invoice_id = i.id::text AND dep.held_by = 'Company')
             AND {$prefilter}
             AND {$wanted}
+            AND {$eligiblePeriod}
             {$propertyFilter}
         ";
         // Commission is worked out on the rent after its inclusive VAT, as on the invoice (rent of a VAT-able unit). On a
@@ -295,9 +298,12 @@ trait ReturnsRentLinesTrait
             $bindings[] = $propertyId;
         }
 
+        $eligiblePeriod = ReturnTenantExitSnapshotService::eligiblePeriodSql("COALESCE(it.item_name, NULLIF(i.return_type_id, ''), split_part(i.narration, ' FOR ', 1))");
         return DB::selectOne("
             SELECT COUNT(*) as cnt FROM sys_pm_debtors_invoices i
+            LEFT JOIN sys_set_invoiceable_items it ON it.id = i.item_type_id
             WHERE i.returns_period::date = ?::date
+              AND {$eligiblePeriod}
               AND i.current_status_id IN (" . InvoiceBillingService::RETURNABLE_STATUSES . ")
               AND i.debtor_type_id = '2'
               AND i.property_id IS NOT NULL

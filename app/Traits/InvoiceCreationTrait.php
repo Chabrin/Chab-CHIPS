@@ -59,13 +59,14 @@ trait InvoiceCreationTrait
         $property = Property::find($data['property_id']);
         $unit = Unit::find($data['unit_id']);
         $invoiceableItem = InvoiceableItem::find($data['item_type_id']);
-        $routineCharge = in_array($invoiceableItem?->billing_code, [InvoiceBillingService::RENT_CODE, '2001'], true)
-            || in_array(strtoupper((string) $invoiceableItem?->item_name), ['RENT', 'SERVICE CHARGE'], true);
+        $itemName = strtoupper(trim((string) $invoiceableItem?->item_name));
+        $rent = $invoiceableItem?->billing_code === InvoiceBillingService::RENT_CODE || $itemName === 'RENT';
+        $routineCharge = $rent || $invoiceableItem?->billing_code === '2001' || in_array($itemName, ['SERVICE CHARGE', 'SERVICE CHARGES'], true);
         $scheduledCharge = !empty($data['scheduled_billing']) && $routineCharge;
         $lease = LeaseAgreement::query()->when($routineCharge, fn ($query) => $query->lockForUpdate())->find($data['lease_id']);
         if ($routineCharge && $lease?->date_end && in_array($lease->lease_status, ['Vacating', 'Terminated'], true)
-            && $data['returns_period'] > $lease->date_end->format('Y-m-01')) {
-            throw new \RuntimeException('Rent and service charges cannot be raised for a month after this lease ended.');
+            && $data['returns_period'] >= InvoiceBillingService::firstExcludedPeriod($lease->date_end, $rent)) {
+            throw new \RuntimeException('This billing month is excluded by the lease move-out date. Check the billing period.');
         }
         if ($scheduledCharge
             && TenantExitReview::billingHoldQuery($data['returns_period'])?->where('lease_id', $data['lease_id'])->exists()) {
