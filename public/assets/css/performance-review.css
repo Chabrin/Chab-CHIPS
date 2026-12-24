@@ -103,6 +103,9 @@
 .pr-metric { border: 1px solid var(--pr-line); border-radius: .6rem; padding: .55rem .8rem; background: #fff; height: 100%; }
 .pr-metric .pr-metric-label { font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; color: var(--pr-muted); font-weight: 600; }
 .pr-metric .pr-metric-value { font-weight: 700; color: var(--pr-ink); }
+/* A criterion measured by a system figure, under its name on the review */
+.pr-measure { margin-top: .45rem; padding: .35rem .6rem; border: 1px solid var(--pr-line); border-radius: .5rem; background: #f8fafc; font-size: .8125rem; }
+.pr-measure .pr-measure-label { font-weight: 600; color: var(--pr-ink); }
 .pr-flag-good { border-left: 4px solid var(--pr-green); } .pr-flag-watch { border-left: 4px solid #e0a100; } .pr-flag-concern { border-left: 4px solid #d6433b; } .pr-flag-none { border-left: 4px solid #c9d1dc; }
 
 /* ── what was discussed, and who was there ─────────────────────────── */

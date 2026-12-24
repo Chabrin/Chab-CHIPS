@@ -69,6 +69,42 @@
         return html + '</select>';
     }
 
+    // Shares a total out among weights in proportion to what they have: in hundredths of a percent, the largest fractions getting
+    // the leftover ones, so the results add up to the total exactly and none drops below 0.01. The same rule the server uses
+    // (PerformanceWeights), so the form can show what will happen before it happens. Takes and returns a list in the same order.
+    function shareWeights(weights, total) {
+        var count = (weights || []).length;
+        if (!count) {
+            return [];
+        }
+        var floorEach = 1;
+        var cents = Math.round(total * 100);
+        if (cents < floorEach * count) {
+            cents = floorEach * count;
+        }
+        var values = weights.map(function (weight) { return Math.max(0, Number(weight) || 0); });
+        var sum = values.reduce(function (a, b) { return a + b; }, 0);
+        var exact = values.map(function (value) { return sum > 0 ? value / sum * cents : cents / count; });
+        var given = exact.map(function (value) { return Math.max(floorEach, Math.floor(value)); });
+        var left = cents - given.reduce(function (a, b) { return a + b; }, 0);
+        var order = exact.map(function (value, index) { return index; }).sort(function (a, b) {
+            return (exact[b] - Math.floor(exact[b])) - (exact[a] - Math.floor(exact[a])) || a - b;
+        });
+        for (var i = 0; left > 0; i++) {
+            given[order[i % count]]++;
+            left--;
+        }
+        while (left < 0) {
+            var largest = given.indexOf(Math.max.apply(null, given));
+            if (given[largest] <= floorEach) {
+                break;
+            }
+            given[largest]--;
+            left++;
+        }
+        return given.map(function (value) { return value / 100; });
+    }
+
     // One row of the My Review, Team Reviews and All Reviews lists. mode: 'my', 'team' or 'all'; url: where the review opens
     function listRowHtml(row, mode, url) {
         var cells = '';
@@ -100,6 +136,6 @@
     root.PerformanceReview = {
         MIN: MIN, MAX: MAX,
         escapeHtml: escapeHtml, statusBadge: statusBadge, scoreOf: scoreOf, isComplete: isComplete, formatScore: formatScore,
-        ratingSelect: ratingSelect, listRowHtml: listRowHtml, listBodyHtml: listBodyHtml
+        ratingSelect: ratingSelect, listRowHtml: listRowHtml, listBodyHtml: listBodyHtml, shareWeights: shareWeights
     };
 })(typeof window !== 'undefined' ? window : this);

@@ -19,7 +19,7 @@ class PerformanceReviewPresenter
 {
     private const ACTIONS = ['self', 'self_on_behalf', 'skip_self', 'supervisor', 'hr', 'return', 'reassign', 'correct'];
 
-    public function __construct(private PerformanceAccess $access, private PerformanceMetrics $metrics, private PerformanceMeetingPresenter $meetings) {}
+    public function __construct(private PerformanceAccess $access, private PerformanceMetrics $metrics, private PerformanceMeasures $measures, private PerformanceMeetingPresenter $meetings) {}
 
     public function show(User $viewer, PerformanceReview $review): array
     {
@@ -93,6 +93,13 @@ class PerformanceReviewPresenter
         $out['scores']['supervisor'] = PerformanceScorer::score($items, 'supervisor');
         $out['supervisor'] = $review->supervisor?->full_names;
         $out['metrics'] = $this->metricsFor($review);
+        // Beside each measured criterion: the system's figure, the target and the rating it suggests (the reviewer decides)
+        $measures = $out['metrics']['measures'] ?? [];
+        foreach ($out['items'] as $index => $row) {
+            if (isset($measures[$row['id']])) {
+                $out['items'][$index]['measure'] = $measures[$row['id']];
+            }
+        }
 
         if ($role === PerformanceAccess::ROLE_HR) {
             $out['scores']['hr'] = PerformanceScorer::score($items, 'hr');
@@ -156,12 +163,23 @@ class PerformanceReviewPresenter
         }
 
         try {
-            return $this->metrics->forReview($review);
+            $records = $this->metrics->forReview($review);
         } catch (\Throwable $exception) {
             report($exception);
 
             return null;
         }
+
+        try {
+            $measures = $this->measures->forReview($review);
+            if ($measures !== []) {
+                $records['measures'] = $measures;
+            }
+        } catch (\Throwable $exception) {
+            report($exception);
+        }
+
+        return $records;
     }
 
     /** The people HR may hand a review to: holders of the position the staff member reports to who can log in. */

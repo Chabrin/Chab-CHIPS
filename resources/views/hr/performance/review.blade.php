@@ -97,6 +97,22 @@
             return '<div class="pr-score' + (label === 'Final score' ? ' is-final' : '') + '"><div class="pr-score-label">' + esc(label) + '</div><div class="pr-score-value" data-score="' + esc(label) + '">' + esc(PR.formatScore(score)) + '</div></div>';
         }
 
+        // A criterion measured by a system figure: the figure, its target and the rating it suggests. The reviewer still decides.
+        function measureHtml(item) {
+            const measure = item.measure;
+            if (!measure || review.role === 'subject') return '';
+            if (measure.value === null || measure.value === undefined) {
+                return '<div class="pr-measure pr-flag-none"><span class="pr-measure-label">' + esc(measure.label) + '</span>: no data' + (measure.note ? '<div class="pr-hint">' + esc(measure.note) + '</div>' : '') + '</div>';
+            }
+            const canUse = measure.suggested !== null && measure.suggested !== undefined && (can('supervisor') || can('hr') || can('correct'));
+            return '<div class="pr-measure pr-flag-' + esc(measure.flag || 'none') + '">'
+                + '<div><span class="pr-measure-label">' + esc(measure.label) + '</span> <strong>' + esc(measure.display) + '</strong> <span class="pr-hint">target ' + esc(measure.target_display) + '</span></div>'
+                + (measure.note ? '<div class="pr-hint">' + esc(measure.note) + '</div>' : '')
+                + '<div class="pr-hint">Suggested rating <strong>' + esc(measure.suggested) + '</strong>'
+                + (canUse ? ' <button type="button" class="btn btn-link btn-sm p-0 align-baseline pr-use-suggestion" data-item="' + esc(item.id) + '" data-value="' + esc(measure.suggested) + '">Use ' + esc(measure.suggested) + '</button>' : '')
+                + '. Any rating can be given.</div></div>';
+        }
+
         function metricsHtml() {
             const metrics = review.metrics;
             if (review.role === 'subject' || !metrics || !metrics.items || !metrics.items.length) return '';
@@ -207,7 +223,7 @@
             let rows = review.items.map(function(item) {
                 return '<tr data-item="' + item.id + '"><td><div class="fw-semibold">' + esc(item.name) + '</div>'
                     + (item.description ? '<div class="pr-hint">' + esc(item.description) + '</div>' : '')
-                    + '<div class="pr-weight">Weight ' + esc(item.weight) + '</div></td>'
+                    + '<div class="pr-weight">Weight ' + esc(item.weight) + '</div>' + measureHtml(item) + '</td>'
                     + cols.map(function(who) { return '<td>' + cell(item, who) + '</td>'; }).join('') + '</tr>';
             }).join('');
             if (!rows) rows = '<tr><td colspan="' + (cols.length + 1) + '" class="text-center text-muted">This review has no criteria.</td></tr>';
@@ -301,6 +317,17 @@
         }
 
         $(document).on('change', '#prCriteria .pr-rating', function() { recompute($(this).attr('data-who')); });
+
+        // "Use 8" puts the suggested rating in the box being edited; nothing is saved until the reviewer presses a button
+        $(document).on('click', '.pr-use-suggestion', function() {
+            const $button = $(this);
+            ['supervisor', 'hr'].some(function(who) {
+                const $box = $('#prCriteria select.pr-rating[data-who="' + who + '"][data-item="' + $button.attr('data-item') + '"]:not(:disabled)');
+                if (!$box.length) return false;
+                $box.val($button.attr('data-value')).trigger('change');
+                return true;
+            });
+        });
 
         $(document).on('click', '.pr-act', function() {
             const act = $(this).attr('data-act');

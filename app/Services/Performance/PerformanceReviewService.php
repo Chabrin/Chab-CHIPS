@@ -23,6 +23,7 @@ class PerformanceReviewService
     public function __construct(
         private PerformanceAccess $access,
         private PerformanceMetrics $metrics,
+        private PerformanceMeasures $measures,
         private PerformanceNotifications $notifications,
         private PerformanceMeetingService $meetings,
     ) {}
@@ -273,12 +274,24 @@ class PerformanceReviewService
     private function records(PerformanceReview $review): ?array
     {
         try {
-            return $this->metrics->forReview($review);
+            $records = $this->metrics->forReview($review);
         } catch (\Throwable $exception) {
             report($exception);
 
             return null;
         }
+
+        // The figures behind measured criteria are kept with the records. A fault in them never spoils the records or the rating.
+        try {
+            $measures = $this->measures->forReview($review);
+            if ($measures !== []) {
+                $records['measures'] = $measures;
+            }
+        } catch (\Throwable $exception) {
+            report($exception);
+        }
+
+        return $records;
     }
 
     /** Keeps the records as they were when the rating was given, for the history. */

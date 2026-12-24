@@ -912,6 +912,10 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::get('/ajax/hr/performance/kpis', [\App\Http\Controllers\PerformanceKpiController::class, 'list'])->name('ajax.performance.kpis.list');
     Route::post('/ajax/hr/performance/kpis', [\App\Http\Controllers\PerformanceKpiController::class, 'store'])->name('ajax.performance.kpis.store');
     Route::post('/ajax/hr/performance/kpis/copy', [\App\Http\Controllers\PerformanceKpiController::class, 'copy'])->name('ajax.performance.kpis.copy');
+    Route::post('/ajax/hr/performance/kpis/switch-on-starters', [\App\Http\Controllers\PerformanceKpiController::class, 'switchOnStarters'])->name('ajax.performance.kpis.switch_on_starters');
+    Route::get('/ajax/hr/performance/kpis/library', [\App\Http\Controllers\PerformanceKpiController::class, 'library'])->name('ajax.performance.kpis.library');
+    Route::get('/ajax/hr/performance/kpis/preview', [\App\Http\Controllers\PerformanceKpiController::class, 'preview'])->name('ajax.performance.kpis.preview');
+    Route::post('/ajax/hr/performance/kpis/balance', [\App\Http\Controllers\PerformanceKpiController::class, 'balance'])->name('ajax.performance.kpis.balance');
     Route::post('/ajax/hr/performance/kpis/{id}', [\App\Http\Controllers\PerformanceKpiController::class, 'update'])->whereNumber('id')->name('ajax.performance.kpis.update');
     Route::post('/ajax/hr/performance/kpis/{id}/toggle', [\App\Http\Controllers\PerformanceKpiController::class, 'toggle'])->whereNumber('id')->name('ajax.performance.kpis.toggle');
     Route::delete('/ajax/hr/performance/kpis/{id}', [\App\Http\Controllers\PerformanceKpiController::class, 'destroy'])->whereNumber('id')->name('ajax.performance.kpis.destroy');

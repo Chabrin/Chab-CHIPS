@@ -171,6 +171,8 @@ class PerformanceCycleService
                     'description' => $kpi->description,
                     'weight' => $kpi->weight,
                     'sort_order' => $kpi->sort_order,
+                    'measure_key' => $kpi->measure_key,
+                    'target_value' => $kpi->measure_key ? $kpi->target_value : null,
                 ]);
             }
 
