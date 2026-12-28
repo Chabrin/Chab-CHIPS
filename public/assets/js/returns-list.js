@@ -50,7 +50,12 @@ window.ReturnsList = (function () {
     function actionsHtml(row, processed) {
         const prefix = processed ? '/processed/returns/' : '/returns/';
         const url = prefix + encodeURIComponent(row.encrypted_id) + '/details';
+        if (processed) return '<a class="btn btn-outline-primary btn-sm text-nowrap" href="' + url + '">' +
+            (row.group === 'merged' ? 'View merged return' : 'View return') + '<span class="visually-hidden"> ' + escape(row.return_code) + '</span></a>';
         return '<a href="' + url + '">View<span class="visually-hidden"> return ' + escape(row.return_code) + '</span></a>';
+    }
+    function expandLabel(row, open, processed) {
+        return processed ? (open ? 'Hide properties' : 'Properties (' + (row.children || []).length + ')') : (open ? '−' : '+');
     }
     function childrenHtml(row, processed = false) {
         const extraHeaders = processed ? '' : '<th>Units</th><th>Approval progress</th>';
@@ -83,7 +88,7 @@ window.ReturnsList = (function () {
             data: [], pageLength: 50, orderCellsTop: true, order: [[2, 'asc']],
             language: { emptyTable: 'No returns found for this period.', zeroRecords: 'No returns match these filters.' },
             columns: [
-                { data: null, orderable: false, searchable: false, render: (d, t, row) => row.group === 'merged' ? '<button type="button" class="btn btn-outline-primary btn-sm return-expand" data-return-expand aria-expanded="false" aria-label="Expand properties for ' + escape(row.return_code) + '">+</button>' : '' },
+                { data: null, orderable: false, searchable: false, render: (d, t, row) => row.group === 'merged' ? '<button type="button" class="btn btn-outline-primary btn-sm return-expand text-nowrap" data-return-expand aria-expanded="false" aria-label="Expand properties for ' + escape(row.return_code) + '">' + expandLabel(row, false, processed) + '</button>' : '' },
                 { data: null, orderable: false, searchable: false, render: (d, t, r, meta) => meta.row + 1 },
                 { data: 'client_name', render: (d, t, row) => t === 'display' ? escape(d) + '<small class="return-subtext text-muted">' + escape(row.return_code) + '</small>' : d + ' ' + row.return_code },
                 { data: 'property_name', render: (d, t, row) => t === 'display' ? escape(d || 'Property links need review') + (row.is_component ? '<small class="return-subtext text-muted">' + escape(row.membership_note || 'Included in merged return') + '</small>' : '') : d },
@@ -113,15 +118,15 @@ window.ReturnsList = (function () {
             table.rows({ page: 'current' }).every(function () {
                 const row = this.data();
                 if (row.group === 'merged' && expanded.has(row.id)) {
-                    this.child(childrenHtml(row, processed)).show(); $(this.node()).find('[data-return-expand]').attr('aria-expanded', 'true').html('&minus;');
+                    this.child(childrenHtml(row, processed)).show(); $(this.node()).find('[data-return-expand]').attr('aria-expanded', 'true').attr('aria-label', 'Hide properties for ' + row.return_code).text(expandLabel(row, true, processed));
                 }
             });
         }
         table.on('draw', refresh);
         $('#returns-table tbody').on('click', '[data-return-expand]', function () {
             const row = table.row($(this).closest('tr')), data = row.data();
-            if (row.child.isShown()) { row.child.hide(); expanded.delete(data.id); $(this).attr('aria-expanded', 'false').text('+'); }
-            else { row.child(childrenHtml(data, processed)).show(); expanded.add(data.id); $(this).attr('aria-expanded', 'true').html('&minus;'); }
+            if (row.child.isShown()) { row.child.hide(); expanded.delete(data.id); $(this).attr('aria-expanded', 'false').attr('aria-label', 'Expand properties for ' + data.return_code).text(expandLabel(data, false, processed)); }
+            else { row.child(childrenHtml(data, processed)).show(); expanded.add(data.id); $(this).attr('aria-expanded', 'true').attr('aria-label', 'Hide properties for ' + data.return_code).text(expandLabel(data, true, processed)); }
         });
         function showGroup(group) {
             activeGroup = group;
@@ -131,7 +136,7 @@ window.ReturnsList = (function () {
             });
             $('#returns_panel').attr('aria-labelledby', group === 'merged' ? 'merged_returns_tab' : 'individual_returns_tab');
             const description = processed
-                ? { individual: 'Processed returns for individual properties.', merged: 'Expand a merged return to see its component properties.' }
+                ? { individual: 'Processed returns for individual properties.', merged: 'Select Properties to view individual property returns, or View merged return for the complete statement.' }
                 : { individual: 'Individual returns awaiting approval or payment.', merged: 'One combined return per row. Expand a row to review each property and its approval progress.' };
             $('#returns_view_help').text(description[group]);
             table.clear(); table.rows.add(records.filter(row => row.group === group)); table.draw(); table.columns.adjust();
@@ -189,5 +194,5 @@ window.ReturnsList = (function () {
         });
         $('#search_btn').on('click', loadData); loadData();
     }
-    return { init, matchesStatus, matchesLevel, matchesRow, totals, drafts, statusHtml, childrenHtml };
+    return { init, matchesStatus, matchesLevel, matchesRow, totals, drafts, statusHtml, childrenHtml, expandLabel, actionsHtml };
 })();

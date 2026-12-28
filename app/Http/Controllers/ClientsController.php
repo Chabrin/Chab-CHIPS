@@ -1151,6 +1151,8 @@ class ClientsController extends Controller
             $clientId = $request->client_id;
 
             $canEdit = Auth::user()->hasPermission('update_units');
+            $canReviewRent = Auth::user()->hasPermission('create_lease_escalations');
+            $unitChangesInstalled = \App\Models\UnitChange::installed();
 
             $query = Unit::with(['property', 'zone', 'activeLeaseAgreement'])
                 ->select([
@@ -1189,7 +1191,7 @@ class ClientsController extends Controller
             $leasesByUnit = LeaseAgreement::whereIn('unit_id', $unitIds)
                 ->whereIn('current_status_id', [1, 5, 2, 28, 29])
                 ->orderBy('date_start', 'desc')
-                ->get(['id', 'unit_id', 'tenant_id', 'ref_number', 'date_start', 'date_end', 'current_status_id'])
+                ->get(['id', 'unit_id', 'tenant_id', 'ref_number', 'date_start', 'date_end', 'current_status_id', 'lease_status'])
                 ->groupBy('unit_id');
 
             // withAll(): plain Client::whereIn()/eager-loaded tenant relations get
@@ -1201,7 +1203,7 @@ class ClientsController extends Controller
 
             $leaseStatusLabels = [1 => 'Pending Approval', 5 => 'Active', 2 => 'Renewed', 28 => 'Terminated', 29 => 'Withdrawn'];
 
-            $units = $units->map(function ($unit) use ($canEdit, $leasesByUnit, $tenantNames, $leaseStatusLabels) {
+            $units = $units->map(function ($unit) use ($canEdit, $canReviewRent, $unitChangesInstalled, $leasesByUnit, $tenantNames, $leaseStatusLabels) {
                 $tenants = ($leasesByUnit->get($unit->id) ?? collect())->map(function ($lease) use ($tenantNames, $leaseStatusLabels) {
                     return [
                         'encrypted_id' => Crypt::encrypt($lease->id),
@@ -1215,6 +1217,11 @@ class ClientsController extends Controller
                     ];
                 })->values();
 
+                $reserved = $unitChangesInstalled && in_array((string) $unit->unit_type_id, ['2', '3'], true);
+                $vacating = ($leasesByUnit->get($unit->id) ?? collect())->contains(fn ($lease) =>
+                    in_array((int) $lease->current_status_id, [1, 5], true) && $lease->lease_status === 'Vacating');
+                $payableAction = $reserved ? 'reserved' : ($vacating ? 'vacating' : ($unit->activeLeaseAgreement ? 'rent_review' : 'edit'));
+
                 return [
                     'id' => $unit->id,
                     'encrypted_id' => Crypt::encrypt($unit->id),
@@ -1225,8 +1232,10 @@ class ClientsController extends Controller
                     'rent_amount' => $unit->rent_amount ? number_format($unit->rent_amount, 2) : '0.00',
                     'property' => $unit->property->property_name ?? '-',
                     'zone' => $unit->zone->zone_name ?? '-',
-                    'occupancy_status' => $unit->activeLeaseAgreement ? 'Occupied' : 'Vacant',
-                    'can_edit' => $canEdit,
+                    'occupancy_status' => $reserved ? ((string) $unit->unit_type_id === '2' ? "Owner's Account" : 'Caretaker') : ($vacating ? 'Vacating' : ($unit->activeLeaseAgreement ? 'Occupied' : 'Vacant')),
+                    'can_edit' => $canEdit && $unit->property !== null,
+                    'payable_action' => $payableAction,
+                    'can_review_rent' => $canReviewRent && $unit->property !== null,
                     'tenants' => $tenants,
                     // Raw values for pre-filling the edit modal
                     'unit_name_raw' => $unit->unit_name,
