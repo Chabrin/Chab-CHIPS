@@ -161,7 +161,7 @@ class ReturnThresholdOverridePostgresTest extends TestCase
         $steps = $this->service->workflow->current('override')['steps'];
         $this->assertSame(['Zone Manager', 'Property Manager', 'Internal Auditor', 'Assistant Auditor'], array_column($steps, 'label'));
         $this->assertSame($steps, $this->service->workflow->current('rent')['steps']);
-        $this->assertSame('Return Override', UnitChange::LABELS['override']);
+        $this->assertSame('Threshold Override', UnitChange::LABELS['override']);
     }
 
     public function test_releasing_a_withheld_rent_changes_nothing_until_the_last_approval(): void
@@ -382,20 +382,20 @@ class ReturnThresholdOverridePostgresTest extends TestCase
         };
         $c = $this->ask(1, 'release');
         $show = $render($controller->show($request, $c->id));
-        $this->assertStringContainsString('Return Override', $show);
+        $this->assertStringContainsString('Threshold Override', $show);
         $this->assertStringContainsString('Pay this rent', $show);
         $this->assertStringContainsString('Director agreed with the landlord', $show);
         $this->assertStringContainsString('Decision history', $show);
         $all = $render($controller->index($request));
         $this->assertStringContainsString($c->reference(), $all);
         $register = $render($controller->index($request, 'override'));
-        $this->assertStringContainsString('Return Override', $register);
+        $this->assertStringContainsString('Threshold Override', $register);
         $this->assertStringContainsString('Decision asked', $register);
-        $this->assertStringNotContainsString('New Return Override', $register);
+        $this->assertStringNotContainsString('New Threshold Override', $register);
         foreach (['create', 'store'] as $method) {
             try {
                 $controller->$method($method === 'create' ? $request : Request::create('/x', 'POST'), 'override');
-                $this->fail('A return override has no create form');
+                $this->fail('A threshold override has no create form');
             } catch (HttpException $e) {
                 $this->assertSame(404, $e->getStatusCode());
             }
@@ -405,7 +405,7 @@ class ReturnThresholdOverridePostgresTest extends TestCase
             'unitVersions' => $versions, 'version' => (object) ['number' => 1, 'id' => 1, 'steps' => [['label' => 'Field Officer'], ['label' => 'Zone Manager', 'role_id' => 2]]],
             'history' => collect(), 'roles' => $this->service->workflow->roles(), 'unitReviewers' => [], 'unitHistory' => collect(), 'canManageWorkflows' => true]);
         $html = $render($setup);
-        $this->assertStringContainsString('Return Override', $html);
+        $this->assertStringContainsString('Threshold Override', $html);
         $this->assertStringContainsString('regenerates the return to apply it', $html);
     }
 }

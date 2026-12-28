@@ -14,7 +14,7 @@ class UnitChangeWorkflow
         'rent' => ['Zone Manager', 'Property Manager', 'Internal Auditor', 'Assistant Auditor'],
         'status' => ['Zone Manager', 'Property Manager', 'Internal Auditor', 'Assistant Auditor'],
         'claim' => ['Assistant Auditor', 'Internal Auditor', 'Assistant Auditor'],
-        // A return override starts with the field officer, then follows the same route as a rent review.
+        // A threshold override starts with the field officer, then follows the same route as a rent review.
         'override' => ['Zone Manager', 'Property Manager', 'Internal Auditor', 'Assistant Auditor'],
     ];
 

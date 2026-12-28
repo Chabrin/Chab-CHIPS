@@ -13,7 +13,7 @@
     @include('property.unit-changes.messages')
     @php
         $title = $labels[$kind] ?? 'Unit Change Approvals';
-        // A return override is asked for on the return itself, so its register has no create button.
+        // A threshold override is asked for on the return itself, so its register has no create button.
         $create = $create && $kind !== 'override';
         $createLabel = $kind && $kind !== 'override' ? \App\Models\UnitChange::createLabel($kind) : null;
         $descriptions = [
@@ -34,7 +34,7 @@
         };
         $filtered = count(array_filter($filters, fn($value) => filled($value))) > 0;
         $state = $filters['state'] ?? '';
-        $name = ['rent'=>'rent reviews','movement'=>'tenant movements','claim'=>'wrong code claims','status'=>'owner or caretaker requests','override'=>'return overrides',''=>'requests'][$kind];
+        $name = ['rent'=>'rent reviews','movement'=>'tenant movements','claim'=>'wrong code claims','status'=>'owner or caretaker requests','override'=>'threshold overrides',''=>'requests'][$kind];
     @endphp
     <div class="uc-head">
         <div class="uc-title">

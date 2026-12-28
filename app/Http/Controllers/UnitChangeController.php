@@ -56,7 +56,7 @@ class UnitChangeController extends Controller
 
     public function create(Request $request, string $kind)
     {
-        // A return override is asked for on the return itself, not from this form.
+        // A threshold override is asked for on the return itself, not from this form.
         abort_if($kind === 'override', 404);
         $actor = $request->user();
         abort_unless($this->workflow->hasPage($actor), 403);

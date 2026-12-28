@@ -15,7 +15,7 @@ use Illuminate\Support\Facades\Schema;
 class UnitChangeEffects
 {
     /**
-     * @param ReturnThresholdOverrideService $overrides saves a return override at its last approval
+     * @param ReturnThresholdOverrideService $overrides saves a threshold override at its last approval
      */
     public function __construct(private ReturnThresholdOverrideService $overrides) {}
 
@@ -172,7 +172,7 @@ class UnitChangeEffects
 
     public function apply(UnitChange $change, int $actor): array
     {
-        // A return override is not about the unit: its last approval only saves the override for the next generation.
+        // A threshold override is not about the unit: its last approval only saves the override for the next generation.
         if ($change->kind === ReturnThresholdOverrideService::KIND) {
             return $this->overrides->apply($change, $actor);
         }

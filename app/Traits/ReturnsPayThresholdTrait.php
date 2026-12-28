@@ -54,7 +54,7 @@ trait ReturnsPayThresholdTrait
             $bindings[] = $propertyId;
         }
 
-        // An approved override (Approval Setup > Return Override) replaces the 85% decision of its rent line, in either
+        // An approved override (Approval Setup > Threshold Override) replaces the 85% decision of its rent line, in either
         // direction. The line keeps the real percentage; the reason on the line says it was overridden.
         $hasOverrides = \Illuminate\Support\Facades\Schema::hasTable('cb_returns_threshold_overrides');
         // Read the open overrides before the UPDATE, so only the ones it can have used are marked as applied afterwards.

@@ -22,7 +22,7 @@ class UnitChangeMenuSeeder extends Seeder
             $approvals = DB::table('cb_modules')->where('module_name', 'Approval Control')->sole()->id;
             $this->grantAccess($this->registerMenu($approvals, UnitChange::PAGE, 'Unit Change Approvals'), $ids);
             foreach (UnitChange::LABELS as $kind => $name) {
-                // A return override is asked for on the return and decided in Unit Change Approvals: it has no menu of its own.
+                // A threshold override is asked for on the return and decided in Unit Change Approvals: it has no menu of its own.
                 if ($kind === 'override') {
                     continue;
                 }

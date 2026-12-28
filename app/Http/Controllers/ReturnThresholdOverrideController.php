@@ -41,7 +41,7 @@ class ReturnThresholdOverrideController extends Controller
     }
 
     /**
-     * Ask for an override of one rent line. The request goes to the first approver of the Return Override flow.
+     * Ask for an override of one rent line. The request goes to the first approver of the Threshold Override flow.
      */
     public function store(Request $request, $lineId) {
         $data = $request->validate(['direction' => 'required|in:release,withhold', 'reason' => 'required|string|min:5|max:1500']);

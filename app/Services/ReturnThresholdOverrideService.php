@@ -98,7 +98,7 @@ class ReturnThresholdOverrideService
      */
     public function prepareRequest(User $actor, int $lineId, string $direction, string $reason): array {
         if (! $this->installed()) {
-            Check::fail('Return overrides are not set up yet. Run the database migrations first.');
+            Check::fail('Threshold overrides are not set up yet. Run the database migrations first.');
         }
         $reason = trim($reason);
         if (! in_array($direction, [self::RELEASE, self::WITHHOLD], true)) {
