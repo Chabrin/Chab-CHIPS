@@ -251,6 +251,27 @@ class ReturnThresholdOverridePostgresTest extends TestCase
         $this->assertSame('pending', UnitChange::find($second->id)->state);
     }
 
+    public function test_a_director_can_capture_an_override_when_the_zone_has_no_zone_manager(): void
+    {
+        DB::table('sys_set_zones')->where('id', 9)->update(['zone_manager_id' => null]);
+
+        // The field officer's request cannot be routed, so it is refused and nothing is saved
+        $this->refuses(fn () => $this->ask(1, 'release', 1), 'No eligible Zone Manager');
+        $this->assertSame(0, UnitChange::where('kind', 'override')->count());
+
+        // A Director can capture it, because a Director can also confirm it directly
+        $change = $this->ask(1, 'release', 6);
+        $this->assertSame([6, 'pending'], [$change->creator_id, $change->state]);
+        $this->assertSame('completed', $this->decide($change, 6, 'direct')->state);
+        $this->assertSame(6, (int) DB::table('cb_returns_threshold_overrides')->value('approved_by'));
+
+        // With direct approval switched off in Approval Setup nobody can stand in, so the request is refused again
+        DB::table('unit_change_versions')->insert(['kind' => 'override', 'version' => 2, 'direct' => false,
+            'steps' => json_encode($this->service->workflow->current('override')['steps']), 'author_id' => 6, 'created_at' => now()]);
+        $this->refuses(fn () => $this->ask(2, 'withhold', 6), 'No eligible Zone Manager');
+        $this->assertSame(1, UnitChange::where('kind', 'override')->count());
+    }
+
     public function test_requests_that_do_not_fit_the_line_are_refused(): void
     {
         $this->refuses(fn () => $this->ask(1, 'withhold'), 'already held back');

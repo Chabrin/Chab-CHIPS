@@ -93,7 +93,8 @@ class UnitChangeService
             $c->fill(['state' => 'pending', 'step' => 0, 'property_id' => $details['property_id'], 'unit_id' => $details['unit_id'],
                 'effective_on' => $date, 'details' => $details])->save();
             $this->record($c, $actor->id, 'submitted', $details['reason'], ['details' => $details]);
-            $this->notify($c, $actor->id);
+            // A Director can confirm the request directly, so a first approver that nobody holds yet must not stop it being asked for
+            $this->notify($c, $actor->id, $this->workflow->direct($actor, (bool) $c->direct, $kind));
 
             return $c;
         }, 3);
@@ -273,10 +274,21 @@ class UnitChangeService
             'actor_id' => $actor, 'action' => $action, 'notes' => $notes, 'created_at' => now(), 'snapshot' => $snapshot ? json_encode($snapshot) : null]);
     }
 
-    private function notify(UnitChange $c, int $actor): void
+    /**
+     * Tell the people who now have to act on the request: the eligible approvers of the current step, or the creator
+     * once it is no longer waiting for approval.
+     *
+     * @param UnitChange $c
+     * @param int $actor the user who caused the change
+     * @param bool $directorStandsIn when true, a pending request whose step has no eligible approver is left without a notification instead of being refused
+     */
+    private function notify(UnitChange $c, int $actor, bool $directorStandsIn = false): void
     {
         $pending = $c->state === 'pending';
         $users = $pending ? $this->workflow->eligible($c, $c->step) : collect([$c->creator_id]);
+        if ($users->isEmpty() && $pending && $directorStandsIn) {
+            return;
+        }
         if ($users->isEmpty()) {
             Check::fail('No eligible '.$c->steps[$c->step]['label'].' is assigned. Check the zone, role, access and Approval Setup.');
         }
