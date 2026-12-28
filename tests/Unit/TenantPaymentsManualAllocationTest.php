@@ -7,6 +7,7 @@ use App\Models\DebtorInvoice;
 use App\Models\TenantPayment;
 use App\Models\TenantPaymentAllocation;
 use App\Services\PaymentAllocationService;
+use App\Services\PaymentRecallService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -30,7 +31,7 @@ class TenantPaymentsManualAllocationTest extends TestCase
         $service = Mockery::mock(PaymentAllocationService::class);
         $service->shouldReceive('manualAllocate')->once()->with(77, 5)->andReturn(['success' => true, 'result' => ['allocated' => true, 'amount' => 1500.0, 'invoice_status' => 9]]);
 
-        $response = (new TenantPaymentsController($service))->allocatePayment(Request::create('/x', 'POST', ['invoice_id' => 5]), encrypt(77));
+        $response = (new TenantPaymentsController($service, app(PaymentRecallService::class)))->allocatePayment(Request::create('/x', 'POST', ['invoice_id' => 5]), encrypt(77));
         $body = $response->getData(true);
 
         $this->assertSame(200, $response->getStatusCode());
@@ -44,7 +45,7 @@ class TenantPaymentsManualAllocationTest extends TestCase
         $service = Mockery::mock(PaymentAllocationService::class);
         $service->shouldReceive('manualAllocate')->once()->andReturn(['success' => false, 'result' => ['allocated' => false, 'amount' => 0.0, 'invoice_status' => null]]);
 
-        $response = (new TenantPaymentsController($service))->allocatePayment(Request::create('/x', 'POST', ['invoice_id' => 5]), encrypt(77));
+        $response = (new TenantPaymentsController($service, app(PaymentRecallService::class)))->allocatePayment(Request::create('/x', 'POST', ['invoice_id' => 5]), encrypt(77));
 
         $this->assertSame(422, $response->getStatusCode());
         $this->assertFalse($response->getData(true)['success']);
@@ -55,7 +56,7 @@ class TenantPaymentsManualAllocationTest extends TestCase
         $service = Mockery::mock(PaymentAllocationService::class);
         $service->shouldReceive('manualAllocate')->once()->andThrow(new \RuntimeException('GL journal failed'));
 
-        $response = (new TenantPaymentsController($service))->allocatePayment(Request::create('/x', 'POST', ['invoice_id' => 5]), encrypt(77));
+        $response = (new TenantPaymentsController($service, app(PaymentRecallService::class)))->allocatePayment(Request::create('/x', 'POST', ['invoice_id' => 5]), encrypt(77));
 
         $this->assertSame(500, $response->getStatusCode());
         $this->assertFalse($response->getData(true)['success']);
@@ -96,7 +97,7 @@ class TenantPaymentsManualAllocationTest extends TestCase
         $service = Mockery::mock(PaymentAllocationService::class);
         $service->shouldNotReceive('manualAllocate');
 
-        $response = (new TenantPaymentsController($service))->deleteAllocation(123);
+        $response = (new TenantPaymentsController($service, app(PaymentRecallService::class)))->deleteAllocation(123);
 
         $this->assertSame(422, $response->getStatusCode());
         $this->assertFalse($response->getData(true)['success']);

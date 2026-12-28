@@ -25,7 +25,7 @@ class TenantPaymentsAllocatedReportTest extends TestCase
             payment_date date, amount numeric, reference text, receipt_number text, narration text)");
         DB::statement("CREATE TABLE {$prefix}sys_pm_tenants_payments_invoices (id integer PRIMARY KEY, property_id integer,
             payment_id integer, invoice_id integer, date_time timestamp, amount_allocated numeric)");
-        DB::statement("CREATE TABLE {$prefix}sys_pm_debtors_invoices (id integer PRIMARY KEY, property_id integer, narration text, return_type_id text)");
+        DB::statement("CREATE TABLE {$prefix}sys_pm_debtors_invoices (id integer PRIMARY KEY, property_id integer, reference_number text, narration text, return_type_id text)");
         (require database_path('migrations/2026_11_13_120000_create_bank_statement_tables.php'))->up();
 
         DB::table('sys_pm_properties')->insert(['id' => 1, 'property_name' => 'Test Property', 'active' => 1]);
@@ -52,9 +52,9 @@ class TenantPaymentsAllocatedReportTest extends TestCase
         DB::table('cb_coop_statement_lines')->insert(['upload_id' => 1, 'row_no' => 4, 'payment_id' => 4, 'match_status' => 'Paid']);
 
         DB::table('sys_pm_debtors_invoices')->insert([
-            ['id' => 1, 'property_id' => 1, 'narration' => 'November rent', 'return_type_id' => 'RENT'],
-            ['id' => 2, 'property_id' => 1, 'narration' => 'October rent arrears', 'return_type_id' => 'RENT'],
-            ['id' => 3, 'property_id' => 2, 'narration' => 'Arrears at another property', 'return_type_id' => 'RENT'],
+            ['id' => 1, 'property_id' => 1, 'reference_number' => 'INV-1', 'narration' => 'November rent', 'return_type_id' => 'RENT'],
+            ['id' => 2, 'property_id' => 1, 'reference_number' => 'INV-2', 'narration' => 'October rent arrears', 'return_type_id' => 'RENT'],
+            ['id' => 3, 'property_id' => 2, 'reference_number' => 'INV-3', 'narration' => 'Arrears at another property', 'return_type_id' => 'RENT'],
         ]);
 
         foreach ([1 => [15000, '2026-11-18'], 2 => [4000, '2026-11-30'], 3 => [999, '2026-11-18'], 4 => [800, '2026-10-31']] as $paymentId => [$amount, $paymentDate]) {
@@ -88,6 +88,8 @@ class TenantPaymentsAllocatedReportTest extends TestCase
         $this->assertSame(['500.00', '15,000.00', '15,000.00', '4,000.00', '4,000.00'], array_column($payments, 'trans_amount'));
         $this->assertSame(['-', 'Co-operative Bank', 'Co-operative Bank', 'Equity Bank', 'Equity Bank'], array_column($payments, 'payment_channel'));
         $this->assertSame(['01-11-2026', '18-11-2026', '18-11-2026', '30-11-2026', '30-11-2026'], array_column($payments, 'payment_date'));
+        $this->assertSame(['-', 'INV-1', 'INV-2', 'INV-1', 'INV-1'], array_column($payments, 'invoice_ref'));
+        $this->assertSame([], array_filter(array_column($payments, 'recall_url')));
         $this->assertSame('Tenant One Updated', $payments[1]['tenant_name']);
         $this->assertSame('RCT-2026-00001 · BANK-1', $payments[1]['trans_remarks']);
         $this->assertSame('27-11-2026 12:06', $payments[1]['date_time']);

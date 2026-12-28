@@ -77,7 +77,7 @@
                     <div class="col-sm-5 col-lg-4">
                         <label for="payment_search" class="form-label mb-1">Search within results</label>
                         <input type="search" class="form-control form-control-sm" id="payment_search"
-                               placeholder="Tenant, narration, channel or remarks" aria-controls="payments-table">
+                               placeholder="Tenant, narration, invoice or remarks" aria-controls="payments-table">
                     </div>
                 </div>
 
@@ -89,11 +89,15 @@
                                 <th scope="col">Payment date</th>
                                 <th scope="col">Tenant</th>
                                 <th scope="col">Narration</th>
+                                <th scope="col">Invoice</th>
                                 <th scope="col" class="text-end">Allocated amount</th>
                                 <th scope="col" class="text-end">Transaction amount</th>
                                 <th scope="col">Payment mode</th>
                                 <th scope="col">Channel</th>
                                 <th scope="col">Remarks</th>
+                                @permission('recall_tenant_payments')
+                                <th scope="col">Action</th>
+                                @endpermission
                             </tr>
                         </thead>
                         <tbody></tbody>
@@ -177,6 +181,7 @@
                 },
                 { data: 'tenant_name', render: text },
                 { data: 'narration', render: text },
+                { data: 'invoice_ref', render: text },
                 {
                     data: { _: 'amount', sort: 'amount_raw', type: 'amount_raw' },
                     className: 'text-end text-nowrap'
@@ -188,6 +193,14 @@
                 { data: 'payment_mode', render: text },
                 { data: 'payment_channel', render: text },
                 { data: 'trans_remarks', render: text }
+                @permission('recall_tenant_payments')
+                , {
+                    data: 'recall_url',
+                    orderable: false,
+                    searchable: false,
+                    render: url => url ? $('<a class="btn btn-outline-danger btn-sm">Recall</a>').attr('href', url).prop('outerHTML') : ''
+                }
+                @endpermission
             ],
             layout: { topEnd: null },
             order: [[1, 'asc']],

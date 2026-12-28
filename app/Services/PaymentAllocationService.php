@@ -7,6 +7,7 @@ use RuntimeException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use App\Traits\GlPostingTrait;
 use App\Traits\PaymentAllocationTrait;
 use App\Traits\ReturnThresholdTrait;
@@ -259,10 +260,13 @@ class PaymentAllocationService
             return $results;
         }
 
+        // A payment recalled from an invoice is not put back on it by this run; choosing it by hand still can
+        $held = $this->recalledInvoiceIds((int) $payment->id);
+
         // Pass 0 — money aimed at one invoice (the payment carries its invoice_id) goes there first, as in the old
         // system. Only untagged money follows the order below: oldest month first, bills before rent.
         if (!empty($payment->invoice_id)) {
-            $tagged = $this->getUnsettledInvoices((int) $payment->lease_id)->where('id', (int) $payment->invoice_id);
+            $tagged = $this->openInvoices((int) $payment->lease_id, $held)->where('id', (int) $payment->invoice_id);
             [$remaining, $results] = $this->allocateToInvoices($tagged, $payment, $remaining, $results);
             if ($remaining <= 0) return $results;
         }
@@ -271,7 +275,7 @@ class PaymentAllocationService
         $previousLease = $this->checkTenantMovement($payment->lease_id);
         if ($previousLease) {
             [$remaining, $results] = $this->allocateToInvoices(
-                $this->getUnsettledInvoices($previousLease->lease_id),
+                $this->openInvoices((int) $previousLease->lease_id, $held),
                 $payment,
                 $remaining,
                 $results
@@ -281,7 +285,7 @@ class PaymentAllocationService
 
         // Pass 2 — current lease
         [$remaining, $results] = $this->allocateToInvoices(
-            $this->getUnsettledInvoices($payment->lease_id),
+            $this->openInvoices((int) $payment->lease_id, $held),
             $payment,
             $remaining,
             $results
@@ -291,7 +295,7 @@ class PaymentAllocationService
         // Pass 3 — linked leases (adjacent units under one tenancy; stub until schema is extended)
         foreach ($this->getLinkedLeases($payment->lease_id) as $linked) {
             [$remaining, $results] = $this->allocateToInvoices(
-                $this->getUnsettledInvoices($linked->id),
+                $this->openInvoices((int) $linked->id, $held),
                 $payment,
                 $remaining,
                 $results
@@ -300,6 +304,30 @@ class PaymentAllocationService
         }
 
         return $results;
+    }
+
+    /**
+     * The invoices this payment was recalled from.
+     *
+     * @param int $paymentId
+     * @return array<int, int>
+     */
+    private function recalledInvoiceIds(int $paymentId): array {
+        if (!Schema::hasTable('cb_payment_recalls')) {
+            return [];
+        }
+
+        return DB::table('cb_payment_recalls')->where('payment_id', $paymentId)->pluck('invoice_id')->map(fn ($id) => (int) $id)->all();
+    }
+
+    /**
+     * A lease's unsettled invoices in allocation order, less the ones the payment may not go back on.
+     *
+     * @param int $leaseId
+     * @param array<int, int> $held
+     */
+    private function openInvoices(int $leaseId, array $held): Collection {
+        return $this->getUnsettledInvoices($leaseId)->whereNotIn('id', $held);
     }
 
     /**
@@ -374,7 +402,7 @@ class PaymentAllocationService
         if (!$lockedInvoice || (int) $lockedInvoice->current_status_id === 3) {
             return $empty;
         }
-        if (\Illuminate\Support\Facades\Schema::hasTable('tenant_reviews')
+        if (Schema::hasTable('tenant_reviews')
             && \App\Models\TenantReview::where('lease_id', $lockedInvoice->lease_id)->where('stage', 'rejected')->exists()) {
             return $empty;
         }

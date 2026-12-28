@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\TenantPayment;
 use App\Services\PaymentAllocationService;
+use App\Services\PaymentRecallService;
 use Illuminate\Validation\ValidationException;
 use App\Models\TenantPaymentAllocation;
 use App\Models\TenantPaymentAllocated;
@@ -31,11 +32,14 @@ class TenantPaymentsController extends Controller
 
     protected PaymentAllocationService $allocationService;
 
+    private PaymentRecallService $recallService;
+
     /**
-     * Inject the allocation service the manual allocation goes through.
+     * Inject the allocation service the manual allocation goes through, and the recall that decides which rows offer it.
      */
-    public function __construct(PaymentAllocationService $allocationService) {
+    public function __construct(PaymentAllocationService $allocationService, PaymentRecallService $recallService) {
         $this->allocationService = $allocationService;
+        $this->recallService = $recallService;
     }
 
     /**
@@ -411,12 +415,12 @@ class TenantPaymentsController extends Controller
     /**
      * Allocations cannot be removed from here. An allocation has already posted a tenant ledger credit, a landlord
      * ledger and return-threshold update and a GL journal, and deleting the allocation row alone would leave all of
-     * those standing. Removing an allocation needs a full reversal, which does not exist yet.
+     * those standing. Removing an allocation needs a full reversal, which is the payment recall on Tenant Payments.
      */
     public function deleteAllocation($allocationId) {
         return response()->json([
             'success' => false,
-            'message' => 'An allocation cannot be removed here because it has already posted to the ledgers and the GL.'
+            'message' => 'An allocation cannot be removed here because it has already posted to the ledgers and the GL. Use Recall on Tenant Payments.'
         ], 422);
     }
 
@@ -582,12 +586,16 @@ class TenantPaymentsController extends Controller
 
         try {
             $payments = $this->allocatedPayments($filters);
+            // Only CHIPS rows carry an allocation id, and only those that can be recalled get the link
+            $mayRecall = (bool) Auth::user()?->isAbleTo(PaymentRecallService::PERMISSION);
 
             return response()->json([
                 'success' => true,
-                'payments' => $payments->map(function ($p) {
+                'payments' => $payments->map(function ($p) use ($mayRecall) {
                     return [
                         'id' => $p->id,
+                        'invoice_ref' => $p->invoice_ref ?? '-',
+                        'recall_url' => $mayRecall && $p->recall_allocation_id && $this->recallService->canRecall((int) $p->recall_allocation_id) ? route('tenant.payments.recall', $p->recall_allocation_id) : null,
                         'date_time' => $p->date_time ? $p->date_time->format('d-m-Y H:i') : '-',
                         'payment_date' => $p->payment_date ? $p->payment_date->format('d-m-Y') : '-',
                         'tenant_name' => $p->tenant->names ?? '-',
@@ -676,13 +684,14 @@ class TenantPaymentsController extends Controller
             ->get([
                 'a.id', 'a.date_time', 'a.amount_allocated as amount', 'p.tenant_id', 'p.payment_date',
                 'p.amount as trans_amount', 'p.reference', 'p.receipt_number', 'p.narration as payment_narration',
-                'i.narration', 'i.return_type_id as pay_for', 's.bank',
+                'i.narration', 'i.return_type_id as pay_for', 's.bank', 'i.reference_number as invoice_ref',
             ]);
 
         $bankRows = TenantPaymentAllocated::hydrate($bankAllocations->map(function ($row) use ($banks) {
             $paymentDate = $row->payment_date ? Carbon::parse($row->payment_date) : null;
 
             return array_replace((array) $row, [
+                'recall_allocation_id' => $row->id,
                 'narration' => $row->narration ?: $row->payment_narration,
                 'payment_mode' => 'Bank statement',
                 'payment_channel' => $banks[$row->bank]['label'],
