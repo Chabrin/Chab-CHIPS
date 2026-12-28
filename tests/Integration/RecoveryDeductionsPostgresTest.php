@@ -68,6 +68,7 @@ class RecoveryDeductionsPostgresTest extends TestCase
             'transaction_number' => $reference, 'property_id' => 1, 'client_id' => $client, 'unit_id' => 1, 'tenant_id' => 10, 'unit_code' => 'P1-1',
             'tenant_name' => 'Tenant', 'year' => $year, 'month' => $month, 'transaction_class' => 'DR', 'transaction_description' => 'PAID OWNER',
             'debit_amount' => $amount, 'amount_returned' => $amount, 'balance_amount' => $amount, 'processing_status' => 0, 'record_status' => 1, 'is_locked' => true,
+            'transaction_ref' => 'RENT FOR November 2026',
         ]);
     }
 
@@ -101,6 +102,7 @@ class RecoveryDeductionsPostgresTest extends TestCase
         $this->assertSame('No', $line->is_commissionable);
         $this->assertNull($line->transaction_source);
         $this->assertSame('REC-2026-00001', $line->transaction_number);
+        $this->assertSame('RENT FOR November 2026', $line->transaction_ref);
         $this->assertSame($summary, (int) DB::table('cb_money_recoveries')->value('return_id'));
 
         $this->rentReturn('R1202701LAN-OLDP1', 202701, 80000);

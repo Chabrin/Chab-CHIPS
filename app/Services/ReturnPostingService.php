@@ -11,6 +11,7 @@ use App\Models\PaymentVoucherLine;
 use App\Models\ReturnSummary;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * The accounting of a client return, in the client's ledger (cb_landlord_account) and the GL together.
@@ -83,6 +84,19 @@ class ReturnPostingService
         $credit = DB::table('cb_landlord_account')->where('entry_type_code', self::RETURNS_CODE)->where('return_code', $code)->orderBy('id')->first(['id', 'credit_amount', 'total_amount']);
         if ($credit && !$return->paid_owner_correction_pending) {
             return;
+        }
+
+        // Older open drafts did not save the room roster at generation. Preserve it as the return is first issued.
+        // Never recapture a historically issued return during Paid Owner correction or repeat posting.
+        if (!$return->paid_owner_correction_pending && $return->return_type === 'MAINRETURN'
+            && !array_key_exists('room_roster', $return->tenant_exit_snapshot ?? [])
+            && Schema::hasColumn('cb_returns_summary', 'tenant_exit_snapshot')) {
+            $snapshot = $return->tenant_exit_snapshot ?? [];
+            $snapshot['room_roster'] = app(ReturnStatementService::class)->captureRoomRoster($return);
+            if (!array_key_exists('unit_status', $snapshot)) {
+                $snapshot['unit_status'] = app(ReturnUnitStatusService::class)->capture($return);
+            }
+            $return->update(['tenant_exit_snapshot' => $snapshot]);
         }
 
         $totals = $this->lineTotals($code);

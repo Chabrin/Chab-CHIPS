@@ -22,7 +22,7 @@ class ReturnStatementRoomsTest extends TestCase
         $this->assertSame(':memory:', DB::connection()->getDatabaseName());
         Schema::create('sys_pm_properties', function (Blueprint $t) { $t->id(); $t->string('reference_number'); });
         Schema::create('sys_pm_units', function (Blueprint $t) {
-            $t->id(); $t->integer('property_id'); $t->string('unit_number')->nullable(); $t->string('unit_code'); $t->timestamp('date_time')->nullable();
+            $t->id(); $t->integer('property_id'); $t->string('unit_number')->nullable(); $t->string('unit_code'); $t->timestamp('date_time')->nullable(); $t->decimal('rent_amount')->default(0);
         });
         Schema::create('sys_pm_clients', function (Blueprint $t) { $t->id(); $t->string('names'); });
         Schema::create('sys_pm_lease_agreements', function (Blueprint $t) {
@@ -32,7 +32,7 @@ class ReturnStatementRoomsTest extends TestCase
         DB::table('sys_pm_properties')->insert([['id' => 1, 'reference_number' => '442F'], ['id' => 2, 'reference_number' => 'OTHER']]);
         foreach ([4, 5, 6, 10] as $number) {
             DB::table('sys_pm_units')->insert(['id' => $number, 'property_id' => 1, 'unit_number' => (string) $number,
-                'unit_code' => '442F-'.$number, 'date_time' => '2026-11-01']);
+                'unit_code' => '442F-'.$number, 'date_time' => '2026-11-01', 'rent_amount' => 26500]);
         }
         DB::table('sys_pm_units')->insert([
             ['id' => 7, 'property_id' => 1, 'unit_number' => '7', 'unit_code' => '442F-7', 'date_time' => '2026-12-01'],
@@ -63,11 +63,13 @@ class ReturnStatementRoomsTest extends TestCase
         $vacant = collect($data['tenantRows'])->firstWhere('unit_code', '5');
         $this->assertSame('[VACANT]', $vacant['tenant_name']);
         $this->assertSame(0.0, $vacant['monthly_rent']);
-        $this->assertSame(0.0, $vacant['payable']);
+        $this->assertSame(26500.0, $vacant['payable']);
+        $this->assertSame(60500.0, $data['totals']['payable']);
         $this->assertNull($vacant['remarks_line_id']);
         $this->assertSame('Recorded tenant', collect($data['tenantRows'])->firstWhere('unit_code', '10')['tenant_name']);
         [, $historical] = $this->statement(['approved_status' => 1]);
-        foreach (['totals', 'summary', 'settlementRows', 'arrears'] as $key) $this->assertSame($historical[$key], $data[$key]);
+        foreach (['summary', 'settlementRows', 'arrears'] as $key) $this->assertSame($historical[$key], $data[$key]);
+        $this->assertSame(34000.0, $data['totals']['monthly_rent']);
         $this->assertSame(2, $lines->count());
     }
 
@@ -118,9 +120,10 @@ class ReturnStatementRoomsTest extends TestCase
             [, $data]=$this->statement(compact('year','month'));
             $room=collect($data['tenantRows'])->sole('unit_code','5');
             $this->assertSame($name,$room['tenant_name']);
-            $this->assertEquals(0,$room['payable']);
+            $this->assertEquals($name === '[VACANT]' ? 26500 : 0,$room['payable']);
             $this->assertEquals(0,$room['monthly_rent']);
-            $this->assertSame($original['totals'],$data['totals']);
+            $this->assertSame($original['summary'],$data['summary']);
+            $this->assertSame($original['settlementRows'],$data['settlementRows']);
         }
     }
 
@@ -165,5 +168,71 @@ class ReturnStatementRoomsTest extends TestCase
         $book = app(ReturnStatementExport::class)->build($return, $data, $header, []);
         $this->assertSame('5', $book->getActiveSheet()->getCell('A10')->getValue());
         $this->assertSame('[VACANT]', $book->getActiveSheet()->getCell('B10')->getValue());
+        $this->assertEquals(26500, $book->getActiveSheet()->getCell('C10')->getValue());
+        $this->assertStringContainsString('26,500.00', $html);
+        $this->assertStringContainsString('26,500.00', $pdfHtml);
+    }
+
+    public function test_approved_roster_preserves_its_vacant_rate_after_a_later_rent_change(): void
+    {
+        [$return] = $this->statement();
+        $roster = app(ReturnStatementService::class)->captureRoomRoster($return);
+        DB::table('sys_pm_units')->where('id', 5)->update(['rent_amount' => 30000]);
+        [, $data] = $this->statement(['approved_status' => 1, 'paid_status' => 1,
+            'tenant_exit_snapshot' => ['room_roster' => $roster, 'rooms' => [5 => ['room' => '5', 'occupant' => '[VACANT]']]]]);
+        $room = collect($data['tenantRows'])->sole('unit_code', '5');
+        $this->assertSame(26500.0, $room['payable']);
+        $this->assertSame(0.0, $room['monthly_rent']);
+        $this->assertSame(34000.0, $data['summary']['rent_current']);
+    }
+
+    public function test_recoveries_show_original_invoice_period_and_payment_date_without_changing_the_deduction(): void
+    {
+        Schema::create('cb_money_recoveries', function (Blueprint $t) {
+            $t->id(); $t->integer('property_id'); $t->integer('unit_id'); $t->integer('tenant_id');
+            $t->string('transaction_class'); $t->string('transaction_number'); $t->string('transaction_ref'); $t->string('transaction_date');
+        });
+        Schema::create('sys_pm_tenants_payments_allocated', function (Blueprint $t) {
+            $t->id(); $t->integer('property_id'); $t->integer('unit_id'); $t->integer('tenant_id');
+            $t->string('receipt_number'); $t->string('reference_number'); $t->string('payment_mode');
+            $t->string('narration'); $t->date('payment_date'); $t->decimal('amount');
+        });
+        DB::table('cb_money_recoveries')->insert(['property_id' => 1, 'unit_id' => 5, 'tenant_id' => 10,
+            'transaction_class' => 'DR', 'transaction_number' => 'REC-1', 'transaction_ref' => 'RENT FOR November 2026', 'transaction_date' => '05-Dec-2026']);
+        DB::table('sys_pm_tenants_payments_allocated')->insert(['property_id' => 1, 'unit_id' => 5, 'tenant_id' => 10,
+            'receipt_number' => 'REC-1', 'reference_number' => 'REC-1', 'payment_mode' => 'PO', 'narration' => 'RENT FOR November 2026',
+            'payment_date' => '2026-12-01', 'amount' => 26500]);
+        [$return, , $lines] = $this->statement(['month' => 12, 'net_amount' => 7500]);
+        $lines->push((new ReturnClient)->forceFill(['id' => 3, 'property_id' => 1, 'property_code' => '442F', 'unit_id' => 5,
+            'unit_code' => '442F-5', 'tenant_id' => 10, 'entry_type' => 'Recoveries', 'entry_description' => 'PAID OWNER',
+            'narration' => 'PAID OWNER', 'dr_cr' => 'DR', 'transaction_number' => 'REC-1', 'net_amount' => 26500, 'is_vatable' => 'No']));
+        $data = app(ReturnStatementService::class)->statement($return, $lines, collect());
+        $this->assertSame(['kind'=>'item', 'label'=>'PAID OWNER - Room 5 - RENT FOR November 2026', 'ref'=>'REC-1',
+            'date'=>'01-Dec-2026', 'amount'=>26500.0], $data['settlementRows'][0]);
+        $this->assertSame(7500.0, collect($data['settlementRows'])->firstWhere('key', 'payable')['amount']);
+        $this->assertNull(collect($data['settlementRows'])->firstWhere('kind', 'gap'));
+        $html = view('property.processed-returns.partials.statement', $data + ['return' => $return])->render();
+        $this->assertStringContainsString('PAID OWNER - Room 5 - RENT FOR November 2026', $html);
+        $pdf = view('property.processed-returns.pdf', $data + ['return' => $return,
+            'exportInfo' => ['title' => 'December 2026', 'type' => 'MAINRETURN'], 'signoff' => []])->render();
+        $this->assertStringContainsString('PAID OWNER - Room 5 - RENT FOR November 2026', $pdf);
+        $book = app(ReturnStatementExport::class)->build($return, $data, [
+            'title' => 'Return', 'property_label' => '442F', 'landlord_label' => 'Landlord', 'period' => '12/2026'], []);
+        $this->assertStringContainsString('PAID OWNER - Room 5 - RENT FOR November 2026', json_encode($book->getActiveSheet()->toArray()));
+
+        // A legacy receipt spanning two months is itemised only if all the allocations reconcile to the recovered amount.
+        DB::table('cb_money_recoveries')->update(['transaction_ref' => '']);
+        DB::table('sys_pm_tenants_payments_allocated')->update(['amount' => 20000]);
+        DB::table('sys_pm_tenants_payments_allocated')->insert(['property_id' => 1, 'unit_id' => 5, 'tenant_id' => 10,
+            'receipt_number' => 'REC-1', 'reference_number' => 'REC-1', 'payment_mode' => 'PO', 'narration' => 'RENT FOR October 2026',
+            'payment_date' => '2026-12-01', 'amount' => 6500]);
+        $data = app(ReturnStatementService::class)->statement($return, $lines, collect());
+        $this->assertSame([20000.0, 6500.0], array_column(array_slice($data['settlementRows'], 0, 2), 'amount'));
+        $this->assertSame(7500.0, collect($data['settlementRows'])->firstWhere('key', 'payable')['amount']);
+        $this->assertStringContainsString('October 2026', $data['settlementRows'][1]['label']);
+        DB::table('sys_pm_tenants_payments_allocated')->where('narration', 'RENT FOR October 2026')->update(['amount' => 7500]);
+        $data = app(ReturnStatementService::class)->statement($return, $lines, collect());
+        $this->assertSame(26500.0, $data['settlementRows'][0]['amount']);
+        $this->assertStringContainsString('Invoice period not recorded', $data['settlementRows'][0]['label']);
     }
 }

@@ -128,14 +128,17 @@ trait ReturnsSummaryTrait
             $bindings[] = $code;
         }
 
-        if (!Schema::hasColumn('cb_returns_summary', 'tenant_exit_snapshot') || !Schema::hasTable('cb_tenant_history')) {
+        if (!Schema::hasColumn('cb_returns_summary', 'tenant_exit_snapshot')) {
             return DB::affectingStatement($q3, $bindings);
         }
 
         $inserted = DB::selectFromWriteConnection($q3 . ' RETURNING id', $bindings);
         $snapshots = app(ReturnTenantExitSnapshotService::class);
         foreach (ReturnSummary::whereKey(array_column($inserted, 'id'))->get() as $return) {
-            $snapshot = $snapshots->capture($return);
+            $snapshot = Schema::hasTable('cb_tenant_history') ? $snapshots->capture($return) : [];
+            if ($return->return_type === 'MAINRETURN') {
+                $snapshot['room_roster'] = app(\App\Services\ReturnStatementService::class)->captureRoomRoster($return);
+            }
             if ($return->return_type === 'MAINRETURN' && \App\Models\UnitChange::installed()) {
                 $snapshot['unit_status'] = app(\App\Services\ReturnUnitStatusService::class)->capture($return);
             }

@@ -86,7 +86,7 @@ class ReturnStatementServiceTest extends TestCase
         $this->assertSame(121896.0, $block['M']['amount']);
         $this->assertSame(121896.0, $block['O']['amount']);
         $this->assertNull(collect($data['settlementRows'])->firstWhere('kind', 'gap'));
-        $this->assertSame(['SAT DEPOSIT 039', 'RENT FOR May 2026'], [$data['settlementRows'][0]['label'], $data['settlementRows'][0]['ref']]);
+        $this->assertSame(['SAT DEPOSIT - Room 039 - RENT FOR May 2026', ''], [$data['settlementRows'][0]['label'], $data['settlementRows'][0]['ref']]);
         $advance = collect($data['settlementRows'])->firstWhere('ref', '164532 CO-OP');
         $this->assertSame('03-Jul-2026', $advance['date']);
         $this->assertSame([['date' => '13-Jul-2026', 'details' => 'RENT FOR May 2026', 'room' => '051', 'amount' => 58464.0]], $data['arrears']);

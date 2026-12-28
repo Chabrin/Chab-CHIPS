@@ -322,6 +322,7 @@ trait ReturnsDeductionsTrait
                     'transaction_date' => $transactionDate, 'entry_description' => $row->transaction_description, 'entry_type' => 'Recoveries', 'dr_cr' => 'DR',
                     'property_code' => $base->property_code, 'unit_code' => $row->unit_code, 'tenant_name' => $row->tenant_name,
                     'net_amount' => $take, 'narration' => $row->transaction_description,
+                    'transaction_ref' => $row->transaction_ref,
                     'property_id' => $row->property_id, 'client_id' => $base->client_id, 'zone_id' => $row->zone_id, 'field_officer_id' => $row->field_officer_id,
                     'zone_supervisor_id' => $row->zone_supervisor_id, 'zone_manager_id' => $row->zone_manager_id, 'unit_id' => $row->unit_id, 'tenant_id' => $row->tenant_id,
                     'return_id' => $base->return_id, 'deduction_point_2' => 'After Comm', 'is_commissionable' => 'No',
