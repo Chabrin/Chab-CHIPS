@@ -404,26 +404,75 @@ class PaymentRecallTest extends TestCase
     public function test_the_review_page_renders_with_blockers_and_after_a_recall(): void
     {
         $allocation = $this->pay(1);
+        $render = fn () => view('property.payments.recall', ['records' => null, 'preview' => $this->recalls->previewPayment(self::PAYMENT)])->render();
 
-        $page = view('property.payments.recall', ['record' => null, 'preview' => $this->recalls->preview($allocation)])->render();
+        $page = $render();
         $this->assertStringContainsString('Confirm recall', $page);
         $this->assertStringContainsString('A receipt was already emailed', $page);
         $this->assertStringNotContainsString('cannot be recalled', $page);
 
         $this->returnLine(1, 'RENT CURRENT', 10000);
-        $page = view('property.payments.recall', ['record' => null, 'preview' => $this->recalls->preview($allocation)])->render();
+        $page = $render();
         $this->assertStringContainsString('already on a landlord return', $page);
         $this->assertStringNotContainsString('cannot be recalled', $page);
 
         $this->returnLine(1, 'RENT ARREARS', 10000);
-        $page = view('property.payments.recall', ['record' => null, 'preview' => $this->recalls->preview($allocation)])->render();
-        $this->assertStringContainsString('cannot be recalled', $page);
+        $this->assertStringContainsString('cannot be recalled', $render());
 
         DB::table('cb_returns_clients')->delete();
-        $record = $this->recalls->recall($allocation, 'Wrong invoice', self::ACTOR);
-        $page = view('property.payments.recall', ['record' => $record, 'preview' => null])->render();
+        $this->recalls->recall($allocation, 'Wrong invoice', self::ACTOR);
+        $page = view('property.payments.recall', ['records' => $this->recalls->history(self::PAYMENT), 'preview' => null])->render();
         $this->assertStringContainsString('RCL-000001', $page);
         $this->assertStringContainsString('payment/allocations?payment=' . self::PAYMENT, $page);
+    }
+
+    public function test_one_recall_takes_the_payment_off_every_invoice_it_paid(): void
+    {
+        $this->pay(1);
+        $this->pay(2);
+        $before = DB::table('sys_pm_tenants_payments_invoices')->where('payment_id', self::PAYMENT)->count();
+
+        $preview = $this->recalls->previewPayment(self::PAYMENT);
+        $this->assertSame(2, $before);
+        $this->assertCount(2, $preview['invoices']);
+        $this->assertSame([], $preview['blockers']);
+        $this->assertEquals($preview['payment']['amount'], $preview['payment']['unallocated_after']);
+
+        $records = $this->recalls->recallPayment(self::PAYMENT, 'Wrong unit', self::ACTOR);
+
+        $this->assertCount(2, $records);
+        $this->assertSame(0, DB::table('sys_pm_tenants_payments_invoices')->where('payment_id', self::PAYMENT)->count());
+        foreach ([1, 2] as $invoice) {
+            $row = DB::table('sys_pm_debtors_invoices')->where('id', $invoice)->first();
+            $this->assertEquals($row->total_amount, $row->current_balance);
+        }
+        $this->assertSame(11, (int) DB::table('sys_pm_tenants_payments')->where('id', self::PAYMENT)->value('current_status_id'));
+        $this->assertCount(2, $this->recalls->history(self::PAYMENT));
+        $this->assertNull($this->recalls->previewPayment(self::PAYMENT));
+    }
+
+    public function test_nothing_is_recalled_when_one_of_the_invoices_cannot_be(): void
+    {
+        $this->pay(1);
+        $this->pay(2);
+        // The second invoice's money has been passed on as arrears, so it cannot come back
+        $this->returnLine(2, 'RENT ARREARS', (float) DB::table('sys_pm_debtors_invoices')->where('id', 2)->value('total_amount'));
+        $balances = DB::table('sys_pm_debtors_invoices')->orderBy('id')->pluck('current_balance', 'id')->all();
+
+        $refusals = $this->recalls->refusals(self::PAYMENT);
+        $this->assertCount(1, $refusals);
+        $this->assertStringContainsString('INV-2: ', $refusals[0]);
+
+        try {
+            $this->recalls->recallPayment(self::PAYMENT, 'Wrong unit', self::ACTOR);
+            $this->fail('The recall went through.');
+        } catch (PaymentReversalException $e) {
+            $this->assertStringContainsString('landlord return', $e->getMessage());
+        }
+
+        $this->assertSame($balances, DB::table('sys_pm_debtors_invoices')->orderBy('id')->pluck('current_balance', 'id')->all());
+        $this->assertSame(2, DB::table('sys_pm_tenants_payments_invoices')->where('payment_id', self::PAYMENT)->count());
+        $this->assertSame(0, DB::table('cb_payment_recalls')->count());
     }
 
     public function test_the_recall_column_and_hand_allocation_show_only_with_permission(): void
@@ -448,10 +497,10 @@ class PaymentRecallTest extends TestCase
         $user->id = self::ACTOR;
         $this->withoutMiddleware([OneLogin::class, AccessChecker::class]);
         $this->actingAs($user);
-        $allocation = $this->pay(1);
+        $this->pay(1);
 
-        $this->get(route('tenant.payments.recall', $allocation))->assertRedirect('/dashboard');
-        $this->post(route('tenant.payments.recall.store', $allocation), ['reason' => 'No'])->assertRedirect('/dashboard');
+        $this->get(route('tenant.payments.recall', self::PAYMENT))->assertRedirect('/dashboard');
+        $this->post(route('tenant.payments.recall.store', self::PAYMENT), ['reason' => 'No'])->assertRedirect('/dashboard');
         $this->getJson(route('ajax.payment.allocations.payments'))->assertForbidden();
         $this->getJson(route('ajax.payment.allocations.invoices', self::PAYMENT))->assertForbidden();
         $this->postJson(route('ajax.payment.allocations.apply', self::PAYMENT), ['invoice_id' => 2])->assertForbidden();
@@ -468,13 +517,13 @@ class PaymentRecallTest extends TestCase
         $this->app->instance('laratrust', Mockery::mock()->shouldReceive('hasPermission')->andReturn(true)->getMock());
         $this->withoutMiddleware([OneLogin::class, AccessChecker::class]);
         $this->actingAs($user);
-        $allocation = $this->pay(1);
+        $this->pay(1);
 
-        $this->get(route('tenant.payments.recall', $allocation))->assertOk()->assertSee('Confirm recall');
-        $this->post(route('tenant.payments.recall.store', $allocation), ['reason' => ''])->assertSessionHasErrors('reason');
-        $this->post(route('tenant.payments.recall.store', $allocation), ['reason' => 'Wrong invoice'])
-            ->assertRedirect(route('tenant.payments.recall', $allocation))->assertSessionHas('success');
-        $this->get(route('tenant.payments.recall', $allocation))->assertOk()->assertSee('Allocate now');
+        $this->get(route('tenant.payments.recall', self::PAYMENT))->assertOk()->assertSee('Confirm recall');
+        $this->post(route('tenant.payments.recall.store', self::PAYMENT), ['reason' => ''])->assertSessionHasErrors('reason');
+        $this->post(route('tenant.payments.recall.store', self::PAYMENT), ['reason' => 'Wrong invoice'])
+            ->assertRedirect(route('tenant.payments.recall', self::PAYMENT))->assertSessionHas('success');
+        $this->get(route('tenant.payments.recall', self::PAYMENT))->assertOk()->assertSee('Allocate now');
 
         $this->getJson(route('ajax.payment.allocations.payments'))->assertOk()->assertJsonPath('payments.0.id', self::PAYMENT);
         $this->getJson(route('ajax.payment.allocations.invoices', self::PAYMENT))->assertOk()->assertJsonCount(2, 'invoices');
@@ -511,8 +560,7 @@ class PaymentRecallTest extends TestCase
         DB::table('cb_returns_clients')->insert(['invoice_id' => $invoiceId, 'dr_cr' => 'CR', 'entry_type' => $entryType, 'net_amount' => $net]);
     }
 
-    /** @test */
-    public function a_water_bill_follows_its_own_payment_rule_not_the_item_flag(): void {
+    public function test_a_water_bill_follows_its_own_payment_rule_not_the_item_flag(): void {
         DB::table('sys_set_invoiceable_items')->insert(['id' => 7, 'item_name' => 'Water Bill', 'advance_payable' => 'Yes']);
         DB::table('sys_pm_debtors_invoices')->where('id', 2)->update(['item_type_id' => 7, 'created_by' => self::ACTOR, 'water_payment_rule' => 'fully_collected']);
         $allocationId = $this->pay(2);

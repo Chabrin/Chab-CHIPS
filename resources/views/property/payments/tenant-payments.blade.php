@@ -5,7 +5,7 @@
     <div class="container-fluid">
         <section class="card" aria-labelledby="payment-page-title">
             <div class="card-header">
-                <h5 id="payment-page-title">Tenant Payments (Allocated)</h5>
+                <h5 id="payment-page-title">Tenant Payments</h5>
             </div>
             <div class="card-body">
                 <form id="payment_filters" data-today="{{ now()->toDateString() }}" novalidate>
@@ -44,7 +44,7 @@
                         </div>
                     </div>
                     <p class="text-danger mt-2 mb-0" id="payment_error" role="alert" hidden></p>
-                    <p class="text-muted mt-3 mb-0" id="payment_status" role="status">Choose a property and date range to see allocated payments.</p>
+                    <p class="text-muted mt-3 mb-0" id="payment_status" role="status">Choose a property and date range to see payments.</p>
                 </form>
             </div>
         </section>
@@ -52,7 +52,7 @@
         <section class="card" id="results_area" aria-labelledby="payments-results-title" hidden>
             <div class="card-header">
                 <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between">
-                    <h5 id="payments-results-title">Allocated payments</h5>
+                    <h5 id="payments-results-title">Payments</h5>
                     <button type="button" class="btn btn-outline-primary btn-sm d-inline-flex align-items-center gap-1" id="export_btn" disabled>
                         <span class="material-symbols-outlined" aria-hidden="true">download</span>
                         Export period to Excel
@@ -65,7 +65,7 @@
                     <div class="col-sm">
                         <dl class="d-flex flex-wrap gap-4 mb-0">
                             <div>
-                                <dt class="text-muted fw-normal">Allocation records</dt>
+                                <dt class="text-muted fw-normal">Payments</dt>
                                 <dd class="fw-semibold mb-0" id="result_count"></dd>
                             </div>
                             <div>
@@ -81,7 +81,7 @@
                     </div>
                 </div>
 
-                <div class="table-responsive custom-scrollbar" tabindex="0" role="region" aria-label="Allocated payment records">
+                <div class="table-responsive custom-scrollbar" tabindex="0" role="region" aria-label="Payment records">
                     <table class="display w-100" id="payments-table">
                         <thead>
                             <tr>
@@ -89,9 +89,10 @@
                                 <th scope="col">Payment date</th>
                                 <th scope="col">Tenant</th>
                                 <th scope="col">Narration</th>
-                                <th scope="col">Invoice</th>
-                                <th scope="col" class="text-end">Allocated amount</th>
-                                <th scope="col" class="text-end">Transaction amount</th>
+                                <th scope="col">Invoices</th>
+                                <th scope="col" class="text-end">Paid in</th>
+                                <th scope="col" class="text-end">On invoices</th>
+                                <th scope="col" class="text-end">Free</th>
                                 <th scope="col">Payment mode</th>
                                 <th scope="col">Channel</th>
                                 <th scope="col">Remarks</th>
@@ -183,11 +184,15 @@
                 { data: 'narration', render: text },
                 { data: 'invoice_ref', render: text },
                 {
+                    data: { _: 'trans_amount', sort: 'trans_amount_raw', type: 'trans_amount_raw' },
+                    className: 'text-end text-nowrap'
+                },
+                {
                     data: { _: 'amount', sort: 'amount_raw', type: 'amount_raw' },
                     className: 'text-end text-nowrap'
                 },
                 {
-                    data: { _: 'trans_amount', sort: 'trans_amount_raw', type: 'trans_amount_raw' },
+                    data: { _: 'free', sort: 'free_raw', type: 'free_raw' },
                     className: 'text-end text-nowrap'
                 },
                 { data: 'payment_mode', render: text },
@@ -198,7 +203,9 @@
                     data: 'recall_url',
                     orderable: false,
                     searchable: false,
-                    render: url => url ? $('<a class="btn btn-outline-danger btn-sm">Recall</a>').attr('href', url).prop('outerHTML') : ''
+                    render: (url, type, row) => url
+                        ? $('<a class="btn btn-outline-danger btn-sm">Recall</a>').attr('href', url).prop('outerHTML')
+                        : (row.recall_note ? $('<span class="small text-muted d-inline-block" style="min-width:16rem;">').text(row.recall_note).prop('outerHTML') : '')
                 }
                 @endpermission
             ],
@@ -206,8 +213,8 @@
             order: [[1, 'asc']],
             pageLength: 50,
             language: {
-                emptyTable: 'No allocated payments were found for this property and period.',
-                zeroRecords: 'No allocated payments match your search.'
+                emptyTable: 'No payments were found for this property and period.',
+                zeroRecords: 'No payments match your search.'
             },
             drawCallback: function() {
                 const api = this.api();
@@ -254,7 +261,7 @@
             searchButton.prop('disabled', true);
             results.prop('hidden', true);
             errorMessage.prop('hidden', true);
-            status.removeClass('visually-hidden').text('Loading allocated payments\u2026');
+            status.removeClass('visually-hidden').text('Loading payments\u2026');
 
             $.ajax({
                 url: '{{ route("ajax.payments.allocated.search") }}',
@@ -264,12 +271,12 @@
             }).done(function(response) {
                 if (!response.success || !Array.isArray(response.payments)) {
                     status.text('');
-                    showError('Could not load allocated payments. Search again to retry.');
+                    showError('Could not load payments. Search again to retry.');
                     return;
                 }
 
                 const payments = response.payments;
-                const total = payments.reduce((sum, payment) => sum + Math.round(Number(payment.amount_raw ?? 0) * 10000), 0);
+                const total = payments.reduce((sum, payment) => sum + Math.round(Number(payment.property_amount_raw ?? 0) * 10000), 0);
                 const scope = [propertyName, shortDate.format(onlyDate(dateFrom)) + ' to ' + shortDate.format(onlyDate(dateTo))];
                 $('#payment_scope').text(scope.join(' \u00b7 '));
                 $('#result_count').text(number.format(payments.length));
@@ -283,11 +290,11 @@
                 loadedFilters = filters;
                 exportButton.prop('disabled', payments.length === 0);
                 status.text(payments.length
-                    ? number.format(payments.length) + ' allocation records loaded.'
-                    : 'No allocated payments were found for this property and period.');
+                    ? number.format(payments.length) + ' payments loaded.'
+                    : 'No payments were found for this property and period.');
             }).fail(function(xhr) {
                 status.text('');
-                const message = xhr.responseJSON?.message || 'Could not load allocated payments. Search again to retry.';
+                const message = xhr.responseJSON?.message || 'Could not load payments. Search again to retry.';
                 showError(message);
             }).always(function() {
                 searchButton.prop('disabled', false);

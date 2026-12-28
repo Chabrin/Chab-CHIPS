@@ -6,12 +6,13 @@ use App\Exceptions\PaymentReversalException;
 use App\Models\UnitChange;
 use App\Services\BankStatement\BankStatementBanks;
 use Carbon\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Recall a payment from one invoice it paid: the invoice opens again and the amount is free on the payment. The same
- * payment's other invoices are not touched. Only payments made in CHIPS can be recalled, and only from an invoice with
+ * Recall a payment: every invoice it paid opens again and the money is free on the payment. It is all or nothing, one
+ * recall record for each invoice. Only payments made in CHIPS can be recalled, and only from an invoice with
  * no migrated payment records, because those do not agree with the balances. A landlord return stops a recall only when
  * it passed this money on to the landlord.
  */
@@ -126,6 +127,121 @@ class PaymentRecallService
         [$allocation, $payment, $invoice] = $parts;
 
         return $this->blockers($payment, $allocation, $invoice) === [];
+    }
+
+    /**
+     * Why this payment cannot be recalled, one line for each reason, naming the invoices it applies to when it is not all
+     * of them. Empty when every invoice it paid can be recalled.
+     *
+     * @param int $paymentId
+     * @return array<int, string>
+     */
+    public function refusals(int $paymentId): array {
+        $ids = $this->allocationIds($paymentId);
+        $reasons = [];
+
+        foreach ($ids as $id) {
+            if (!$parts = $this->parts($id)) {
+                $reasons['An invoice this payment was put on no longer exists.'][] = null;
+                continue;
+            }
+
+            [$allocation, $payment, $invoice] = $parts;
+
+            foreach ($this->blockers($payment, $allocation, $invoice) as $reason) {
+                $reasons[$reason][] = $invoice->reference_number;
+            }
+        }
+
+        return collect($reasons)->map(function (array $invoices, string $reason) use ($ids) {
+            $names = implode(', ', array_unique(array_filter($invoices)));
+
+            return $names !== '' && count($invoices) < $ids->count() ? $names . ': ' . $reason : $reason;
+        })->values()->all();
+    }
+
+    /**
+     * Everything recalling the whole payment would change, and why it cannot be done if it cannot. Writes nothing.
+     * Null when the payment is on no invoice.
+     *
+     * @param int $paymentId
+     */
+    public function previewPayment(int $paymentId): ?array {
+        $lines = $this->allocationIds($paymentId)->map(fn (int $id) => $this->preview($id))->filter()->values();
+
+        if ($lines->isEmpty()) {
+            return null;
+        }
+
+        $blockers = $this->refusals($paymentId);
+        $payment = $lines->first()['payment'];
+        $journal = $lines->flatMap(fn (array $line) => $line['journal'])
+            ->groupBy(fn (array $entry) => $entry['type'] . '|' . $entry['account'])
+            ->map(fn (Collection $entries) => array_replace($entries->first(), ['amount' => $entries->sum('amount')]))
+            ->values()->all();
+
+        return [
+            'payment_id' => $paymentId,
+            'amount' => round($lines->sum('amount'), 2),
+            // With every invoice taken off, the whole payment is free
+            'payment' => array_replace($payment, ['unallocated_after' => $payment['amount']]),
+            'invoices' => $lines->map(fn (array $line) => $line['invoice'] + ['amount' => $line['amount']])->all(),
+            'journal' => $journal,
+            'receipt_status' => $lines->first()['receipt_status'],
+            'blockers' => $blockers,
+            'landlord_note' => $blockers ? null : $lines->pluck('landlord_note')->filter()->first(),
+        ];
+    }
+
+    /**
+     * Recall the payment from every invoice it paid, in one transaction: all of them, or none.
+     *
+     * @param int $paymentId
+     * @param string $reason
+     * @param int $actor the user doing it
+     * @return Collection<int, object> the recall records
+     * @throws PaymentReversalException when any of its invoices cannot be recalled
+     */
+    public function recallPayment(int $paymentId, string $reason, int $actor): Collection {
+        return DB::transaction(function () use ($paymentId, $reason, $actor) {
+            // The payment is locked first, so nothing else can allocate or recall it while its invoices are checked
+            $payment = DB::table('sys_pm_tenants_payments')->where('id', $paymentId)->lockForUpdate()->first();
+            $ids = $this->allocationIds($paymentId);
+
+            if (!$payment || $ids->isEmpty()) {
+                throw new PaymentReversalException('This payment is not on any invoice. It may already have been recalled.');
+            }
+
+            if ($refusals = $this->refusals($paymentId)) {
+                throw new PaymentReversalException($refusals[0]);
+            }
+
+            $records = $ids->map(fn (int $id) => $this->recall($id, $reason, $actor));
+            $this->noteBankLine($payment, mb_substr('Recalled by ' . $records->pluck('reference')->implode(', '), 0, 255));
+
+            return $records;
+        });
+    }
+
+    /**
+     * The recalls made of this payment, newest first.
+     *
+     * @param int $paymentId
+     * @return Collection<int, object>
+     */
+    public function history(int $paymentId): Collection {
+        return DB::table('cb_payment_recalls')->where('payment_id', $paymentId)->orderByDesc('id')->pluck('allocation_id')
+            ->map(fn ($id) => $this->find((int) $id));
+    }
+
+    /**
+     * The allocation rows of a payment: one for each invoice it is on.
+     *
+     * @param int $paymentId
+     * @return Collection<int, int>
+     */
+    private function allocationIds(int $paymentId): Collection {
+        return DB::table('sys_pm_tenants_payments_invoices')->where('payment_id', $paymentId)->orderBy('id')->pluck('id')->map(fn ($id) => (int) $id);
     }
 
     /**
@@ -294,7 +410,7 @@ class PaymentRecallService
     private function landlordNote(object $invoice): ?string {
         $listed = strtolower($invoice->processed ?? '') === 'yes' || DB::table('cb_returns_clients')->where('invoice_id', $invoice->id)->exists();
 
-        return $listed ? 'This invoice is already on a landlord return. Recalling does not change what the landlord gets, and the tenant will owe the amount again. If a later return is already made, its 85% check is not redone.' : null;
+        return $listed ? 'An invoice here is already on a landlord return. Recalling does not change what the landlord gets, and the tenant will owe the amount again. If a later return is already made, its 85% check is not redone.' : null;
     }
 
     /**

@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\TenantPayment;
 use App\Services\PaymentAllocationService;
 use App\Services\PaymentRecallService;
+use App\Services\TenantPaymentRowService;
 use Illuminate\Validation\ValidationException;
 use App\Models\TenantPaymentAllocation;
 use App\Models\TenantPaymentAllocated;
@@ -34,12 +35,16 @@ class TenantPaymentsController extends Controller
 
     private PaymentRecallService $recallService;
 
+    private TenantPaymentRowService $paymentRows;
+
     /**
-     * Inject the allocation service the manual allocation goes through, and the recall that decides which rows offer it.
+     * Inject the allocation the manual allocation goes through, the recall that decides which rows offer it, and the
+     * rows of the payments page.
      */
-    public function __construct(PaymentAllocationService $allocationService, PaymentRecallService $recallService) {
+    public function __construct(PaymentAllocationService $allocationService, PaymentRecallService $recallService, TenantPaymentRowService $paymentRows) {
         $this->allocationService = $allocationService;
         $this->recallService = $recallService;
+        $this->paymentRows = $paymentRows;
     }
 
     /**
@@ -585,17 +590,23 @@ class TenantPaymentsController extends Controller
         Property::findOrFail($filters['property_id']);
 
         try {
-            $payments = $this->allocatedPayments($filters);
-            // Only CHIPS rows carry an allocation id, and only those that can be recalled get the link
+            $payments = $this->paymentRows->rows($this->allocatedPayments($filters), (int) $filters['property_id'], $filters['date_from'], $filters['date_to']);
+            // Only a bank statement payment that is on invoices can be recalled: the link, or else why not
             $mayRecall = (bool) Auth::user()?->isAbleTo(PaymentRecallService::PERMISSION);
 
             return response()->json([
                 'success' => true,
                 'payments' => $payments->map(function ($p) use ($mayRecall) {
+                    $refusals = $mayRecall && $p->bank_payment_id && $p->amount > 0 ? $this->recallService->refusals((int) $p->bank_payment_id) : null;
+
                     return [
                         'id' => $p->id,
                         'invoice_ref' => $p->invoice_ref ?? '-',
-                        'recall_url' => $mayRecall && $p->recall_allocation_id && $this->recallService->canRecall((int) $p->recall_allocation_id) ? route('tenant.payments.recall', $p->recall_allocation_id) : null,
+                        'recall_url' => $refusals === [] ? route('tenant.payments.recall', $p->bank_payment_id) : null,
+                        'recall_note' => $refusals[0] ?? null,
+                        'free' => $p->bank_payment_id ? number_format($p->free, 2) : '-',
+                        'free_raw' => $p->free ?? 0,
+                        'property_amount_raw' => $p->property_amount ?? $p->amount,
                         'date_time' => $p->date_time ? $p->date_time->format('d-m-Y H:i') : '-',
                         'payment_date' => $p->payment_date ? $p->payment_date->format('d-m-Y') : '-',
                         'tenant_name' => $p->tenant->names ?? '-',
@@ -682,7 +693,7 @@ class TenantPaymentsController extends Controller
                 }
             })
             ->get([
-                'a.id', 'a.date_time', 'a.amount_allocated as amount', 'p.tenant_id', 'p.payment_date',
+                'a.id', 'p.id as bank_payment_id', 'a.date_time', 'a.amount_allocated as amount', 'p.tenant_id', 'p.payment_date',
                 'p.amount as trans_amount', 'p.reference', 'p.receipt_number', 'p.narration as payment_narration',
                 'i.narration', 'i.return_type_id as pay_for', 's.bank', 'i.reference_number as invoice_ref',
             ]);
@@ -691,7 +702,6 @@ class TenantPaymentsController extends Controller
             $paymentDate = $row->payment_date ? Carbon::parse($row->payment_date) : null;
 
             return array_replace((array) $row, [
-                'recall_allocation_id' => $row->id,
                 'narration' => $row->narration ?: $row->payment_narration,
                 'payment_mode' => 'Bank statement',
                 'payment_channel' => $banks[$row->bank]['label'],

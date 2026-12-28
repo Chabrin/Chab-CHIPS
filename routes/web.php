@@ -1293,8 +1293,8 @@ Route::middleware('throttle:5,1')->group(function () {
     // Tenant Payments Management
     Route::get('/tenant/payments', [App\Http\Controllers\TenantPaymentsController::class, 'index'])->name('tenant.payments.index');
     Route::get('/tenant/payments/{encryptedId}/details', [App\Http\Controllers\TenantPaymentsController::class, 'showPaymentDetails'])->name('tenant.payments.details');
-    Route::get('/tenant/payments/recall/{allocation}', [App\Http\Controllers\PaymentRecallController::class, 'show'])->name('tenant.payments.recall')->whereNumber('allocation');
-    Route::post('/tenant/payments/recall/{allocation}', [App\Http\Controllers\PaymentRecallController::class, 'store'])->name('tenant.payments.recall.store')->whereNumber('allocation');
+    Route::get('/tenant/payments/recall/{payment}', [App\Http\Controllers\PaymentRecallController::class, 'show'])->name('tenant.payments.recall')->whereNumber('payment');
+    Route::post('/tenant/payments/recall/{payment}', [App\Http\Controllers\PaymentRecallController::class, 'store'])->name('tenant.payments.recall.store')->whereNumber('payment');
     Route::post('/ajax/tenant/payments/search', [App\Http\Controllers\TenantPaymentsController::class, 'searchPayments'])->name('ajax.tenant.payments.search');
     Route::get('/ajax/tenant/payments/{id}/details', [App\Http\Controllers\TenantPaymentsController::class, 'getPaymentDetails'])->name('ajax.tenant.payments.details');
     Route::get('/ajax/tenant/{tenantId}/invoices', [App\Http\Controllers\TenantPaymentsController::class, 'getTenantInvoices'])->name('ajax.tenant.invoices');

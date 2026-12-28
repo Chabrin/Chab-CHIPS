@@ -40,36 +40,36 @@ class PaymentRecallController extends Controller implements HasMiddleware
     }
 
     /**
-     * The page reviewing a recall before it is made, or showing what was done once it has been.
+     * The page reviewing the recall of a whole payment, or listing what was recalled once it is off every invoice.
      */
-    public function show(int $allocation) {
-        if ($record = $this->recalls->find($allocation)) {
-            return view('property.payments.recall', ['record' => $record, 'preview' => null]);
+    public function show(int $payment) {
+        if ($preview = $this->recalls->previewPayment($payment)) {
+            return view('property.payments.recall', ['records' => null, 'preview' => $preview]);
         }
 
-        $preview = $this->recalls->preview($allocation);
-        abort_if($preview === null, 404, 'That payment is no longer on that invoice.');
+        $records = $this->recalls->history($payment);
+        abort_if($records->isEmpty(), 404, 'That payment is not on any invoice.');
 
-        return view('property.payments.recall', ['record' => null, 'preview' => $preview]);
+        return view('property.payments.recall', ['records' => $records, 'preview' => null]);
     }
 
     /**
-     * Recall the payment from the invoice.
+     * Recall the payment from every invoice it paid.
      */
-    public function store(Request $request, int $allocation) {
+    public function store(Request $request, int $payment) {
         $data = $request->validate(['reason' => 'required|string|max:500']);
 
         try {
-            $record = $this->recalls->recall($allocation, $data['reason'], (int) Auth::id());
+            $records = $this->recalls->recallPayment($payment, $data['reason'], (int) Auth::id());
         } catch (PaymentReversalException $e) {
             return back()->withInput()->with('error', $e->getMessage());
         } catch (\Exception $e) {
-            Log::error('Payment recall failed', ['allocation_id' => $allocation, 'error' => $e->getMessage()]);
+            Log::error('Payment recall failed', ['payment_id' => $payment, 'error' => $e->getMessage()]);
 
             return back()->withInput()->with('error', 'The payment could not be recalled. Nothing was changed.');
         }
 
-        return redirect()->route('tenant.payments.recall', $allocation)->with('success', 'Payment recalled. Reference ' . $record->reference . '.');
+        return redirect()->route('tenant.payments.recall', $payment)->with('success', 'Payment recalled. Reference ' . $records->pluck('reference')->implode(', ') . '.');
     }
 
     /**

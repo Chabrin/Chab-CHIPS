@@ -22,7 +22,7 @@ class TenantPaymentsAllocatedReportTest extends TestCase
         DB::statement("CREATE TABLE {$prefix}sys_pm_tenants_payments_allocated (id integer PRIMARY KEY, property_id integer, tenant_id integer,
             date_time timestamp, payment_date timestamp, current_status_id integer, amount numeric, trans_amount numeric, narration text)");
         DB::statement("CREATE TABLE {$prefix}sys_pm_tenants_payments (id integer PRIMARY KEY, extract_id integer, tenant_id integer,
-            payment_date date, amount numeric, reference text, receipt_number text, narration text)");
+            payment_date date, amount numeric, reference text, receipt_number text, narration text, property_id integer)");
         DB::statement("CREATE TABLE {$prefix}sys_pm_tenants_payments_invoices (id integer PRIMARY KEY, property_id integer,
             payment_id integer, invoice_id integer, date_time timestamp, amount_allocated numeric)");
         DB::statement("CREATE TABLE {$prefix}sys_pm_debtors_invoices (id integer PRIMARY KEY, property_id integer, reference_number text, narration text, return_type_id text)");
@@ -83,24 +83,34 @@ class TenantPaymentsAllocatedReportTest extends TestCase
         $response = $controller->searchAllocatedPayments(Request::create('/ajax/payments/allocated/search', 'POST', $filters));
         $this->assertSame(200, $response->getStatusCode());
 
+        // One row for each bank statement payment, with what was paid in, what is on invoices and what is free
         $payments = $response->getData(true)['payments'];
-        $this->assertSame(['500.00', '10,000.00', '3,000.00', '3,000.00', '1,000.00'], array_column($payments, 'amount'));
-        $this->assertSame(['500.00', '15,000.00', '15,000.00', '4,000.00', '4,000.00'], array_column($payments, 'trans_amount'));
-        $this->assertSame(['-', 'Co-operative Bank', 'Co-operative Bank', 'Equity Bank', 'Equity Bank'], array_column($payments, 'payment_channel'));
-        $this->assertSame(['01-11-2026', '18-11-2026', '18-11-2026', '30-11-2026', '30-11-2026'], array_column($payments, 'payment_date'));
-        $this->assertSame(['-', 'INV-1', 'INV-2', 'INV-1', 'INV-1'], array_column($payments, 'invoice_ref'));
+        $this->assertSame(['500.00', '14,000.00', '4,000.00'], array_column($payments, 'amount'));
+        $this->assertSame(['500.00', '15,000.00', '4,000.00'], array_column($payments, 'trans_amount'));
+        $this->assertSame(['-', '1,000.00', '0.00'], array_column($payments, 'free'));
+        $this->assertSame([500, 13000, 4000], array_map(fn ($amount) => (int) $amount, array_column($payments, 'property_amount_raw')));
+        $this->assertSame(['-', 'Co-operative Bank', 'Equity Bank'], array_column($payments, 'payment_channel'));
+        $this->assertSame(['01-11-2026', '18-11-2026', '30-11-2026'], array_column($payments, 'payment_date'));
+        $this->assertSame(['-', 'INV-1, INV-2, INV-3', 'INV-1'], array_column($payments, 'invoice_ref'));
         $this->assertSame([], array_filter(array_column($payments, 'recall_url')));
         $this->assertSame('Tenant One Updated', $payments[1]['tenant_name']);
         $this->assertSame('RCT-2026-00001 · BANK-1', $payments[1]['trans_remarks']);
         $this->assertSame('27-11-2026 12:06', $payments[1]['date_time']);
 
+        // A payment taken off every invoice stays on the page, with all of it free
+        DB::table('sys_pm_tenants_payments')->where('id', 2)->update(['property_id' => 1]);
+        DB::table('sys_pm_tenants_payments_invoices')->where('payment_id', 2)->delete();
+        $after = $controller->searchAllocatedPayments(Request::create('/ajax/payments/allocated/search', 'POST', $filters))->getData(true)['payments'];
+        $this->assertSame(['500.00', '14,000.00', '0.00'], array_column($after, 'amount'));
+        $this->assertSame(['-', '1,000.00', '4,000.00'], array_column($after, 'free'));
+
         Excel::fake();
         $controller->exportAllocatedPayments(Request::create('/ajax/payments/allocated/export', 'GET', $filters));
-        Excel::assertDownloaded('Allocated_Payments_Test_Property_2026-11-01_to_2026-11-30.xlsx', function (TenantPaymentsAllocatedExport $export) use ($payments) {
+        // The export is unchanged: one line for each invoice paid (payment 2's were removed above)
+        Excel::assertDownloaded('Allocated_Payments_Test_Property_2026-11-01_to_2026-11-30.xlsx', function (TenantPaymentsAllocatedExport $export) {
             $rows = $export->collection();
-            $this->assertSame(array_column($payments, 'payment_date'), $rows->pluck('payment_date')->all());
-            $this->assertSame(array_column($payments, 'amount_raw'), $rows->pluck('amount')->all());
-            $this->assertSame(array_column($payments, 'trans_remarks'), $rows->pluck('trans_remarks')->all());
+            $this->assertSame(['01-11-2026', '18-11-2026', '18-11-2026'], $rows->pluck('payment_date')->all());
+            $this->assertSame([500.0, 10000.0, 3000.0], $rows->pluck('amount')->map(fn ($amount) => (float) $amount)->all());
 
             return true;
         });
