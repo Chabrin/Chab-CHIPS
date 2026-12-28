@@ -129,20 +129,63 @@ class PaymentRecallTest extends TestCase
         $this->recalls->recall($allocation, 'Twice', self::ACTOR);
     }
 
-    public function test_an_invoice_on_a_landlord_return_is_refused_and_nothing_changes(): void
+    public function test_the_months_rent_on_a_return_can_be_recalled_and_the_return_is_left_alone(): void
     {
         $allocation = $this->pay(1);
-        DB::table('cb_returns_clients')->insert(['invoice_id' => 1]);
+        $this->returnLine(1, 'RENT CURRENT', 10000);
+        DB::table('sys_pm_debtors_invoices')->where('id', 1)->update(['processed' => 'Yes']);
+        $lines = DB::table('cb_returns_clients')->get()->toArray();
 
-        $this->assertRefused($allocation, 'landlord return');
+        $preview = $this->recalls->preview($allocation);
+        $this->assertSame([], $preview['blockers']);
+        $this->assertStringContainsString('already on a landlord return', $preview['landlord_note']);
+        $this->recalls->recall($allocation, 'Wrong invoice', self::ACTOR);
+
+        $invoice = DB::table('sys_pm_debtors_invoices')->find(1);
+        $this->assertEquals([10000, 1, 'Yes'], [$invoice->current_balance, $invoice->current_status_id, $invoice->processed]);
+        $this->assertEquals($lines, DB::table('cb_returns_clients')->get()->toArray());
     }
 
-    public function test_an_invoice_already_paid_to_the_landlord_is_refused(): void
+    public function test_arrears_a_return_passed_on_from_this_payment_cannot_be_recalled(): void
     {
         $allocation = $this->pay(1);
-        DB::table('sys_pm_debtors_invoices')->where('id', 1)->update(['processed' => 'Yes']);
+        $this->returnLine(1, 'RENT ARREARS', 10000);
 
         $this->assertRefused($allocation, 'landlord return');
+        $this->assertNull($this->recalls->preview($allocation)['landlord_note']);
+    }
+
+    public function test_a_recall_is_allowed_only_while_the_invoice_still_holds_what_was_passed_on(): void
+    {
+        $this->payment(101, 4000);
+        $this->assertTrue($this->allocation->manualAllocate(101, 1)['success']);
+        $first = (int) DB::table('sys_pm_tenants_payments_invoices')->max('id');
+        $second = $this->pay(1);
+        $this->returnLine(1, 'RENT ARREARS', 4000);
+
+        $this->assertTrue($this->recalls->canRecall($first));
+        $this->recalls->recall($second, 'Wrong invoice', self::ACTOR);
+        $this->assertRefused($first, 'landlord return');
+    }
+
+    public function test_a_bill_passed_on_as_collected_is_refused_unless_the_landlord_gets_it_in_advance(): void
+    {
+        DB::table('sys_set_invoiceable_items')->insert(['id' => 7, 'item_name' => 'Water Bill', 'advance_payable' => 'No']);
+        DB::table('sys_pm_debtors_invoices')->where('id', 2)->update(['item_type_id' => 7, 'created_by' => self::ACTOR]);
+        $allocation = $this->pay(2);
+        $this->returnLine(2, 'Water Bill', 5000);
+        $this->assertRefused($allocation, 'landlord return');
+
+        DB::table('sys_set_invoiceable_items')->where('id', 7)->update(['advance_payable' => 'Yes']);
+        $this->assertTrue($this->recalls->canRecall($allocation));
+    }
+
+    public function test_a_line_the_landlord_was_given_nothing_on_does_not_refuse(): void
+    {
+        $allocation = $this->pay(1);
+        $this->returnLine(1, 'Water Bill', 0);
+
+        $this->assertTrue($this->recalls->canRecall($allocation));
     }
 
     public function test_a_recovery_is_refused(): void
@@ -186,7 +229,7 @@ class PaymentRecallTest extends TestCase
         $this->assertTrue($this->recalls->canRecall($allocation));
         $this->assertFalse($this->recalls->canRecall($allocation + 1));
 
-        DB::table('cb_returns_clients')->insert(['invoice_id' => 1]);
+        $this->returnLine(1, 'RENT ARREARS', 10000);
         $this->assertFalse($this->recalls->canRecall($allocation));
     }
 
@@ -367,7 +410,12 @@ class PaymentRecallTest extends TestCase
         $this->assertStringContainsString('A receipt was already emailed', $page);
         $this->assertStringNotContainsString('cannot be recalled', $page);
 
-        DB::table('cb_returns_clients')->insert(['invoice_id' => 1]);
+        $this->returnLine(1, 'RENT CURRENT', 10000);
+        $page = view('property.payments.recall', ['record' => null, 'preview' => $this->recalls->preview($allocation)])->render();
+        $this->assertStringContainsString('already on a landlord return', $page);
+        $this->assertStringNotContainsString('cannot be recalled', $page);
+
+        $this->returnLine(1, 'RENT ARREARS', 10000);
         $page = view('property.payments.recall', ['record' => null, 'preview' => $this->recalls->preview($allocation)])->render();
         $this->assertStringContainsString('cannot be recalled', $page);
 
@@ -457,6 +505,27 @@ class PaymentRecallTest extends TestCase
         ]);
     }
 
+    /** A credit line a landlord return carries for an invoice: what it is and what it passes on. */
+    private function returnLine(int $invoiceId, string $entryType, float $net): void
+    {
+        DB::table('cb_returns_clients')->insert(['invoice_id' => $invoiceId, 'dr_cr' => 'CR', 'entry_type' => $entryType, 'net_amount' => $net]);
+    }
+
+    /** @test */
+    public function a_water_bill_follows_its_own_payment_rule_not_the_item_flag(): void {
+        DB::table('sys_set_invoiceable_items')->insert(['id' => 7, 'item_name' => 'Water Bill', 'advance_payable' => 'Yes']);
+        DB::table('sys_pm_debtors_invoices')->where('id', 2)->update(['item_type_id' => 7, 'created_by' => self::ACTOR, 'water_payment_rule' => 'fully_collected']);
+        $allocationId = $this->pay(2);
+        $this->returnLine(2, 'Water Bill', (float) DB::table('sys_pm_debtors_invoices')->where('id', 2)->value('total_amount'));
+
+        $this->assertFalse($this->recalls->canRecall($allocationId));
+
+        DB::table('sys_set_invoiceable_items')->where('id', 7)->update(['advance_payable' => 'No']);
+        DB::table('sys_pm_debtors_invoices')->where('id', 2)->update(['water_payment_rule' => 'advance']);
+
+        $this->assertTrue($this->recalls->canRecall($allocationId));
+    }
+
     /** Pay an invoice from the test payment the way production does, and give back the allocation id. */
     private function pay(int $invoiceId): int
     {
@@ -506,14 +575,15 @@ class PaymentRecallTest extends TestCase
 
         $columns('sys_pm_tenants_payments', [...$context, 'created_by', 'current_status_id', 'invoice_id', 'extract_id'], ['reference', 'receipt_number', 'recovery_type_id'], ['amount'], ['payment_date']);
         $columns('sys_pm_tenants_payments_invoices', [...$context, 'invoice_id', 'payment_id'], [], ['prev_unallocated_balance', 'invoice_amount', 'amount_allocated', 'new_unallocated_balance', 'new_invoice_balance'], ['date_time', 'trans_date_time']);
-        $columns('sys_pm_debtors_invoices', ['tenant_id', 'client_id', 'property_id', 'unit_id', 'lease_id', 'debtor_type_id', 'current_status_id', 'item_type_id'], ['processed', 'reference_number', 'narration', 'return_type_id'], ['total_amount', 'current_balance', 'paid_to_client', 'commisionable_amount'], ['date_time', 'date_due', 'returns_period']);
+        $columns('sys_pm_debtors_invoices', ['tenant_id', 'client_id', 'property_id', 'unit_id', 'lease_id', 'debtor_type_id', 'current_status_id', 'item_type_id', 'created_by'], ['processed', 'reference_number', 'narration', 'return_type_id', 'water_payment_rule'], ['total_amount', 'current_balance', 'paid_to_client', 'commisionable_amount'], ['date_time', 'date_due', 'returns_period']);
         $columns('sys_pm_tenants_accounts_trans', [...$context, 'entry_by', 'invoice_id', 'payment_id', 'current_status_id'], ['narration', 'pay_for', 'dr_cr', 'receipt_number', 'entry_ref', 'invoice_number'], ['debit_amount', 'credit_amount'], ['date_time']);
         $columns('sys_gl_transactions', ['currency_id', 'accounting_period_id', 'current_status_id', 'trans_type_id', 'entered_by'], ['reference', 'trans_details'], [], ['date_time', 'journal_date']);
         $columns('sys_gl_transactions_91_repeat', ['parent_id', 'account_id'], ['entry_type', 'narration'], ['amount']);
         $columns('sys_gl_accounts_setup', ['clients_bank_account_id', 'business_bank_account_id', 'earned_commission_acc_id', 'active_fiscal_year_id']);
         $columns('sys_pm_service_agreements', [], [], ['commission_percentage']);
         $columns('sys_pm_clients_returns', ['invoice_id', 'current_status_id'], [], [], ['date_paid_out']);
-        $columns('cb_returns_clients', ['invoice_id']);
+        $columns('cb_returns_clients', ['invoice_id'], ['dr_cr', 'entry_type'], ['net_amount']);
+        $columns('sys_set_invoiceable_items', [], ['item_name', 'advance_payable']);
         $columns('sys_pm_clients', [], ['names']);
         $columns('sys_pm_units', [], ['unit_code']);
         $columns('sys_pm_properties', [], ['property_name']);

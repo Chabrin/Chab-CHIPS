@@ -27,6 +27,10 @@
                 </div>
             @endif
 
+            @if($preview['landlord_note'])
+                <div class="alert alert-warning" role="alert">{{ $preview['landlord_note'] }}</div>
+            @endif
+
             <section class="card">
                 <div class="card-header"><h5 class="mb-0">Recall KES {{ number_format($preview['amount'], 2) }} from invoice {{ $preview['invoice']['reference'] }}</h5></div>
                 <div class="card-body">

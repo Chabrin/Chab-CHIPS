@@ -12,7 +12,8 @@ use Illuminate\Support\Facades\Schema;
 /**
  * Recall a payment from one invoice it paid: the invoice opens again and the amount is free on the payment. The same
  * payment's other invoices are not touched. Only payments made in CHIPS can be recalled, and only from an invoice with
- * no migrated payment records, because those do not agree with the balances.
+ * no migrated payment records, because those do not agree with the balances. A landlord return stops a recall only when
+ * it passed this money on to the landlord.
  */
 class PaymentRecallService
 {
@@ -108,6 +109,7 @@ class PaymentRecallService
             'receipt_status' => $receiptStatus,
             'other_invoices' => $allocations->where('id', '!=', $allocationId)->values(),
             'blockers' => $blockers,
+            'landlord_note' => $blockers ? null : $this->landlordNote($invoice),
         ];
     }
 
@@ -219,8 +221,8 @@ class PaymentRecallService
         if ($this->hasOldRecords((int) $invoice->id)) {
             $blockers[] = 'This invoice has payment records carried over from the old system, so its balance cannot be put back correctly.';
         }
-        if ($this->reversal->isOnReturn($invoice)) {
-            $blockers[] = 'This invoice is on a landlord return or has been paid to the landlord. Accounts need to sort out the return first.';
+        if ($this->passedToLandlord($invoice, $amount)) {
+            $blockers[] = 'A landlord return has passed this money on (arrears, or a bill paid as it is collected), so it cannot be recalled.';
         }
         if (UnitChange::installed() && UnitChange::where('payment_id', $payment->id)->whereNotIn('state', ['completed', 'rejected', 'cancelled'])->exists()) {
             $blockers[] = 'A wrong code claim is open on this payment. Finish or cancel the claim first.';
@@ -242,6 +244,57 @@ class PaymentRecallService
         }
 
         return $blockers;
+    }
+
+    /**
+     * Whether a return has passed money of this payment on to the landlord. The month's rent and advance payable items go
+     * to the landlord in full whether or not the tenant has paid, so recalling a payment on them takes nothing back.
+     * Arrears and other bills are passed on only as collected: the invoice must still hold what returns have passed on.
+     *
+     * @param object $invoice
+     * @param float $amount the amount being recalled
+     */
+    private function passedToLandlord(object $invoice, float $amount): bool {
+        if ($this->isAdvancePayable($invoice)) {
+            return false;
+        }
+
+        $passedOn = (float) DB::table('cb_returns_clients')->where('invoice_id', $invoice->id)->where('dr_cr', 'CR')
+            ->whereRaw("UPPER(TRIM(COALESCE(entry_type, ''))) <> 'RENT CURRENT'")->lockForUpdate()->get(['net_amount'])->sum('net_amount');
+        $stillCollected = max(0, (float) $invoice->total_amount - (float) $invoice->current_balance - $amount);
+
+        return round($passedOn - $stillCollected, 2) > 0;
+    }
+
+    /**
+     * Whether the landlord is given this bill in full before the tenant pays it, as return generation decides it.
+     *
+     * @param object $invoice
+     */
+    private function isAdvancePayable(object $invoice): bool {
+        // A water bill carries its own payment rule, which returns follow instead of the item's advance payable flag
+        if (!empty($invoice->water_payment_rule)) {
+            return $invoice->water_payment_rule === 'advance';
+        }
+
+        if (empty($invoice->created_by) || empty($invoice->item_type_id)) {
+            return false;
+        }
+
+        $item = DB::table('sys_set_invoiceable_items')->where('id', $invoice->item_type_id)->first(['item_name', 'advance_payable']);
+
+        return $item && $item->advance_payable === 'Yes' && strtoupper($item->item_name) !== 'RENT';
+    }
+
+    /**
+     * What to tell the person recalling from an invoice that is already on a landlord return, or null when it is not.
+     *
+     * @param object $invoice
+     */
+    private function landlordNote(object $invoice): ?string {
+        $listed = strtolower($invoice->processed ?? '') === 'yes' || DB::table('cb_returns_clients')->where('invoice_id', $invoice->id)->exists();
+
+        return $listed ? 'This invoice is already on a landlord return. Recalling does not change what the landlord gets, and the tenant will owe the amount again. If a later return is already made, its 85% check is not redone.' : null;
     }
 
     /**
