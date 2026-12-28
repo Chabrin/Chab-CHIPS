@@ -22,6 +22,10 @@ class DirectReturnApprovalService
             if ((int) $return->approved_status === 1 || (int) $return->paid_status === 1 || (int) $return->voucher_generated === 1) {
                 throw new ReturnApprovalException('This return is already approved, paid or committed to a payment voucher.');
             }
+            // A direct approval must not skip an override that is waiting for approval or not yet on the draft.
+            if ($message = ReturnThresholdOverrideService::forwardBlock($return)) {
+                throw new ReturnApprovalException($message);
+            }
             $setup = app(ReturnApprovalSetupService::class);
             if ($setup->available() && !$return->return_workflow_version_id) {
                 $return->update(['return_workflow_version_id' => $setup->current()->id]);

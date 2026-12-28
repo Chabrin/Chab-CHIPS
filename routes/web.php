@@ -1341,6 +1341,8 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::get('/returns/{id}/pdf', [App\Http\Controllers\ClientReturnsController::class, 'downloadUnprocessedPdf'])->name('returns.pdf');
     Route::get('/returns/{id}/excel', [App\Http\Controllers\ClientReturnsController::class, 'downloadUnprocessedExcel'])->name('returns.excel');
     Route::post('/ajax/returns/lines/{lineId}/recovery', [App\Http\Controllers\ClientReturnsController::class, 'setRecoveryStatus'])->name('ajax.returns.lines.recovery');
+    Route::get('/ajax/returns/{id}/overrides', [App\Http\Controllers\ReturnThresholdOverrideController::class, 'state'])->name('ajax.returns.overrides');
+    Route::post('/ajax/returns/lines/{lineId}/override-request', [App\Http\Controllers\ReturnThresholdOverrideController::class, 'store'])->name('ajax.returns.lines.override');
 
     Route::post('/ajax/returns/{id}/lines/{lineId}/remarks', [App\Http\Controllers\ClientReturnsController::class, 'saveStatementRemarks'])->name('returns.remarks');
 

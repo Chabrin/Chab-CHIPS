@@ -495,6 +495,7 @@ class ClientReturnsController extends Controller
                 'data' => $details->map(function ($d) {
                     return [
                         'encrypted_id' => encrypt($d->id),
+                        'line_id' => (int) $d->id,
                         'entry_type' => $d->entry_type ?? '-',
                         'narration' => $d->narration ?? '-',
                         'tenant_name' => $d->tenant_name ?? '-',

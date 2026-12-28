@@ -9,7 +9,7 @@
 .approval-setup .as-title .uc-mark { width:38px; height:38px; border-radius:11px }
 .approval-setup .as-title svg { width:21px; height:21px }
 .approval-setup .as-exit,.approval-setup .as-claim { --tone:#9c511b; --wash:#fff1e3 }
-.approval-setup .as-rent,.approval-setup .as-returns { --tone:#00745c; --wash:#dff6ef }
+.approval-setup .as-rent,.approval-setup .as-returns,.approval-setup .as-override { --tone:#00745c; --wash:#dff6ef }
 .approval-setup .as-status { --tone:#6750b1; --wash:#f0edff }
 .approval-setup .as-path { margin:0; padding:0; list-style:none; gap:5px 0; flex-wrap:wrap }
 .approval-setup .as-path li { color:#415974; font-size:12px; font-weight:600; display:inline-flex; align-items:center; line-height:1.7; white-space:nowrap }

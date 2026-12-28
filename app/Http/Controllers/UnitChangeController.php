@@ -25,7 +25,7 @@ class UnitChangeController extends Controller
     {
         $actor = $request->user();
         $filters = $request->validate(['state' => 'nullable|string|max:40', 'q' => 'nullable|string|max:150',
-            'property' => 'nullable|integer', 'month' => 'nullable|date_format:Y-m', 'process' => 'nullable|in:movement,rent,status,claim']);
+            'property' => 'nullable|integer', 'month' => 'nullable|date_format:Y-m', 'process' => 'nullable|in:movement,rent,status,claim,override']);
         $register = app(UnitChangeRegister::class)->search($actor, $kind ?? ($filters['process'] ?? null), $filters);
         $create = $this->workflow->holds($actor, 'Field Officer') || $this->workflow->holds($actor, 'Director');
 
@@ -56,6 +56,8 @@ class UnitChangeController extends Controller
 
     public function create(Request $request, string $kind)
     {
+        // A return override is asked for on the return itself, not from this form.
+        abort_if($kind === 'override', 404);
         $actor = $request->user();
         abort_unless($this->workflow->hasPage($actor), 403);
         $prior = $request->filled('resubmit') ? UnitChange::where('kind', $kind)->where('creator_id', $actor->id)
@@ -122,6 +124,7 @@ class UnitChangeController extends Controller
 
     public function store(Request $request, string $kind)
     {
+        abort_if($kind === 'override', 404);
         abort_unless($this->workflow->hasPage($request->user()), 403);
         if ($kind === 'claim') {
             $request->merge(['effective_on' => UnitChangeEffects::today()]);

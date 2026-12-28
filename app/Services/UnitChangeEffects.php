@@ -14,6 +14,11 @@ use Illuminate\Support\Facades\Schema;
 
 class UnitChangeEffects
 {
+    /**
+     * @param ReturnThresholdOverrideService $overrides saves a return override at its last approval
+     */
+    public function __construct(private ReturnThresholdOverrideService $overrides) {}
+
     public static function today(): string
     {
         return now('Africa/Nairobi')->toDateString();
@@ -49,7 +54,7 @@ class UnitChangeEffects
             Check::fail('Select an existing unit.');
         }
         if ($kind !== 'claim' && UnitChange::whereIn('state', ['pending', 'scheduled', 'blocked'])
-            ->where('kind', '!=', 'claim')->when($ignore, fn ($q) => $q->where('id', '!=', $ignore))
+            ->whereNotIn('kind', ['claim', ReturnThresholdOverrideService::KIND])->when($ignore, fn ($q) => $q->where('id', '!=', $ignore))
             ->where(fn ($q) => $q->whereIn('unit_id', $ids)->orWhereIn('destination_id', $ids))->exists()) {
             Check::fail('A unit already has an open request. Complete or cancel it first.');
         }
@@ -167,6 +172,10 @@ class UnitChangeEffects
 
     public function apply(UnitChange $change, int $actor): array
     {
+        // A return override is not about the unit: its last approval only saves the override for the next generation.
+        if ($change->kind === ReturnThresholdOverrideService::KIND) {
+            return $this->overrides->apply($change, $actor);
+        }
         $date = $change->effective_on->toDateString();
         $d = $this->inspect($change->kind, $change->details, $date, $change->id);
         $approved = $change->details;

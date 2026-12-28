@@ -75,6 +75,30 @@ class UnitChangeService
         }, 3);
     }
 
+    /**
+     * Open an approval request that a feature has already checked, with no unit inspection and no unit lock.
+     * It starts at the first approver of the published flow; the last approval takes effect on the effective date.
+     *
+     * @param User $actor the field officer asking
+     * @param string $kind the flow, for example override
+     * @param array $details what the approvers see; needs property_id, unit_id, property, unit, tenant and reason
+     * @param string $date effective date, Y-m-d
+     */
+    public function submitPrepared(User $actor, string $kind, array $details, string $date): UnitChange
+    {
+        abort_unless($this->workflow->hasPage($actor), 403);
+
+        return DB::transaction(function () use ($actor, $kind, $details, $date) {
+            $c = new UnitChange($this->workflow->current($kind) + ['creator_id' => $actor->id, 'kind' => $kind, 'revision' => 1]);
+            $c->fill(['state' => 'pending', 'step' => 0, 'property_id' => $details['property_id'], 'unit_id' => $details['unit_id'],
+                'effective_on' => $date, 'details' => $details])->save();
+            $this->record($c, $actor->id, 'submitted', $details['reason'], ['details' => $details]);
+            $this->notify($c, $actor->id);
+
+            return $c;
+        }, 3);
+    }
+
     private function rentRole(User $user, string $setting): bool
     {
         $roles = LeaseEscalationNotificationSetting::first()?->$setting ?? [];

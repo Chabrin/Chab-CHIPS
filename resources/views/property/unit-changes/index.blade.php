@@ -4,7 +4,7 @@
 @php
     $labels = \App\Models\UnitChange::LABELS;
     $types = \App\Models\UnitChange::TYPES;
-    $icons = ['rent'=>'trending-up','movement'=>'move','status'=>'home','claim'=>'receipt',''=>'list'];
+    $icons = ['rent'=>'trending-up','movement'=>'move','status'=>'home','claim'=>'receipt','override'=>'list',''=>'list'];
     $states = ['pending'=>'Pending','scheduled'=>'Scheduled','completed'=>'Applied','blocked'=>'Blocked',
         'returned'=>'Returned','rejected'=>'Rejected','cancelled'=>'Cancelled','recorded'=>'Recorded'];
     $amount = fn($n) => is_numeric($n) ? number_format($n,2) : '—';
@@ -13,12 +13,15 @@
     @include('property.unit-changes.messages')
     @php
         $title = $labels[$kind] ?? 'Unit Change Approvals';
-        $createLabel = $kind ? \App\Models\UnitChange::createLabel($kind) : null;
+        // A return override is asked for on the return itself, so its register has no create button.
+        $create = $create && $kind !== 'override';
+        $createLabel = $kind && $kind !== 'override' ? \App\Models\UnitChange::createLabel($kind) : null;
         $descriptions = [
             'rent'=>'Review changes to monthly rent and track when they take effect.',
             'movement'=>'Track transfers between units, including moves to another property.',
             'status'=>'Assign a unit to an owner or caretaker, or return it to normal rental.',
             'claim'=>'Trace payments posted to the wrong unit and follow each correction.',
+            'override'=>'Requests to pay or hold back a rent line of a draft return, against the 85% rule. They are asked for on the return itself.',
             ''=>'Review requests and follow their progress through approval.'
         ];
         $columns = match($kind) {
@@ -26,11 +29,12 @@
             'movement'=>['Tenant','From','To','Old rent','New rent','Arrears','Move date'],
             'status'=>['Property / unit','Current use','Requested use','Occupant','Effective date'],
             'claim'=>['Transaction','Amount','Code on slip','Correct code','Tenant','Verification'],
+            'override'=>['Property / unit','Tenant','Decision asked','Effective date'],
             default=>['Request','Property / unit','Tenant or occupant','Effective date']
         };
         $filtered = count(array_filter($filters, fn($value) => filled($value))) > 0;
         $state = $filters['state'] ?? '';
-        $name = ['rent'=>'rent reviews','movement'=>'tenant movements','claim'=>'wrong code claims','status'=>'owner or caretaker requests',''=>'requests'][$kind];
+        $name = ['rent'=>'rent reviews','movement'=>'tenant movements','claim'=>'wrong code claims','status'=>'owner or caretaker requests','override'=>'return overrides',''=>'requests'][$kind];
     @endphp
     <div class="uc-head">
         <div class="uc-title">

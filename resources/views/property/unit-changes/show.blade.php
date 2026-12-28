@@ -14,7 +14,9 @@
         'status'=>[['Previous use',$types[$d['current_type']],$d['property'].' · '.$d['unit']],
                    ['Requested use',$types[$d['type']],$d['type']==1?'Available for rental':'No monthly invoices · KES 0.00']],
         'claim'=>[['Account on slip',$d['original_property'].' · '.$d['wrong_code'],$d['original_tenant']],
-                  ['Correct account',$d['property'].' · '.$d['unit'],$d['tenant']]]
+                  ['Correct account',$d['property'].' · '.$d['unit'],$d['tenant']]],
+        'override'=>[['Now on the return',$d['direction']==='release'?'Held back':'Paid to the landlord',($d['property'].' · '.$d['unit'].' · previous rent invoice '.($d['pay_percentage']!==null&&$d['pay_percentage']!==''?$d['pay_percentage'].'% paid':'paid share not recorded'))],
+                     ['Asked for',$d['direction']==='release'?'Pay this rent':'Hold back this rent','Rent line of '.$money($d['rent_amount'])]]
     };
     $fields=match($kind) {
         'movement'=>['tenant'=>'Tenant','phone'=>'Telephone','identity'=>'ID ending','end'=>'New lease end',
@@ -22,7 +24,8 @@
             'deposit_difference'=>'Deposit difference','deposit_instruction'=>'Deposit treatment'],
         'rent'=>['tenant'=>'Tenant'],
         'status'=>['occupant'=>'New occupant','pending_recoveries'=>'Pending recoveries','outstanding'=>'Outstanding balance'],
-        'claim'=>['reference'=>'Transaction reference','paid_on'=>'Transaction date','amount'=>'Payment amount','allocated'=>'Previously allocated']
+        'claim'=>['reference'=>'Transaction reference','paid_on'=>'Transaction date','amount'=>'Payment amount','allocated'=>'Previously allocated'],
+        'override'=>['tenant'=>'Tenant','return_code'=>'Return','return_period'=>'Return period']
     };
     $fields['reason']='Reason';
     $current=$events->where('revision',$c->revision);
@@ -112,7 +115,9 @@
                     @endforeach
                     @if($bypass)<li class="done"><b>✓</b><span>Director direct approval<small>{{ $bypass->name }}</small></span></li>@endif
                 </ol>
-                @if($c->state==='returned' && $c->creator_id==$actor->id)
+                @if($c->state==='returned' && $c->creator_id==$actor->id && $kind==='override')
+                <p class="mt-3">Open the return and ask for the override again with the correction.</p>
+                @elseif($c->state==='returned' && $c->creator_id==$actor->id)
                 <a class="btn btn-primary mt-3" href="{{ route('unit-changes.create',[$kind,'resubmit'=>$c->id]) }}">Correct and resubmit</a>
                 @endif
             </section>
@@ -125,7 +130,7 @@
                 <textarea id="uc-notes" class="form-control" rows="3" name="notes" maxlength="1500">{{ old('notes') }}</textarea>
                 <p>Give a reason for a return, rejection, cancellation or direct approval.</p>
                 <div class="uc-actions">
-                    @if($assigned)<button name="action" value="approve" class="btn btn-primary w-100">{{ $c->step===count($c->steps)-1?'Confirm and apply on effective date':'Approve and forward' }}</button>@endif
+                    @if($assigned)<button name="action" value="approve" class="btn btn-primary w-100">{{ $c->step===count($c->steps)-1?($kind==='override'?'Confirm the override':'Confirm and apply on effective date'):'Approve and forward' }}</button>@endif
                     @if((($assigned || $direct) && $c->state==='pending') || ($manage && $c->state==='blocked'))
                         <button name="action" value="return" class="btn uc-secondary">Return for correction</button>
                         @if($c->state==='pending')<button name="action" value="reject" class="btn btn-outline-danger">Reject</button>@endif
