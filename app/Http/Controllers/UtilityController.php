@@ -73,6 +73,27 @@ class UtilityController extends Controller
 
     public function getTenantDetails($id)
     {
+        // The invoice form needs all visible tenancies, not the arbitrary first lease of a returning tenant.
+        if (request()->boolean('invoice_context')) {
+            $user = request()->user();
+            $role = \Illuminate\Support\Facades\DB::table('cb_role_user')->where('user_id', $user?->id)->value('role_id');
+            abort_unless($user && !$user->block && \App\Services\TenantReviewAccess::roleHasPage((int) $role, '/tenants/invoiceitems'), 403);
+            $tenant = Client::tenants()->findOrFail($id);
+            $leases = \App\Models\LeaseAgreement::where('tenant_id', $tenant->id)
+                ->whereIn('property_id', \App\Models\Property::select('id'))
+                ->whereNotIn('lease_status', ['Cancelled', 'Withdrawn'])
+                ->where(fn ($query) => $query->whereNull('current_status_id')->orWhere('current_status_id', '!=', \App\Services\LeaseAgreementApprovalService::STATUS_REJECTED))
+                ->with(['property', 'unit'])->orderByRaw("CASE WHEN lease_status = 'Active' THEN 0 ELSE 1 END")
+                ->orderByDesc('date_start')->orderByDesc('id')->get()->map(fn ($lease) => [
+                    'id' => $lease->id, 'property_id' => $lease->property_id, 'property_name' => $lease->property?->property_name,
+                    'unit_id' => $lease->unit_id, 'unit_name' => $lease->unit?->unit_code ?: $lease->unit?->unit_name,
+                    'reference' => $lease->ref_number, 'status' => $lease->lease_status,
+                    'start' => $lease->date_start?->format('Y-m-d'), 'end' => $lease->date_end?->format('Y-m-d'),
+                    'acquisition_date' => $lease->property?->acquisition_date?->format('Y-m-d'),
+                ]);
+            return response()->json(['success' => true, 'tenant' => ['id' => $tenant->id, 'names' => $tenant->names,
+                'mobile_number' => $tenant->mobile_number, 'email' => $tenant->email_address, 'national_id' => $tenant->national_id], 'leases' => $leases]);
+        }
         try {
             $tenant = Client::with(['property', 'unit', 'lease.property', 'lease.unit'])
                 ->where('id', $id)

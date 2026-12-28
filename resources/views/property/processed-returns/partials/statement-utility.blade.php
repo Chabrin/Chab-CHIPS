@@ -12,7 +12,7 @@
                 <tr>
                     @foreach($columns as $key => $label)
                         @if($key === 'remarks')
-                        <td>{{ $row['remarks'] ?? '' }}</td>
+                        <td>@if(!empty($row['water_arrears']))<small class="d-block text-muted">Includes water arrears: {{ number_format($row['water_arrears'],2) }}</small>@endif{{ $row['remarks'] ?? '' }}</td>
                         @elseif(in_array($key, ['unit_code', 'tenant_name']))
                         <td>{{ $row[$key] }}</td>
                         @else

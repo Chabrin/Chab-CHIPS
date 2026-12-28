@@ -97,9 +97,12 @@ class InvoicingController extends Controller
             ? DebtorInvoice::tenantInvoices()->where('batch_number', $invoice->batch_number)
                 ->where('property_id', $invoice->property_id)->orderBy('id')->limit(21)->get()
             : collect();
+        $arrearAudit = $invoice->is_arrear_id === 'Yes' && \Illuminate\Support\Facades\Schema::hasTable('cb_audit_logs')
+            ? \App\Models\AuditLogs::where('table_name', $invoice->getTable())->where('record_id', $invoice->id)
+                ->where('operation', 'historical_invoice')->latest()->first() : null;
 
         return view('property.invoices.tenant-invoice-details', compact(
-            'invoice', 'item', 'creator', 'deposits', 'transactions', 'batchInvoices'
+            'invoice', 'item', 'creator', 'deposits', 'transactions', 'batchInvoices', 'arrearAudit'
         ));
     }
 
@@ -266,8 +269,10 @@ class InvoicingController extends Controller
      */
     public function createInvoiceItem()
     {
+        abort_unless(ManualInvoiceContextController::allowed(request()->user()), 403);
         try {
-            return view('property.invoices.create-invoice-item');
+            $properties = Property::orderBy('property_name')->get(['id', 'property_name', 'reference_number']);
+            return view('property.invoices.create-invoice-item', compact('properties'));
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error loading create invoice item page: ' . $e->getMessage());
@@ -280,6 +285,8 @@ class InvoicingController extends Controller
      */
     public function storeInvoiceItem(Request $request)
     {
+        $roleId = DB::table('cb_role_user')->where('user_id', $request->user()?->id)->value('role_id');
+        abort_unless($request->user() && !$request->user()->block && \App\Services\TenantReviewAccess::roleHasPage((int) $roleId, '/tenants/invoiceitems'), 403);
         try {
             $validated = $request->validate([
                 'tenant_id' => 'required|integer',
@@ -290,15 +297,45 @@ class InvoicingController extends Controller
                 'date_due' => 'required|date',
                 'returns_period' => 'required|date',
                 'total_amount' => 'required|numeric|min:0',
-                'is_arrear' => 'required|in:Yes,No'
+                'is_arrear' => 'required|in:Yes,No',
+                'arrear_reason' => 'nullable|required_if:is_arrear,Yes|string|max:1000',
             ]);
 
+            $property = Property::whereKey($validated['property_id'])->first();
+            $lease = LeaseAgreement::whereKey($validated['lease_id'])->first();
+            $unit = \App\Models\Unit::whereKey($validated['unit_id'])->first();
+            if (!$property || !$lease || !$unit || (int) $lease->tenant_id !== (int) $validated['tenant_id']
+                || (int) $lease->property_id !== (int) $property->id || (int) $lease->unit_id !== (int) $unit->id
+                || (int) $unit->property_id !== (int) $property->id) {
+                throw new \RuntimeException('Select the correct tenant, property, unit and lease before creating the invoice.');
+            }
+            if ((int) $lease->current_status_id === \App\Services\LeaseAgreementApprovalService::STATUS_REJECTED
+                || in_array($lease->lease_status, ['Cancelled', 'Withdrawn'], true)) {
+                throw new \RuntimeException('An invoice cannot be created against a rejected, cancelled or withdrawn lease.');
+            }
+            $item = InvoiceableItem::find($validated['item_type_id']);
+            if (!$item) {
+                throw new \RuntimeException('Select a valid invoice item.');
+            }
+            $period = \App\Services\InvoiceBillingService::firstOfMonth($validated['returns_period']);
+            if ($item->billing_code === \App\Services\InvoiceBillingService::RENT_CODE || strtoupper(trim((string) $item->item_name)) === 'RENT') {
+                if ($period < now()->startOfMonth()->toDateString() && $validated['is_arrear'] !== 'Yes') {
+                    throw new \RuntimeException('For a previous rent month, select Is Arrear = Yes and enter the reason.');
+                }
+                if ($validated['is_arrear'] === 'Yes' && $period >= now()->startOfMonth()->toDateString()) {
+                    throw new \RuntimeException('Historical rent must relate to an earlier billing month. For current or future rent, select Normal invoice.');
+                }
+                if ($validated['is_arrear'] === 'Yes' && (float) $validated['total_amount'] <= 0) {
+                    throw new \RuntimeException('Enter the positive outstanding rent amount.');
+                }
+            }
             $invoice = $this->createSingleDebtorInvoice($validated);
 
             return response()->json([
                 'success' => true,
                 'message' => 'Invoice created successfully',
-                'invoice' => $invoice
+                'invoice' => $invoice,
+                'details_url' => route('invoices.tenant.items.show', Crypt::encryptString((string) $invoice->id)),
             ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             return response()->json([
@@ -1889,6 +1926,8 @@ class InvoicingController extends Controller
                     ->where('batch_number', $batchNumber)
                     ->count();
 
+                // Fixed water uses the same transactional invoice and journal path.
+                $generatedCount += app(\App\Services\WaterBillingService::class)->generateFixed($billingDateFormatted, $billingDateFormatted, null, null, $batchNumber);
                 // Fill in the tracking row created above with the final outcome.
                 DB::table('sys_pm_generated_invoice_months')
                     ->where('id', $trackingId)

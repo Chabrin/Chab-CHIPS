@@ -74,7 +74,7 @@
                 <td class="r">{{ $amt($row['elec_bill']) }}</td>
                 <td class="r">{{ $amt($row['water_bill']) }}</td>
                 <td class="r">{{ $amt($row['service_charge']) }}</td>
-                <td class="remarks">{{ $row['remarks'] ?? '' }}</td>
+                <td class="remarks">@if(!empty($row['water_arrears']))<div>Includes water arrears: {{ number_format($row['water_arrears'],2) }}</div>@endif{{ $row['remarks'] ?? '' }}</td>
             </tr>
             @empty
             <tr>

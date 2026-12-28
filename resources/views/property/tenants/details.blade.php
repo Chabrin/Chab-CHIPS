@@ -8,6 +8,9 @@
                     <div class="card-header card-no-border d-flex align-items-center">
                         <h5 class="mb-0">Tenant - {{ $tenantRecord->names ?? $tenant->names }}</h5>
                         <div class="ms-auto d-flex gap-2">
+                            @if(\App\Http\Controllers\ManualInvoiceContextController::allowed(auth()->user()))
+                                <a href="{{ route('invoices.tenant.items.create', ['tenant_id' => $tenant->id]) }}" class="btn btn-outline-primary btn-sm d-flex align-items-center"><span class="material-symbols-outlined">add</span><span class="ms-1">Create Invoice</span></a>
+                            @endif
                             <a href="{{ url('/tenants/listing') }}" class="btn btn-light btn-sm d-flex align-items-center">
                                 <span class="material-symbols-outlined">arrow_back</span>
                                 <span class="ms-1">Back to Search</span>

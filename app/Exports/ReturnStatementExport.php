@@ -58,7 +58,9 @@ class ReturnStatementExport
             foreach ($columns as $key) {
                 $cell = $col++ . $row;
                 if (in_array($key, ['unit_code', 'tenant_name', 'remarks'])) {
-                    $text($cell, $tenant[$key] ?? '');
+                    $value = $tenant[$key] ?? '';
+                    if ($key === 'remarks' && !empty($tenant['water_arrears'])) $value = trim('Includes water arrears: ' . number_format($tenant['water_arrears'], 2) . ' ' . $value);
+                    $text($cell, $value);
                 } else {
                     $sheet->setCellValue($cell, $tenant[$key]);
                 }

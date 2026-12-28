@@ -46,8 +46,10 @@ class DebtorInvoice extends Model
         'zone_manager_id',
         'vat_on_commission',
         'override_period_check',
+        'is_arrear_id',
         'created_date',
-        'created_at'
+        'created_at',
+        'water_policy_id', 'water_bill_period', 'water_payment_rule'
     ];
 
     protected $casts = [

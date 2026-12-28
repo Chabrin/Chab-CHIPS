@@ -281,19 +281,20 @@ trait ReturnThresholdTrait
                 throw new \Exception("Item configuration not found for item_type_id: {$invoice->item_type_id}");
             }
 
-            // Calculate threshold using commisionable_amount (not total_amount)
-            $threshold = $this->calculateThreshold($invoice->commisionable_amount, $invoice->current_balance);
-
-            // Determine payable status
-            $payableStatusId = $this->determinePayableStatus(
-                $invoiceId,
-                $threshold,
-                $invoice->current_status_id,
-                $itemConfig->advance_payable,
-                $invoice->lease_id,
-                $invoice->item_type_id,
-                $invoice->date_due
-            );
+            if (!empty($invoice->water_payment_rule)) {
+                if ((int)$return->payable_status_id === 17) return true; // Already processed.
+                $total = (float)$invoice->total_amount;
+                $balance = (float)$invoice->current_balance;
+                $threshold = $total > 0 ? round(max(0, min(100, ($total - $balance) / $total * 100)), 2) : 0;
+                $payableStatusId = ($invoice->water_payment_rule === 'advance' || ($total > 0 && $balance <= 0)) ? 1 : 0;
+            } else {
+                // Keep legacy threshold rules unchanged.
+                $threshold = $this->calculateThreshold($invoice->commisionable_amount, $invoice->current_balance);
+                $payableStatusId = $this->determinePayableStatus(
+                    $invoiceId, $threshold, $invoice->current_status_id, $itemConfig->advance_payable,
+                    $invoice->lease_id, $invoice->item_type_id, $invoice->date_due
+                );
+            }
 
             // Update return record
             $updated = $this->updateReturnRecord($invoiceId, $threshold, $payableStatusId);

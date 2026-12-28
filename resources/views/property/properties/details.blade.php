@@ -1,5 +1,6 @@
 @extends('layouts.main')
 @section('content')
+@php($canCreateInvoice = \App\Http\Controllers\ManualInvoiceContextController::allowed(auth()->user()))
 <div class="page-body" style="padding-top:10px;">
     <div class="container-fluid">
         <div class="row">
@@ -13,6 +14,9 @@
                             @endunless
                         </h5>
                         <div class="ms-auto d-flex gap-2">
+                            @if($property->active && auth()->user()->isAbleTo('read_properties'))
+                            <a class="btn btn-outline-primary btn-sm" href="{{ route('water-billing.show',$property->id) }}">Water Billing</a>
+                            @endif
                             @if(\App\Services\PropertyTransferAccess::allows(auth()->user(), 'view'))
                             <a class="btn btn-outline-primary btn-sm" href="{{ route('property-transfers.index', ['property_id' => $property->id]) }}">Ownership / transfer history</a>
                             @endif
@@ -412,6 +416,7 @@
                                                     <th>ID Number</th>
                                                     <th>Unit</th>
                                                     <th>Status</th>
+                                                    @if($canCreateInvoice)<th>Action</th>@endif
                                                 </tr>
                                             </thead>
                                             <tbody></tbody>
@@ -1181,6 +1186,13 @@
                             : '<span class="badge bg-secondary text-white">Moved out</span>';
                     }
                 }
+                @if($canCreateInvoice)
+                ,{ data: null, orderable: false, searchable: false, render: function(data,type,row) {
+                    if (type !== 'display' || !row.id) return '';
+                    const query = new URLSearchParams({tenant_id:row.id, property_id:@json($property->id)});
+                    return $('<a>', {href:@json(route('invoices.tenant.items.create'))+'?'+query, class:'btn btn-outline-primary btn-sm', text:'Create invoice'})[0].outerHTML;
+                }}
+                @endif
             ],
             order: [
                 [5, 'asc'],

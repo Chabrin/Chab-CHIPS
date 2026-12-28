@@ -62,6 +62,7 @@ class InvoiceBillingService
      * @param object $invoice an invoice row; item_name is used when it was joined in
      */
     public static function itemName(object $invoice): string {
+        if (!empty($invoice->water_payment_rule)) return 'WATER BILL';
         foreach ([$invoice->item_name ?? null, $invoice->return_type_id ?? null] as $name) {
             if (trim((string) $name) !== '') {
                 return strtoupper(trim((string) $name));

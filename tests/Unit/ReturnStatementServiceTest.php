@@ -19,6 +19,16 @@ class ReturnStatementServiceTest extends TestCase
         return $line;
     }
 
+    public function test_water_arrears_are_an_informational_subset_not_extra_income(): void
+    {
+        $data = app(ReturnStatementService::class)->build(collect([
+            $this->line(1, 'Water Bill', 500), $this->line(2, 'WATER BILL ARREARS', 1500),
+        ]));
+        $this->assertSame(2000.0, $data['totals']['water_bill']);
+        $this->assertSame(1500.0, $data['tenantRows'][0]['water_arrears']);
+        $this->assertSame(1500.0, $data['totals']['water_arrears']);
+    }
+
     public function test_signed_balances_and_totals_survive_pivoting_without_mixing_properties(): void
     {
         $data = app(ReturnStatementService::class)->build(collect([

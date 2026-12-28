@@ -86,6 +86,7 @@
 @endsection
 
 @section('content')
+@php($canCreateInvoice = \App\Http\Controllers\ManualInvoiceContextController::allowed(auth()->user()))
 <div class="page-body" style="padding-top:10px;">
     <div class="container-fluid">
         <div class="row">
@@ -199,6 +200,9 @@
                                 <div class="stmt-meta" id="stmt_meta"></div>
                             </div>
                             <div class="d-flex flex-wrap gap-2">
+                                @if($canCreateInvoice)
+                                    <a id="statement_create_invoice" class="btn btn-primary btn-sm d-none"><span class="material-symbols-outlined align-middle" aria-hidden="true">add</span> Create invoice</a>
+                                @endif
                                 <button type="button" class="btn btn-outline-primary btn-sm" id="download_pdf_btn" disabled>
                                     <span class="material-symbols-outlined align-middle" aria-hidden="true">picture_as_pdf</span>
                                     Download PDF
@@ -362,6 +366,7 @@
 
         const tenantOption = tenant => ({
             ...tenant,
+            raw_id: tenant.id,
             id: tenant.encrypted_id,
             text: [tenant.names, (tenant.unit_labels?.length ? tenant.unit_labels : tenant.unit_codes)?.join(', '),
                 tenant.mobile_number, tenant.reference_number]
@@ -714,6 +719,11 @@
             const contact = [tenant.mobile_number, tenant.email_address, tenant.national_id && 'ID no. ' + tenant.national_id]
                 .filter(value => value && value !== 'N/A');
             $('#stmt_meta').text(contact.join(' \u00b7 '));
+            @if($canCreateInvoice)
+            const invoiceQuery = new URLSearchParams({tenant_id:tenant.raw_id});
+            if (property?.id) invoiceQuery.set('property_id', property.id);
+            $('#statement_create_invoice').toggleClass('d-none', !tenant.raw_id).attr('href', @json(route('invoices.tenant.items.create'))+'?'+invoiceQuery);
+            @endif
 
             $('#stmt_total_debit, #stmt_total_credit, #stmt_total_amount').text('\u2014');
             $('#stmt_closing_note').text('');
@@ -847,6 +857,24 @@
             const params = new URLSearchParams(statementData);
             window.location.href = '/invoices/tenant/statement/export/' + format + '?' + params.toString();
         });
+
+        @if($canCreateInvoice)
+        // A statement opened from manual invoicing starts with the exact, access-checked tenancy.
+        const invoiceLease = new URLSearchParams(location.search).get('invoice_lease_id');
+        if (invoiceLease && /^\d+$/.test(invoiceLease)) {
+            $.getJSON(@json(route('invoices.manual.tenancies')), {lease_id:invoiceLease}).done(response => {
+                const lease = response.results?.[0];
+                if (!lease) return;
+                const property = propertyOption({id:lease.property_id,property_name:lease.property_name,reference_number:lease.property_reference});
+                const tenant = {id:lease.tenant_id,raw_id:lease.tenant_id,names:lease.tenant_name,mobile_number:lease.phone,unit_labels:[lease.unit_name || lease.unit_code],text:lease.tenant_name};
+                const propOption = new Option(property.text,property.id,true,true); $(propOption).data('statementOption',property);
+                const tenOption = new Option(tenant.text,tenant.id,true,true); $(tenOption).data('statementOption',tenant);
+                $('#property_select').append(propOption).trigger('change.select2');
+                $('#tenant_select').prop('disabled',false).append(tenOption).trigger('change.select2');
+                $('#property_tenants_status').text('Tenancy selected from invoice creation.');
+            }).fail(() => $('#stmt_form_error').text('Could not preselect the tenancy. Search for the tenant to continue.').prop('hidden', false));
+        }
+        @endif
 
         // Placeholder for create modal tenant search (if modal still exists)
         $('#createStatementForm').on('submit', function(e) {

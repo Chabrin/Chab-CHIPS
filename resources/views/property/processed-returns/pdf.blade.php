@@ -87,7 +87,7 @@
                     @elseif($key === 'tenant_name')
                     <td>{{ $row['tenant_name'] }}</td>
                     @elseif($key === 'remarks')
-                    <td class="remarks">{{ $row['remarks'] ?? '' }}</td>
+                    <td class="remarks">@if(!empty($row['water_arrears']))<div>Includes water arrears: {{ number_format($row['water_arrears'],2) }}</div>@endif{{ $row['remarks'] ?? '' }}</td>
                     @else
                     <td class="r">{{ in_array($key, $moneyColumns) ? $money($row[$key] ?? 0) : $amt($row[$key] ?? 0) }}</td>
                     @endif

@@ -46,6 +46,9 @@ COPY PERMISSIONS (paste when re-enabling checks):
                             </dl>
                         </div>
                         <div class="client-details-header-actions">
+                            @if(auth()->user()->isAbleTo('read_properties'))
+                            <a class="btn btn-outline-primary btn-sm" href="{{ route('water-billing.index',['client'=>$client->id]) }}">Water Billing</a>
+                            @endif
                             <a href="{{ route('property.clients.index') }}" class="btn btn-light btn-sm d-flex align-items-center">
                                 <span class="material-symbols-outlined">arrow_back</span>
                                 <span class="ms-1">Back to List</span>

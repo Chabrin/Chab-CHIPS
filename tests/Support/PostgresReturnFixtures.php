@@ -50,16 +50,17 @@ trait PostgresReturnFixtures
                 if (in_array($field, ['is_merged', 'paid_owner_correction_pending'], true)) {
                     $type = 'boolean DEFAULT FALSE';
                 }
-                if (in_array($field, ['returns_period', 'date_start', 'date_end'])) {
+                if (in_array($field, ['returns_period', 'date_start', 'date_end', 'water_bill_period'])) {
                     $type = 'date';
                 }
-                if (($model instanceof DebtorInvoice && $field === 'return_type_id') || ($model instanceof Deposit && $field === 'invoice_id')) {
+                if (($model instanceof DebtorInvoice && in_array($field, ['return_type_id', 'is_arrear_id'], true)) || ($model instanceof Deposit && $field === 'invoice_id')) {
                     $type = 'text';
                 }
                 $columns[] = '"'.$field.'" '.$type;
             }
             DB::statement('CREATE TEMP TABLE '.$model->getTable().' ('.implode(', ', $columns).') ON COMMIT DROP');
         }
+        DB::statement('CREATE TEMP TABLE sys_pm_tenants_payments_invoices (invoice_id bigint, amount_allocated numeric(18,2), trans_date_time timestamp, date_time timestamp) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE sys_pm_recoveries (ref_number text, current_status_id int, offset_invoice_id bigint, property_id bigint,
             tenant_id bigint, unit_id bigint) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE cb_money_recoveries (id bigserial PRIMARY KEY, transaction_number varchar(30), property_id int, client_id int, unit_id int, tenant_id int,
