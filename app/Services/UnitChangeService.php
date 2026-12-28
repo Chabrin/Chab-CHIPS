@@ -112,7 +112,7 @@ class UnitChangeService
         if (! in_array($change->state, ['pending', 'returned', 'blocked', 'scheduled'])) {
             return false;
         }
-        if ($this->workflow->direct($user, $change->direct)) {
+        if ($this->workflow->direct($user, $change->direct, $change->kind)) {
             return true;
         }
         if ($change->kind === 'rent' && $change->state === 'scheduled' &&
@@ -133,7 +133,7 @@ class UnitChangeService
             }
             $action = $data['action'];
             $notes = trim($data['notes'] ?? '');
-            $direct = $this->workflow->direct($user, $c->direct);
+            $direct = $this->workflow->direct($user, $c->direct, $c->kind);
             if ($action === 'cancel') {
                 abort_unless($this->canCancel($user, $c), 403);
                 $c->state = 'cancelled';
@@ -176,7 +176,7 @@ class UnitChangeService
     private function finish(UnitChange $c, User $user, bool $direct, string $notes): void
     {
         if ($direct) {
-            abort_unless($this->workflow->direct($user, $c->direct), 403);
+            abort_unless($this->workflow->direct($user, $c->direct, $c->kind), 403);
             if (trim($notes) === '') {
                 Check::fail('Give a reason for Director direct approval.');
             }

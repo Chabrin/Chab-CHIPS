@@ -64,7 +64,7 @@ class UnitChangeController extends Controller
             ->where('state', 'returned')->findOrFail($request->integer('resubmit')) : null;
         $properties = $this->workflow->properties($actor)->orderBy('property_name')->get(['id', 'property_name', 'reference_number']);
         $version = $this->workflow->current($kind);
-        $direct = $this->workflow->direct($actor, $prior?->direct ?? $version['direct']);
+        $direct = $this->workflow->direct($actor, $prior?->direct ?? $version['direct'], $kind);
         $destinations = $kind === 'movement' ? DB::table('sys_pm_properties as p')->leftJoin('sys_pm_clients as c', 'c.id', '=', 'p.client_id')
             ->orderBy('p.property_name')->get(['p.id', 'p.property_name', 'p.reference_number', 'c.names']) : [];
 
@@ -176,7 +176,7 @@ class UnitChangeController extends Controller
         $actor = $request->user();
         $c = $this->service->visible($actor, $id)->firstOrFail();
         $assigned = $c->state === 'pending' && $this->workflow->eligible($c, $c->step)->contains($actor->id);
-        $direct = $this->workflow->direct($actor, $c->direct);
+        $direct = $this->workflow->direct($actor, $c->direct, $c->kind);
         $canCancel = $this->service->canCancel($actor, $c);
         $events = DB::table('unit_change_events as e')->leftJoin('josya_users as u', 'e.actor_id', '=', 'u.id')
             ->where('e.change_id', $id)->orderBy('e.id')->get(['e.*', 'u.name']);

@@ -111,9 +111,20 @@ class UnitChangeWorkflow
             ->where('ru.user_id', $actor->id)->get(['r.name', 'r.display_name'])->contains(fn ($r) => $this->label($r) === $label);
     }
 
-    public function direct(User $actor, bool $enabled = true): bool
+    /**
+     * Whether the actor may use Director direct approval. It is a testing aid on local, testing and staging; a threshold
+     * override is the exception: a Director can confirm it in every environment while the properties have no field officer.
+     * The "direct approval" switch of the flow in Approval Setup still turns it off.
+     *
+     * @param User $actor
+     * @param bool $enabled the direct approval switch of the flow version
+     * @param string|null $kind the kind of request, when known
+     */
+    public function direct(User $actor, bool $enabled = true, ?string $kind = null): bool
     {
-        return $enabled && app()->environment(['local', 'testing', 'staging']) && $this->holds($actor, 'Director') && $this->hasPage($actor);
+        $allowedHere = $kind === ReturnThresholdOverrideService::KIND || app()->environment(['local', 'testing', 'staging']);
+
+        return $enabled && $allowedHere && $this->holds($actor, 'Director') && $this->hasPage($actor);
     }
 
     public function properties(User $actor)

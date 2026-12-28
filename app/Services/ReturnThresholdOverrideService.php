@@ -123,7 +123,7 @@ class ReturnThresholdOverrideService
             Check::fail($message);
         }
         if (! $this->actorMayRequest($actor, (int) $line->property_id)) {
-            Check::fail('Only the field officer of this property can ask for an override.');
+            Check::fail('Only the field officer of this property or a Director can ask for a threshold override.');
         }
         if (in_array((int) $line->payable_status, [34, 35, 36, 37], true)) {
             Check::fail('A recovery is marked on this line. Clear it before asking for an override.');

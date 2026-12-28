@@ -139,8 +139,13 @@
                 </div>
                 @if($direct && $c->state==='pending')
                 <div class="uc-direct">
+                    @if($kind==='override')
+                    <strong>Director</strong><p>Confirms the override now and skips the remaining steps. Enter your reason above.</p>
+                    <button name="action" value="direct" class="btn uc-secondary w-100">Director confirms the override</button>
+                    @else
                     <strong>Testing only</strong><p>Direct approval skips all remaining steps. Enter your reason above.</p>
                     <button name="action" value="direct" class="btn uc-secondary w-100">Director direct approval</button>
+                    @endif
                 </div>
                 @endif
             </form>

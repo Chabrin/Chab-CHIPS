@@ -212,6 +212,45 @@ class ReturnThresholdOverridePostgresTest extends TestCase
         $this->assertSame(1, $this->ask(1, 'release', 1)->creator_id);
     }
 
+    public function test_a_director_can_ask_for_and_confirm_an_override_in_every_environment(): void
+    {
+        DB::table('josya_users')->insert(['id' => 9, 'name' => 'Second Director', 'block' => 0]);
+        DB::table('cb_role_user')->insert(['user_id' => 9, 'role_id' => 6]);
+        DB::table('sys_user_staff_links')->insert(['user_id' => 9, 'staff_id' => 109]);
+        $this->app['env'] = 'production';
+        $workflow = $this->service->workflow;
+
+        // Direct approval stays a testing aid for the other kinds; an override is the exception, and the flow switch still turns it off
+        $this->assertFalse($workflow->direct($this->user(6)));
+        $this->assertFalse($workflow->direct($this->user(6), true, 'rent'));
+        $this->assertTrue($workflow->direct($this->user(6), true, 'override'));
+        $this->assertFalse($workflow->direct($this->user(6), false, 'override'));
+        $this->assertFalse($workflow->direct($this->user(1), true, 'override'));
+        $this->assertFalse($workflow->direct($this->user(7), true, 'override'));
+
+        // One Director captures it on a property that has a field officer, the other confirms it
+        $change = $this->ask(1, 'release', 6);
+        $this->assertSame([6, 'pending'], [$change->creator_id, $change->state]);
+        $this->assertNull(DB::table('cb_returns_threshold_overrides')->first());
+        $this->refuses(fn () => $this->service->decide($this->user(9), $change->id, ['action' => 'direct', 'step' => $change->step, 'revision' => $change->revision, 'state' => $change->state, 'notes' => '']), 'reason');
+        $done = $this->decide($change, 9, 'direct');
+        $this->assertSame('completed', $done->state);
+        $row = DB::table('cb_returns_threshold_overrides')->first();
+        $this->assertSame([501, 'release', 9, $change->id], [(int) $row->invoice_id, $row->direction, (int) $row->approved_by, (int) $row->unit_change_id]);
+        $this->assertNull($row->applied_at);
+        $this->assertSame(1, DB::table('unit_change_events')->where('change_id', $change->id)->where('action', 'direct_approved')->count());
+
+        // A user who is not a Director cannot confirm directly, even when the Director captured the request
+        $second = $this->ask(2, 'withhold', 6);
+        try {
+            $this->decide($second, 7, 'direct');
+            $this->fail('Only a Director may confirm directly');
+        } catch (HttpException $e) {
+            $this->assertSame(403, $e->getStatusCode());
+        }
+        $this->assertSame('pending', UnitChange::find($second->id)->state);
+    }
+
     public function test_requests_that_do_not_fit_the_line_are_refused(): void
     {
         $this->refuses(fn () => $this->ask(1, 'withhold'), 'already held back');
@@ -386,6 +425,8 @@ class ReturnThresholdOverridePostgresTest extends TestCase
         $this->assertStringContainsString('Pay this rent', $show);
         $this->assertStringContainsString('Director agreed with the landlord', $show);
         $this->assertStringContainsString('Decision history', $show);
+        $this->assertStringContainsString('Director confirms the override', $show);
+        $this->assertStringNotContainsString('Testing only', $show);
         $all = $render($controller->index($request));
         $this->assertStringContainsString($c->reference(), $all);
         $register = $render($controller->index($request, 'override'));
