@@ -43,6 +43,7 @@
                     @foreach($columns as $key => $label)
                         @if($key === 'remarks')
                         <td>
+                            @if(!empty($row['water_arrears']))<small class="d-block text-muted mb-1">Includes water arrears: {{ number_format($row['water_arrears'],2) }}</small>@endif
                             @if($row['remarks_line_id'])
                             <form class="statement-remarks-form" action="{{ route('returns.remarks', ['id' => encrypt($return->id), 'lineId' => encrypt($row['remarks_line_id'])]) }}" method="post">
                                 <label class="visually-hidden">Remarks for {{ $row['tenant_name'] }}, room {{ $row['unit_code'] }}</label>

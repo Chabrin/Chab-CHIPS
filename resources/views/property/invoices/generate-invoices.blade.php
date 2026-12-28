@@ -84,6 +84,9 @@
                 <div class="card">
                     <div class="card-header card-no-border d-flex align-items-center">
                         <h5 class="mb-0">Generate Invoices</h5>
+                        @if(auth()->user()->isAbleTo('read_properties'))
+                        <a class="btn btn-outline-primary btn-sm ms-auto" href="{{ route('water-billing.index') }}">Water Billing</a>
+                        @endif
                     </div>
                     <div class="card-body">
                         <!-- Info Alert -->

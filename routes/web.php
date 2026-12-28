@@ -1050,6 +1050,15 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::put('/property/unit-tenant-upload/tenants/{id}', [App\Http\Controllers\UnitTenantUploadController::class, 'updateTenant'])->name('property.unit-tenant-upload.tenants.update')->whereNumber('id');
     Route::delete('/property/unit-tenant-upload/tenants/{id}', [App\Http\Controllers\UnitTenantUploadController::class, 'destroyTenant'])->name('property.unit-tenant-upload.tenants.destroy')->whereNumber('id');
 
+    Route::prefix('property/water-billing')->name('water-billing.')->controller(\App\Http\Controllers\WaterBillingController::class)->group(function () {
+        Route::get('/', 'index')->name('index');
+        Route::get('/{id}', 'show')->name('show')->whereNumber('id');
+        Route::post('/{id}/settings', 'settings')->name('settings')->whereNumber('id');
+        Route::get('/{id}/template', 'template')->name('template')->whereNumber('id');
+        Route::post('/{id}/preview', 'preview')->name('preview')->whereNumber('id');
+        Route::post('/{id}/post', 'post')->name('post')->whereNumber('id');
+    });
+
     // Rent Invoicing (staged, client page Invoicing tab > Recurring > Rent)
     Route::post('/property/rent-invoicing/generate', [App\Http\Controllers\RentInvoicingController::class, 'generate'])->name('property.rent-invoicing.generate');
     Route::get('/property/rent-invoicing/staged', [App\Http\Controllers\RentInvoicingController::class, 'stagedData'])->name('property.rent-invoicing.staged');
@@ -1157,6 +1166,8 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::get('/tenants/invoiceitems/{encryptedId}/details', [App\Http\Controllers\InvoicingController::class, 'tenantInvoiceDetails'])->name('invoices.tenant.items.show');
     Route::post('/ajax/invoices/items/search', [App\Http\Controllers\InvoicingController::class, 'searchInvoiceItems'])->name('ajax.invoices.items.search');
     Route::post('/ajax/invoices/items/store', [App\Http\Controllers\InvoicingController::class, 'storeInvoiceItem'])->name('ajax.invoices.items.store');
+    Route::get('/ajax/invoices/manual/tenancies', [App\Http\Controllers\ManualInvoiceContextController::class, 'search'])->name('invoices.manual.tenancies');
+    Route::get('/ajax/invoices/manual/preview', [App\Http\Controllers\ManualInvoiceContextController::class, 'preview'])->name('invoices.manual.preview');
 
     // Tenant Deposits (MUST come before /tenants/{encryptedId} route)
     Route::get('/tenant/deposits', [App\Http\Controllers\InvoicingController::class, 'tenantDeposits'])->name('deposits.tenant.index');

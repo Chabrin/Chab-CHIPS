@@ -30,6 +30,8 @@
                         'Status' => $invoice->status_name,
                         'Saved narration' => $invoice->narration,
                         'Saved item label' => $invoice->return_type_id,
+                        'Marked as arrear' => $invoice->is_arrear_id,
+                        'Historical arrear reason' => $arrearAudit?->new_data['reason'] ?? null,
                     ] as $label => $value)
                         <dt class="col-sm-3 mb-2">{{ $label }}</dt><dd class="col-sm-9 text-break">{{ filled($value) ? $value : 'Not recorded' }}</dd>
                     @endforeach

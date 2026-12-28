@@ -24,7 +24,8 @@ use Illuminate\Support\Facades\Log;
  * lines already passed on for that invoice, so nothing goes out twice. For a bill that is a line named after the bill;
  * for rent of an earlier month it is a RENT ARREARS line, paid as collected (the 85% rule does not apply to it) with
  * commission and VAT at the SLA rate on the amount. This applies only to invoices raised in this app (created_by is
- * set) that already appeared in an earlier return. The migrated legacy invoices have no created_by: the old system
+ * set) that already appeared in an earlier return, or explicitly marked historical rent created after its billing
+ * month (including a property newly acquired after that month). The migrated legacy invoices have no created_by: the old system
  * returned their late money in lines that do not point back at the invoice (79% of the legacy invoices that look
  * unreturned have such a RENT ARREARS line for the same tenant, unit and month), so paying them again would double pay.
  *
@@ -37,6 +38,21 @@ use Illuminate\Support\Facades\Log;
  */
 trait ReturnsRentLinesTrait
 {
+    /** Only an explicitly raised prior-month rent invoice is eligible without a preceding return line. */
+    private function historicalRentSql(string $isRent): string
+    {
+        if (!\Illuminate\Support\Facades\Schema::hasColumn('sys_pm_debtors_invoices', 'is_arrear_id')) return 'FALSE';
+        return "({$isRent} AND i.created_by IS NOT NULL AND COALESCE(i.is_arrear_id::text, '') = 'Yes'
+            AND COALESCE(i.returns_period::date < date_trunc('month', i.date_time::timestamp)::date, FALSE))";
+    }
+
+    /** A later receipt must not leak into an earlier return when processing a historical invoice. */
+    private function historicalRentCollectedSql(string $month, string $collected): string
+    {
+        return "GREATEST({$collected} - COALESCE((SELECT SUM(a.amount_allocated) FROM sys_pm_tenants_payments_invoices a
+            WHERE a.invoice_id = i.id AND COALESCE(a.trans_date_time, a.date_time)::date >= ({$month} + INTERVAL '1 month')::date), 0), 0)";
+    }
+
     /**
      * Insert rent lines from approved invoices into cb_returns_clients.
      *
@@ -65,8 +81,12 @@ trait ReturnsRentLinesTrait
 
         // The item of an invoice: its catalog name, or for legacy invoices (no item_type_id) the name stored on the
         // invoice, or the narration prefix when that is blank ("Service Charge FOR August 2026").
+        $hasWaterPolicy = \Illuminate\Support\Facades\Schema::hasColumn('sys_pm_debtors_invoices', 'water_payment_rule');
         $itemName = "LEFT(COALESCE(it.item_name, NULLIF(i.return_type_id, ''), split_part(i.narration, ' FOR ', 1)), 80)";
+        if ($hasWaterPolicy) $itemName = "(CASE WHEN i.water_payment_rule IS NOT NULL THEN 'Water Bill' ELSE {$itemName} END)";
         $isRent = "(UPPER({$itemName}) = 'RENT')";
+        $historicalRent = $this->historicalRentSql($isRent);
+        $createdByMonthEnd = $historicalRent !== 'FALSE' ? "(i.date_time::date < ({$month} + INTERVAL '1 month')::date)" : 'TRUE';
         // Rent of the return month is a RENT CURRENT line; rent of an earlier month that comes in late is RENT ARREARS.
         // A mini return has no current-month rent line, everything it carries is late money.
         $isCurrent = $isMini ? "FALSE" : "(i.returns_period::date = {$month})";
@@ -75,6 +95,10 @@ trait ReturnsRentLinesTrait
         // What the tenant has paid of an invoice (never more than the invoice), less what earlier returns already passed
         // on for it: only the difference is passed to the landlord now, so money that comes in late goes out once.
         $collected = "LEAST(i.total_amount, GREATEST(i.total_amount - COALESCE(i.current_balance, i.total_amount), 0))";
+        if ($historicalRent !== 'FALSE') {
+            $historicalCollected = $this->historicalRentCollectedSql($month, $collected);
+            $collected = "CASE WHEN {$historicalRent} THEN {$historicalCollected} ELSE {$collected} END";
+        }
         // Migrated service-charge invoices name the item in the narration instead of item_type_id.
         // Use the catalogue setting only when it identifies one unambiguous service-charge item.
         $serviceNames = ['SERVICE CHARGE', 'SERVICE CHARGES'];
@@ -100,18 +124,26 @@ trait ReturnsRentLinesTrait
             }
         }
         // Advance payable means the full invoice is due to the landlord before collection.
+        $managedWater = $hasWaterPolicy ? "(i.water_payment_rule IS NOT NULL AND {$isRent} = FALSE)" : "FALSE";
+        $waterPaid = $hasWaterPolicy ? "(i.current_balance IS NOT NULL AND i.current_balance <= 0 AND COALESCE((SELECT SUM(a.amount_allocated) FROM sys_pm_tenants_payments_invoices a WHERE a.invoice_id = i.id AND COALESCE(a.trans_date_time, a.date_time)::date < ({$month} + INTERVAL '1 month')::date), 0) >= i.total_amount)" : "FALSE";
         $advance = "((NOT {$isRent} AND i.created_by IS NOT NULL AND COALESCE(it.advance_payable, 'No') = 'Yes') OR {$legacyAdvance})";
-        $owed = "CASE WHEN {$advance} THEN i.total_amount ELSE {$collected} END";
+        $owed = $hasWaterPolicy
+            ? "CASE WHEN {$managedWater} THEN CASE WHEN i.water_payment_rule = 'advance' OR (i.water_payment_rule = 'fully_collected' AND {$waterPaid}) THEN i.total_amount ELSE 0 END WHEN {$advance} THEN i.total_amount ELSE {$collected} END"
+            : "CASE WHEN {$advance} THEN i.total_amount ELSE {$collected} END";
         $payable = "GREATEST({$owed} - CASE WHEN {$legacyAdvance} THEN legacy_prev.returned ELSE prev.returned END, 0)";
 
         // A main return takes this month's invoices (rent and bills), plus invoices of earlier months that were raised
         // in this app, already appeared in an earlier return and have been paid further since. A mini return takes only
-        // that late money, from the return month and before. An invoice that never appeared in a return is left alone,
-        // and so is a migrated legacy invoice, so what the legacy system already returned cannot be paid twice.
-        $sweep = ($isMini ? "i.returns_period::date <= {$month}" : "i.returns_period::date < {$month}") . " AND i.created_by IS NOT NULL AND prev.lines > 0 AND {$payable} > 0";
-        $wanted = $isMini ? "({$sweep})" : "(i.returns_period::date = {$month} OR ({$sweep}))";
+        // that late money, from the return month and before. An unlinked old invoice is left alone unless staff
+        // explicitly created it as historical rent; an imported legacy invoice must never be swept twice.
+        $sweep = ($isMini ? "i.returns_period::date <= {$month}" : "i.returns_period::date < {$month}") . " AND i.created_by IS NOT NULL AND (prev.lines > 0 OR {$historicalRent}) AND (NOT {$historicalRent} OR {$createdByMonthEnd}) AND {$payable} > 0";
+        // Managed water may become fully payable several months later, even with no earlier return line.
+        $waterSweep = "({$managedWater} AND " . ($isMini ? "i.returns_period::date <= {$month}" : "i.returns_period::date < {$month}") . " AND {$payable} > 0)";
+        $sweep = "(({$sweep}) OR {$waterSweep})";
+        $wanted = $isMini ? "({$sweep})" : "((i.returns_period::date = {$month} AND NOT {$historicalRent}) OR ({$sweep}))";
         // The same limit on the invoice alone, so the look-up of earlier returns runs only for invoices with money paid
         $paidSome = "i.created_by IS NOT NULL AND i.total_amount > COALESCE(i.current_balance, i.total_amount)";
+        $paidSome = "({$paidSome} OR {$managedWater})";
         $prefilter = $isMini
             ? "i.returns_period::date <= {$month} AND {$paidSome}"
             : "(i.returns_period::date = {$month} OR (i.returns_period::date < {$month} AND {$paidSome}))";
@@ -143,7 +175,7 @@ trait ReturnsRentLinesTrait
 
         // The look-up of earlier lines: a main return leaves out its own period (regeneration replaces those lines); a
         // mini return counts them all, the main return of the month included.
-        $previousPeriod = $isMini ? "" : "AND pl.return_period <> ?::integer";
+        $previousPeriod = $isMini ? "" : "AND (pl.return_period <> ?::integer OR (({$managedWater} OR {$historicalRent}) AND pl.return_code NOT LIKE 'R1%' AND pl.return_code NOT LIKE 'RU1%'))";
         $agreementJoin = "LEFT JOIN (
                 SELECT DISTINCT ON (property_id) * FROM sys_pm_service_agreements
                 ORDER BY property_id, date_start DESC NULLS LAST, id DESC
@@ -216,6 +248,9 @@ trait ReturnsRentLinesTrait
         }
         $bindings[] = $returnPeriod;
 
+        $waterNarration = $hasWaterPolicy
+            ? "WHEN {$managedWater} THEN 'Water Bill' || CASE WHEN i.returns_period::date < {$month} THEN ' Arrears' ELSE '' END || ' for ' || TRIM(TO_CHAR(i.water_bill_period::date, 'FMMonth YYYY'))"
+            : '';
         $rentInserted = DB::affectingStatement("
             INSERT INTO cb_returns_clients (
                 return_code, return_period, transaction_number, transaction_date,
@@ -235,7 +270,7 @@ trait ReturnsRentLinesTrait
                 '',
                 ?,
                 CASE WHEN {$isRent} THEN 'RENT' ELSE {$itemName} END,
-                CASE WHEN {$rentCurrent} THEN 'RENT CURRENT' WHEN {$rentArrears} THEN 'RENT ARREARS' ELSE {$itemName} END,
+                CASE WHEN {$rentCurrent} THEN 'RENT CURRENT' WHEN {$rentArrears} THEN 'RENT ARREARS' WHEN {$managedWater} AND i.returns_period::date < {$month} THEN 'WATER BILL ARREARS' ELSE {$itemName} END,
                 'CR',
                 p.reference_number,
                 u.unit_code,
@@ -255,6 +290,7 @@ trait ReturnsRentLinesTrait
                 ? + DENSE_RANK() OVER (ORDER BY i.property_id, c.id, CASE WHEN {$utilityLine} THEN 1 ELSE 0 END) - 1,
                 i.id,
                 CASE
+                    {$waterNarration}
                     WHEN {$rentCurrent} THEN 'Rent for {$monthName} {$returnYear}'
                     WHEN {$rentArrears} THEN 'Rent for ' || TRIM(TO_CHAR(i.returns_period::date, 'FMMonth YYYY'))
                     ELSE {$itemName} || ' for ' || TRIM(TO_CHAR(i.returns_period::date, 'FMMonth YYYY'))
@@ -291,6 +327,8 @@ trait ReturnsRentLinesTrait
      */
     protected function countApprovedInvoices(string $monthStart, ?int $propertyId = null): int
     {
+        if (!preg_match('/^\d{4}-\d{2}-01$/', $monthStart)) throw new \InvalidArgumentException('Invalid return month.');
+        $month = "DATE '{$monthStart}'";
         $propertyFilter = $propertyId ? "AND i.property_id = ?" : "";
 
         $bindings = [$monthStart];
@@ -298,11 +336,22 @@ trait ReturnsRentLinesTrait
             $bindings[] = $propertyId;
         }
 
-        $eligiblePeriod = ReturnTenantExitSnapshotService::eligiblePeriodSql("COALESCE(it.item_name, NULLIF(i.return_type_id, ''), split_part(i.narration, ' FOR ', 1))");
+        $itemName = "COALESCE(it.item_name, NULLIF(i.return_type_id, ''), split_part(i.narration, ' FOR ', 1))";
+        $eligiblePeriod = ReturnTenantExitSnapshotService::eligiblePeriodSql($itemName);
+        $historicalRent = $this->historicalRentSql("UPPER({$itemName}) = 'RENT'");
+        $historicalCollected = $historicalRent !== 'FALSE'
+            ? $this->historicalRentCollectedSql($month, "LEAST(i.total_amount, GREATEST(i.total_amount - COALESCE(i.current_balance, i.total_amount), 0))") : '0';
+        $historicalEligible = $historicalRent !== 'FALSE'
+            ? " OR ({$historicalRent} AND i.returns_period::date < {$month}
+                AND i.date_time::date < ({$month} + INTERVAL '1 month')::date
+                AND {$historicalCollected} > COALESCE((SELECT SUM(pl.net_amount) FROM cb_returns_clients pl
+                    WHERE pl.invoice_id = i.id AND pl.dr_cr = 'CR'
+                    AND (pl.return_period <> TO_CHAR({$month}, 'YYYYMM')::integer
+                        OR (pl.return_code NOT LIKE 'R1%' AND pl.return_code NOT LIKE 'RU1%'))), 0))" : '';
         return DB::selectOne("
             SELECT COUNT(*) as cnt FROM sys_pm_debtors_invoices i
             LEFT JOIN sys_set_invoiceable_items it ON it.id = i.item_type_id
-            WHERE i.returns_period::date = ?::date
+            WHERE ((i.returns_period::date = ?::date AND NOT {$historicalRent}){$historicalEligible})
               AND {$eligiblePeriod}
               AND i.current_status_id IN (" . InvoiceBillingService::RETURNABLE_STATUSES . ")
               AND i.debtor_type_id = '2'

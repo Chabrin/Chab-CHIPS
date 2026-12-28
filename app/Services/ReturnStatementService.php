@@ -363,6 +363,11 @@ class ReturnStatementService
 
             $rows[$key][$field] += $amount;
             $totals[$field] += $amount;
+            // Informational subset of the water column, never a second income amount.
+            if ($field === 'water_bill' && $type === 'WATER BILL ARREARS') {
+                $rows[$key]['water_arrears'] = ($rows[$key]['water_arrears'] ?? 0.0) + $amount;
+                $totals['water_arrears'] = ($totals['water_arrears'] ?? 0.0) + $amount;
+            }
 
             // Payable is what the room was invoiced for the month, collected or not.
             if ($type === 'RENT CURRENT') {

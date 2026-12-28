@@ -333,6 +333,9 @@ class RentInvoicingController extends Controller
                             'total_amount' => $row->prorated_amount,
                             'scheduled_billing' => true,
                         ]);
+                        app(\App\Services\WaterBillingService::class)->generateFixed(
+                            \App\Services\InvoiceBillingService::firstOfMonth($row->returns_period), $row->date_due, (int)$row->property_id, (int)$row->lease_id
+                        );
                         $row->update(['pushed_to_main' => true, 'push_error' => null]);
                     });
                     $pushed++;
@@ -481,6 +484,14 @@ class RentInvoicingController extends Controller
     private function createPerLeaseInvoices(Property $property, array $leaseWhere, int $itemId, string $dueDate, string $returnsPeriod, int $cycleId, ?float $amountOverride, bool $scheduledBilling = false): array
     {
         $slaItem = SlaInvoiceableItem::where('sla_id', $leaseWhere['sla_id'])->where('item_id', $itemId)->first();
+        if (\App\Services\WaterBillingService::isWater(InvoiceableItem::find($itemId))) {
+            if (\App\Services\WaterBillingService::installed()) {
+                throw new \RuntimeException('Use Water Billing for this property and billing period.');
+            }
+            if ($amountOverride === null && $slaItem && $slaItem->amount === null) {
+                throw new \RuntimeException('Water bills cannot be calculated as a percentage of rent. Enter an actual amount.');
+            }
+        }
         if (!$slaItem) {
             throw new \RuntimeException('This item is not configured on the property\'s service agreement.');
         }

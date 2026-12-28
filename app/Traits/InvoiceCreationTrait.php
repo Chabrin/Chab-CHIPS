@@ -60,10 +60,20 @@ trait InvoiceCreationTrait
         $unit = Unit::find($data['unit_id']);
         $invoiceableItem = InvoiceableItem::find($data['item_type_id']);
         $itemName = strtoupper(trim((string) $invoiceableItem?->item_name));
+        $water = \App\Services\WaterBillingService::isWater($invoiceableItem);
+        $waterSnapshot = $water && isset($data['water_policy_id'], $data['water_bill_period'], $data['water_payment_rule']);
+        if ($water && !$waterSnapshot && \App\Services\WaterBillingService::installed()) {
+            throw new \RuntimeException('Use Water Billing and configure the property water billing policy before creating water invoices.');
+        }
         $rent = $invoiceableItem?->billing_code === InvoiceBillingService::RENT_CODE || $itemName === 'RENT';
         $routineCharge = $rent || $invoiceableItem?->billing_code === '2001' || in_array($itemName, ['SERVICE CHARGE', 'SERVICE CHARGES'], true);
         $scheduledCharge = !empty($data['scheduled_billing']) && $routineCharge;
         $lease = LeaseAgreement::query()->when($routineCharge, fn ($query) => $query->lockForUpdate())->find($data['lease_id']);
+        if (isset($data['is_arrear']) && (!$property || !$unit || !$lease
+            || (int) $lease->tenant_id !== (int) $data['tenant_id'] || (int) $lease->property_id !== (int) $data['property_id']
+            || (int) $lease->unit_id !== (int) $data['unit_id'] || (int) $unit->property_id !== (int) $property->id)) {
+            throw new \RuntimeException('The tenant or tenancy has changed. Refresh the invoice form and select the correct lease.');
+        }
         if ($routineCharge && $lease?->date_end && in_array($lease->lease_status, ['Vacating', 'Terminated'], true)
             && $data['returns_period'] >= InvoiceBillingService::firstExcludedPeriod($lease->date_end, $rent)) {
             throw new \RuntimeException('This billing month is excluded by the lease move-out date. Check the billing period.');
@@ -80,37 +90,18 @@ trait InvoiceCreationTrait
             $landlordId = $ownership->client_d;
         }
 
-        // Only one invoice per tenant per month for these recurring item types.
-        $singlePerMonthItems = [
-            'Water Bill', 'Service Charge', 'RENT', 'Electricity Bill',
-            'House Deposit', 'Electricity Deposit', 'Water Deposit',
-        ];
-
-        if ($invoiceableItem && in_array($invoiceableItem->item_name, $singlePerMonthItems, true)) {
+        // Use exactly the same recurring-item check as the read-only form preview, under the existing lock.
+        if (!$waterSnapshot && $invoiceableItem && \App\Services\ManualInvoiceDuplicateLookup::find(
+            $invoiceableItem, (int) $data['tenant_id'], (int) $data['unit_id'], $data['returns_period']
+        )) {
             $periodDate = new \DateTime($data['returns_period']);
-
-            // Legacy invoices have no item_type_id, so the item is matched by name as well.
-            $itemMatch = InvoiceBillingService::sameItemCondition('sys_pm_debtors_invoices', (string) (int) $invoiceableItem->id, DB::getPdo()->quote($invoiceableItem->item_name));
-
-            // Per tenant and unit, so a returning tenant moved to a second unit can still be billed there.
-            $duplicateExists = DebtorInvoice::where('tenant_id', $data['tenant_id'])
-                ->where('unit_id', $data['unit_id'])
-                ->whereRaw($itemMatch)
-                ->whereYear('returns_period', $periodDate->format('Y'))
-                ->whereMonth('returns_period', $periodDate->format('m'))
-                ->exists();
-
-            if ($duplicateExists) {
-                throw new \RuntimeException(
-                    "This tenant already has a {$invoiceableItem->item_name} invoice for {$periodDate->format('F Y')}."
-                );
-            }
+            throw new \RuntimeException("This tenant already has a {$invoiceableItem->item_name} invoice for {$periodDate->format('F Y')}.");
         }
 
         $totalAmount = $data['total_amount'];
         $isRentItem = $invoiceableItem && $invoiceableItem->billing_code === InvoiceBillingService::RENT_CODE;
         // Rent is always commissionable (legacy: commission on rent only); any other item follows its own flag.
-        $isCommissionable = $isRentItem || ($invoiceableItem && $invoiceableItem->commissionable === 'Yes');
+        $isCommissionable = $isRentItem || (!$waterSnapshot && $invoiceableItem && $invoiceableItem->commissionable === 'Yes');
         $isVatable = $unit && $unit->vat_able === 'Yes';
         $commissionPercentage = $serviceAgreement ? $serviceAgreement->commission_percentage : 0;
 
@@ -131,21 +122,22 @@ trait InvoiceCreationTrait
         // Reference number format matches the bulk generator (InvoicingController::processGenerateInvoices).
         $unitCode = $unit ? $unit->unit_code : 'UNKNOWN';
         $itemName = $invoiceableItem ? $invoiceableItem->item_name : 'Unknown Item';
-        $period = date('M Y', strtotime($data['returns_period']));
+        $displayPeriod = $data['water_bill_period'] ?? $data['returns_period'];
+        $period = date('M Y', strtotime($displayPeriod));
         $referenceNumber = 'INV' . date('Y', strtotime($data['returns_period'])) .
             date('m', strtotime($data['returns_period'])) .
             $unitCode . '-' . $itemName . ' for ' . $period . '-' . $data['lease_id'];
 
         // The S prefix keeps a single invoice out of any bulk run's batch (those are digits only), even in the same minute.
-        $batchNumber = 'S' . date('YmdHis');
+        $batchNumber = $waterSnapshot && !empty($data['batch_number']) ? $data['batch_number'] : 'S' . date('YmdHis');
 
         return DB::transaction(function () use (
             $data, $property, $lease, $unit, $itemName, $landlordId, $totalAmount,
             $commAmount, $commissionPercentage, $isCommissionable, $vatAmount,
             $commissionableAmount, $payableAmount, $vatOnCommission, $referenceNumber, $batchNumber,
-            $invoiceableItem, $serviceAgreement
+            $invoiceableItem, $serviceAgreement, $displayPeriod, $waterSnapshot
         ) {
-            $invoice = DebtorInvoice::create([
+            $invoice = DebtorInvoice::create(array_merge([
                 'date_time' => now(),
                 'date_due' => $data['date_due'],
                 'returns_period' => $data['returns_period'],
@@ -158,7 +150,7 @@ trait InvoiceCreationTrait
                 'sla_id' => $serviceAgreement?->id,
                 'created_by' => Auth::id(),
                 'reference_number' => $referenceNumber,
-                'narration' => $itemName . ' FOR ' . date('F Y', strtotime($data['returns_period'])),
+                'narration' => $itemName . ' FOR ' . date('F Y', strtotime($displayPeriod)),
                 'debtor_type_id' => 2, // Tenant
                 'total_amount' => $totalAmount,
                 'trans_details' => '18:' . ($lease ? $lease->id : 0) . ':' . intval(microtime(true) * 1000),
@@ -180,14 +172,16 @@ trait InvoiceCreationTrait
                 'zone_manager_id' => $property ? $property->zone_manager_id : null,
                 'vat_on_commission' => $vatOnCommission,
                 'override_period_check' => 1,
+                ...(isset($data['is_arrear']) ? ['is_arrear_id' => $data['is_arrear']] : []),
+                'created_at' => now(),
                 'batch_number' => $batchNumber,
-            ]);
+            ], $waterSnapshot ? array_intersect_key($data, array_flip(['water_policy_id', 'water_bill_period', 'water_payment_rule'])) : []));
 
             // Mirrors PropertyConfirmationController::applyTenantExitSettlementApproval()'s
             // DR posting field mapping.
             TenantAccountTransaction::create([
                 'date_time' => now(),
-                'narration' => $itemName . ' FOR ' . date('F Y', strtotime($data['returns_period'])),
+                'narration' => $itemName . ' FOR ' . date('F Y', strtotime($displayPeriod)),
                 'pay_for' => $itemName,
                 'dr_cr' => 'DR',
                 'debit_amount' => $totalAmount,
@@ -210,6 +204,15 @@ trait InvoiceCreationTrait
 
             // The GL journal, in the same transaction; a missing GL account refuses the invoice. Off until agreed.
             $this->invoiceJournals->postInvoice($invoice, $data['deposit_held_by'] ?? null);
+
+            if (($data['is_arrear'] ?? null) === 'Yes') {
+                \App\Models\AuditLogs::create([
+                    'table_name' => $invoice->getTable(), 'record_id' => $invoice->id,
+                    'operation' => 'historical_invoice', 'user_id' => Auth::id(),
+                    'new_data' => ['reason' => $data['arrear_reason'], 'billing_period' => $data['returns_period'],
+                        'due_date' => $data['date_due'], 'amount' => $totalAmount, 'lease_id' => $data['lease_id']],
+                ]);
+            }
 
             return $invoice;
         });
