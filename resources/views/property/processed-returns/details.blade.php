@@ -211,6 +211,7 @@
 @endsection
 
 @section('scripts')
+<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 <script src="{{ asset('assets/js/return-statement.js') }}?v={{ filemtime(public_path('assets/js/return-statement.js')) }}"></script>
 
 <script>
@@ -454,19 +455,39 @@
             Swal.fire('Not sent', (xhr.responseJSON && xhr.responseJSON.message) || 'The return could not be emailed.', 'error');
         }
 
+        // Who the return goes to, as a small table; text() keeps client data from being read as HTML
+        function emailDetails(r) {
+            var rows = [
+                ['Client', r.name],
+                ['Email', r.email || 'None on record'],
+                ['Return', r.return_code],
+                ['Period', r.period],
+                ['Net payable (KES)', r.amount],
+                ['Last emailed', r.last_sent || 'Never']
+            ];
+            var $table = $('<table class="table table-sm text-start mb-2"></table>');
+            $.each(rows, function(i, row) {
+                $('<tr></tr>').append($('<th></th>').text(row[0]), $('<td></td>').text(row[1])).appendTo($table);
+            });
+            var note = r.success ? 'The PDF is locked with the last 4 digits of their mobile number.' : r.message;
+
+            return $('<div></div>').append($table, $('<div class="small"></div>').addClass(r.success ? 'text-muted' : 'text-danger').text(note))[0];
+        }
+
+        // Show who it will be sent to first; nothing is sent until the user confirms
         $('#email-return').on('click', function() {
             var url = $(this).data('url');
             emailBusy(true);
 
-            $.get(url).done(function(r) {
-                if (!r.success) {
-                    Swal.fire('Cannot send', r.message, 'warning');
-                    return;
-                }
-                var text = 'This return will be sent to ' + r.email + ' (' + r.name + '). The PDF is locked with the last 4 digits of their mobile number.';
-                if (r.last_sent) text += ' It was already emailed on ' + r.last_sent + '.';
-
-                Swal.fire({ title: 'Email this return?', text: text, icon: 'warning', showCancelButton: true, confirmButtonText: 'Send' }).then(function(answer) {
+            $.get(url).always(function() { emailBusy(false); }).done(function(r) {
+                Swal.fire({
+                    title: r.success ? 'Email this return?' : 'Cannot send',
+                    html: emailDetails(r),
+                    showConfirmButton: r.success,
+                    confirmButtonText: 'Send',
+                    showCancelButton: true,
+                    cancelButtonText: r.success ? 'Cancel' : 'Close'
+                }).then(function(answer) {
                     if (!answer.isConfirmed) return;
                     emailBusy(true);
                     $.post({ url: url, headers: { 'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content') } })
@@ -474,7 +495,7 @@
                         .fail(emailFailed)
                         .always(function() { emailBusy(false); });
                 });
-            }).fail(emailFailed).always(function() { emailBusy(false); });
+            }).fail(emailFailed);
         });
 
         loadDetailLines('{{ route("ajax.processed.returns.units", encrypt($return->id)) }}');

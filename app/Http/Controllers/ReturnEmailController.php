@@ -39,6 +39,9 @@ class ReturnEmailController extends Controller
             'message' => $recipient['problem'],
             'name' => $recipient['name'],
             'email' => $recipient['email'],
+            'return_code' => $return->return_code,
+            'period' => date('F Y', mktime(0, 0, 0, (int) $return->month, 1, (int) $return->year)),
+            'amount' => number_format((float) $return->net_amount, 2),
             'last_sent' => $this->returns->lastSentAt($return),
         ]);
     }
