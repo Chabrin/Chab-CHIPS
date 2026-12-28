@@ -6,6 +6,7 @@ use App\Models\ReturnSummary;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * The figures of a return statement, worked out once from the return's lines for the screen, the PDF and the Excel
@@ -72,7 +73,11 @@ class ReturnStatementService
         }
 
         $data = $this->build($lines);
-        $data['tenantRows'] = $this->includeMissingRooms($return, $lines, $data['tenantRows']);
+        $roster = $return->tenant_exit_snapshot['room_roster'] ?? null;
+        if ($roster === null && !$return->approved_status && !$return->paid_status) {
+            $roster = $this->captureRoomRoster($return);
+        }
+        $data['tenantRows'] = $this->includeMissingRooms($lines, $data['tenantRows'], $roster ?? []);
         $data['summary'] = $this->summary($return, $lines, $data['totals']);
         $data['summaryRows'] = $this->summaryRows($return, $part);
         $data['settlementRows'] = $this->settlement($return, $lines, $data['summary'], $ledgerGaps ?? $this->ledgerGaps($return, $lines), $storedNet);
@@ -86,7 +91,21 @@ class ReturnStatementService
             $data['summaryRows'] = array_values(array_filter($data['summaryRows'], fn($row) => in_array($row[0], ['bills', 'service_charge', 'other_payments', 'total_income'], true)));
         }
 
-        return $this->withTenantExitSnapshot($return, $data);
+        $data = $this->withTenantExitSnapshot($return, $data);
+        // The rent value of an unbilled vacant room is informational, never rent income or commission.
+        if ($return->return_type === 'MAINRETURN' && !str_starts_with((string) $return->return_code, 'RU')) {
+            foreach ($data['tenantRows'] as &$row) {
+                if ($row['tenant_name'] !== '[VACANT]' || $row['payable'] != 0) continue;
+                $unit = ($roster ?? [])[$row['unit_id'] ?? 0] ?? null;
+                if (!$unit) {
+                    $unit = collect($roster ?? [])->first(fn ($room) => strcasecmp($room['room'], $row['unit_code']) === 0);
+                }
+                if ($unit) $row['payable'] = (float) $unit['rent'];
+            }
+            unset($row);
+            $data['totals']['payable'] = round((float) array_sum(array_column($data['tenantRows'], 'payable')), 2);
+        }
+        return $data;
     }
 
     private function withTenantExitSnapshot(ReturnSummary $return, array $data): array {
@@ -214,11 +233,12 @@ class ReturnStatementService
         return $role === 'column' && in_array($this->columnFor($line), self::UTILITY_COLUMNS, true);
     }
 
-    /** Add display-only rooms to draft main returns; never invent financial transactions. */
-    private function includeMissingRooms(ReturnSummary $return, Collection $lines, array $rows): array {
-        if ($return->return_type !== 'MAINRETURN' || $return->approved_status || $return->paid_status
-            || !trim((string) $return->property_code) || !checkdate((int) $return->month, 1, (int) $return->year)) {
-            return $rows;
+    /** Capture the room roster and configured rents for the return, not financial transactions. */
+    public function captureRoomRoster(ReturnSummary $return): array {
+        if ($return->return_type !== 'MAINRETURN' || str_starts_with((string) $return->return_code, 'RU')
+            || !trim((string) $return->property_code) || !checkdate((int) $return->month, 1, (int) $return->year)
+            || !Schema::hasTable('sys_pm_lease_agreements') || !Schema::hasColumn('sys_pm_units', 'rent_amount')) {
+            return [];
         }
 
         $start = Carbon::create((int) $return->year, (int) $return->month, 1)->startOfDay();
@@ -226,8 +246,8 @@ class ReturnStatementService
         $units = DB::table('sys_pm_units as u')->join('sys_pm_properties as p', 'p.id', '=', 'u.property_id')
             ->where('p.reference_number', $return->property_code)
             ->where(fn ($q) => $q->whereNull('u.date_time')->orWhereDate('u.date_time', '<=', $end->toDateString()))
-            ->get(['u.id', 'u.unit_number', 'u.unit_code']);
-        if ($units->isEmpty()) return $rows;
+            ->get(['u.id', 'u.unit_number', 'u.unit_code', 'u.rent_amount']);
+        if ($units->isEmpty()) return [];
 
         $tenants = DB::table('sys_pm_lease_agreements as l')->leftJoin('sys_pm_clients as t', 't.id', '=', 'l.tenant_id')
             ->whereIn('l.unit_id', $units->pluck('id'))
@@ -241,20 +261,34 @@ class ReturnStatementService
             ->where(fn ($q) => $q->whereNull('l.date_end')->orWhereDate('l.date_end', '>=', $start->toDateString()))
             ->orderByDesc('l.date_start')->orderByDesc('l.id')->get(['l.unit_id', 't.names'])->unique('unit_id')->keyBy('unit_id');
 
-        $perLine = $this->commissionOnRentLines($lines);
-        $represented = $lines->filter(fn ($line) => $this->roleOf($line, $perLine) === 'column')->pluck('unit_id')->filter()->flip();
-        $labels = array_fill_keys(array_map(fn ($row) => mb_strtolower(trim($row['unit_code'])), $rows), true);
-        $originalCount = count($rows);
+        $roster = [];
         foreach ($units as $unit) {
             $room = trim((string) $unit->unit_number) ?: $this->roomLabel((object) [
                 'unit_code' => $unit->unit_code, 'property_code' => $return->property_code,
             ]);
-            if ($room === '' || $represented->has($unit->id) || isset($labels[mb_strtolower($room)])
-                || isset($labels[mb_strtolower(trim((string) $unit->unit_code))])) continue;
+            if ($room !== '') {
+                $roster[$unit->id] = ['room' => $room, 'code' => $unit->unit_code,
+                    'occupant' => $tenants[$unit->id]->names ?? '[VACANT]', 'rent' => (float) $unit->rent_amount];
+            }
+        }
+        return $roster;
+    }
+
+    /** Add display-only rooms from the saved roster (or a legacy draft's roster). */
+    private function includeMissingRooms(Collection $lines, array $rows, array $roster): array {
+        if (!$roster) return $rows;
+        $perLine = $this->commissionOnRentLines($lines);
+        $represented = $lines->filter(fn ($line) => $this->roleOf($line, $perLine) === 'column')->pluck('unit_id')->filter()->flip();
+        $labels = array_fill_keys(array_map(fn ($row) => mb_strtolower(trim($row['unit_code'])), $rows), true);
+        $originalCount = count($rows);
+        foreach ($roster as $unitId => $unit) {
+            $room = $unit['room'];
+            if ($represented->has($unitId) || isset($labels[mb_strtolower($room)])
+                || isset($labels[mb_strtolower(trim((string) $unit['code']))])) continue;
 
             $row = array_fill_keys(array_diff(array_keys(self::COLUMNS), ['unit_code', 'tenant_name', 'remarks']), 0.0);
-            $rows[] = $row + ['unit_code' => $room, 'tenant_name' => $tenants[$unit->id]->names ?? '[VACANT]',
-                'unit_id' => $unit->id, 'remarks' => '', 'remarks_line_id' => null];
+            $rows[] = $row + ['unit_code' => $room, 'tenant_name' => $unit['occupant'],
+                'unit_id' => $unitId, 'remarks' => '', 'remarks_line_id' => null];
             $labels[mb_strtolower($room)] = true;
         }
 
@@ -478,11 +512,21 @@ class ReturnStatementService
             $role = $this->roleOf($line, $perLine);
             $amount = (float) ($line->net_amount ?? 0);
             if ($role === 'recovery') {
-                $recoveries[] = ['item', trim(($line->narration ?: $line->entry_description) . ' ' . $this->roomLabel($line)), (string) ($line->transaction_ref ?? ''), '', $amount];
+                foreach (app(ReturnRecoveryNarrationService::class)->details($line, $this->roomLabel($line), $return->id) as $detail) {
+                    $recoveries[] = ['item', $detail['label'], $detail['ref'], $this->shortDate($detail['date']), $detail['amount']];
+                }
             } elseif ($role === 'opening') {
                 $opening[] = ['item', (string) ($line->narration ?: $line->entry_description), (string) ($line->transaction_ref ?? ''), $this->shortDate($line->source_date ?? null), $amount];
             } elseif ($role === 'landlord_deduction') {
-                $deductions[] = ['item', (string) ($line->narration ?: $line->entry_description), (string) ($line->transaction_ref ?? ''), $this->shortDate($line->source_date ?? null), $amount, $this->sortStamp($line->source_date ?? null)];
+                // Older Paid Owner corrections sit against the landlord account rather than the tenant recovery block.
+                // Keep that accounting classification, but give their narration the same invoice/room detail.
+                if (strtoupper(trim((string) $line->entry_type)) === 'PAID OWNER') {
+                    foreach (app(ReturnRecoveryNarrationService::class)->details($line, $this->roomLabel($line), $return->id) as $detail) {
+                        $deductions[] = ['item', $detail['label'], $detail['ref'], $this->shortDate($detail['date']), $detail['amount'], $this->sortStamp($detail['date'])];
+                    }
+                } else {
+                    $deductions[] = ['item', (string) ($line->narration ?: $line->entry_description), (string) ($line->transaction_ref ?? ''), $this->shortDate($line->source_date ?? null), $amount, $this->sortStamp($line->source_date ?? null)];
+                }
             }
         }
 

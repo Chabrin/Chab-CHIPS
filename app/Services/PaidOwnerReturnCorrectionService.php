@@ -345,6 +345,7 @@ class PaidOwnerReturnCorrectionService
                 'property_code' => $return->property_code, 'property_id' => $recovery->property_id, 'client_id' => $return->client_id,
                 'unit_id' => $recovery->unit_id, 'unit_code' => $recovery->unit_code, 'tenant_id' => $recovery->tenant_id, 'tenant_name' => $recovery->tenant_name,
                 'net_amount' => $recovery->take, 'narration' => $recovery->transaction_description,
+                'transaction_ref' => $recovery->transaction_ref,
                 'deduction_point_2' => 'After Comm', 'is_commissionable' => 'No',
                 'server_time' => now(), 'user_id' => $userId,
             ]);

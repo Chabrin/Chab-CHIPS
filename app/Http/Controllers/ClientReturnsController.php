@@ -1587,8 +1587,22 @@ class ClientReturnsController extends Controller
             $lineTotals = $this->statements->lineTotals($return->return_code);
 
             $headerInfo = $this->buildReturnHeaderInfo($return);
+            // Use the same property visibility as the processed list. A switcher must not reveal other staff's properties.
+            $allowedPropertyCodes = null;
+            if (!$this->checkGlobalRole((int) Auth::id())) {
+                $staffId = DB::table('sys_user_staff_links')->where('user_id', Auth::id())->value('staff_id');
+                $allowedPropertyCodes = $staffId ? DB::table('sys_pm_properties as p')
+                    ->join('sys_pm_zones_assignments as a', 'a.property_id', '=', 'p.id')
+                    ->where('a.staff_id', $staffId)->where('a.current_status_id', 1)
+                    ->distinct()->pluck('p.reference_number')->all() : [];
+            }
+            $mergedNavigation = app(\App\Services\ProcessedReturnNavigationService::class)->context($return, $allowedPropertyCodes);
+            // Full-page navigation keeps the selected return, its download links, and the parent context aligned.
+            if ($mergedNavigation || $return->return_type === 'MASTERRETURN') {
+                $allReturns = collect();
+            }
 
-            return view('property.processed-returns.details', compact('return', 'lineTotals', 'allReturns', 'headerInfo'));
+            return view('property.processed-returns.details', compact('return', 'lineTotals', 'allReturns', 'headerInfo', 'mergedNavigation'));
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error loading return details: ' . $e->getMessage());

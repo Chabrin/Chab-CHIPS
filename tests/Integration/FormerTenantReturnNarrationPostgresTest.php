@@ -67,6 +67,7 @@ class FormerTenantReturnNarrationPostgresTest extends TestCase
             landlord_id bigint, exit_date date) ON COMMIT DROP');
         DB::statement('CREATE TEMP TABLE sys_pm_lease_agreements (id bigint, unit_id bigint, tenant_id bigint, current_status_id int,
             lease_status text, date_start date, date_end date) ON COMMIT DROP');
+        DB::table('sys_pm_units')->where('id', 2)->update(['property_id' => 2, 'rent_amount' => 26500]);
         DB::table('cb_tenant_history')->insert(['id' => 1, 'property_id' => 2, 'unit_id' => 2, 'tenant_id' => 10,
             'landlord_id' => 1, 'exit_date' => '2026-12-04']);
         DB::table('sys_pm_clients')->insert([['id' => 10, 'names' => 'Alex'], ['id' => 11, 'names' => 'Incoming tenant']]);
@@ -110,11 +111,13 @@ class FormerTenantReturnNarrationPostgresTest extends TestCase
         };
         $generator->run();
         $return = ReturnSummary::where('property_code', 'P2')->sole();
+        $this->assertEquals(26500, $return->tenant_exit_snapshot['room_roster'][2]['rent']);
         if ($classification) {
             $this->assertSame($occupant,$return->tenant_exit_snapshot['unit_status'][2]['occupant']);
             DB::table('unit_changes')->delete();
         }
         $return->update(['approved_status' => 1]);
+        DB::table('sys_pm_units')->where('id', 2)->update(['rent_amount' => 30000]);
         DB::table('sys_pm_debtors_invoices')->where('id', 3)->update(['current_balance' => 0]);
         $lines = ReturnClient::forReturn($return->return_code);
         $service = app(ReturnStatementService::class);
@@ -122,6 +125,8 @@ class FormerTenantReturnNarrationPostgresTest extends TestCase
 
         $this->assertCount(1, $data['tenantRows']);
         $this->assertSame($occupant, $data['tenantRows'][0]['tenant_name']);
+        $this->assertSame($occupant === '[VACANT]' ? 26500.0 : 0.0, $data['tenantRows'][0]['payable']);
+        $this->assertSame(0.0, $data['tenantRows'][0]['monthly_rent']);
         $this->assertSame(2000.0, $data['tenantRows'][0]['water_bill']);
         $this->assertSame($relet ? 3000.0 : 0.0, $data['tenantRows'][0]['service_charge']);
         $this->assertSame($relet ? 5000.0 : 2000.0, (float) $return->net_amount);

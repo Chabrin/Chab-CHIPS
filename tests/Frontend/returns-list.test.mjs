@@ -66,6 +66,15 @@ test('expanded rows provide links and preserve each property status', () => {
     assert.match(html, /not added to the list total/);
 });
 
+test('processed merged returns have explicit property and statement actions without changing approval-list labels', () => {
+    assert.equal(list.expandLabel(merged, false, true), 'Properties (2)');
+    assert.equal(list.expandLabel(merged, true, true), 'Hide properties');
+    assert.equal(list.expandLabel(merged, false, false), '+');
+    assert.match(list.actionsHtml({ ...merged, encrypted_id: 'master-token' }, true), /View merged return/);
+    assert.match(list.childrenHtml(merged, true), /View return/);
+    assert.match(list.childrenHtml(merged, true), /\/processed\/returns\/encrypted-1\/details/);
+});
+
 test('processed merged rows match their properties and use the payment amount and details links', () => {
     const paid = { ...merged, amount_paid_raw: 150 };
     const standaloneComponent = { ...merged.children[0], amount_paid_raw: 100, include_in_total: false };

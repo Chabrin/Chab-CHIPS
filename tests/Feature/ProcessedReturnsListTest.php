@@ -4,6 +4,8 @@ namespace Tests\Feature;
 
 use App\Http\Controllers\ClientReturnsController;
 use App\Jobs\ErrorDispatchJob;
+use App\Models\ReturnSummary;
+use App\Services\ProcessedReturnNavigationService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Bus;
@@ -74,6 +76,65 @@ class ProcessedReturnsListTest extends TestCase
         $returns = collect($this->processedList(true)['data'])->keyBy('return_code');
         $this->assertSame(['CHILD-1'], array_column($returns['MASTER-1']['children'], 'return_code'));
         $this->assertSame('individual', $returns['CHILD-2']['group']);
+    }
+
+    public function test_master_and_both_legacy_or_explicit_children_share_the_same_processed_navigation(): void
+    {
+        $service = app(ProcessedReturnNavigationService::class);
+        $master = $service->context(ReturnSummary::findOrFail(1), null);
+        $this->assertTrue($master['is_master']);
+        $this->assertSame(2, $master['count']);
+        $this->assertSame(300.0, $master['total']);
+        $this->assertSame(275.0, $master['net']);
+        $this->assertSame(['CHILD-1', 'CHILD-2'], array_column($master['properties'], 'return_code'));
+        foreach ([2, 3] as $id) {
+            $child = $service->context(ReturnSummary::findOrFail($id), null);
+            $this->assertFalse($child['is_master']);
+            $this->assertSame('MASTER-1', $child['master_code']);
+            $this->assertStringContainsString('/processed/returns/', $child['master_url']);
+            $this->assertSame([$id], array_column(array_filter($child['properties'], fn ($row) => $row['active']), 'id'));
+            foreach ($child['properties'] as $row) $this->assertStringContainsString('/processed/returns/', $row['url']);
+        }
+        $this->assertNull($service->context(ReturnSummary::findOrFail(4), null));
+    }
+
+    public function test_navigation_respects_property_access_and_does_not_infer_ambiguous_legacy_membership(): void
+    {
+        $service = app(ProcessedReturnNavigationService::class);
+        $context = $service->context(ReturnSummary::findOrFail(1), ['P1']);
+        $this->assertSame(1, $context['hidden_count']);
+        $this->assertSame(['CHILD-1'], array_column($context['properties'], 'return_code'));
+        $this->assertNull($service->context(ReturnSummary::findOrFail(3), ['P1']));
+        DB::table('cb_returns_summary')->where('id', 1)->update(['transaction_ref' => null]);
+        // Same landlord, month and voucher, but a second master makes legacy inference ambiguous.
+        DB::table('cb_returns_summary')->insert(['id' => 7, 'return_code' => 'MASTER-2', 'return_type' => 'MASTERRETURN',
+            'landlord_code' => 'LAN-1', 'year' => 2026, 'month' => 11, 'paid_status' => 1, 'voucher_number' => 'PV1']);
+        $context = $service->context(ReturnSummary::findOrFail(1), null);
+        $this->assertSame(['CHILD-1'], array_column($context['properties'], 'return_code'));
+        $this->assertNull($service->context(ReturnSummary::findOrFail(3), null));
+    }
+
+    public function test_rendered_navigation_has_clear_actions_and_filters_inaccessible_properties(): void
+    {
+        $service = app(ProcessedReturnNavigationService::class);
+        $render = function (int $id, ?array $allowedCodes) use ($service) {
+            $return = ReturnSummary::findOrFail($id);
+            return view('property.processed-returns.partials.merged-navigation', [
+                'return' => $return, 'mergedNavigation' => $service->context($return, $allowedCodes), 'headerInfo' => ['merged' => []],
+            ])->render();
+        };
+        $master = $render(1, ['P1']);
+        $this->assertStringContainsString('Individual property returns', $master);
+        $this->assertStringContainsString('View return', $master);
+        $this->assertStringContainsString('/processed/returns/', $master);
+        $this->assertStringContainsString('First Property', $master);
+        $this->assertStringNotContainsString('Second Property', $master);
+        $child = $render(3, null);
+        $this->assertStringContainsString('Back to merged return', $child);
+        $this->assertStringContainsString('merged-property-switcher', $child);
+        $this->assertStringContainsString('First Property', $child);
+        $this->assertStringContainsString('Second Property', $child);
+        $this->assertMatchesRegularExpression('/<option[^>]*selected[^>]*>Second Property/', $child);
     }
 
     private function processedList(bool $global): array

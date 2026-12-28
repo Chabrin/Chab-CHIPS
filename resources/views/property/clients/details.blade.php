@@ -607,11 +607,11 @@ COPY PERMISSIONS (paste when re-enabling checks):
                                                         <th>Unit Name</th>
                                                         <th>Unit Number</th>
                                                         <th>Description</th>
-                                                        <th>Rent Amount</th>
+                                                        <th>Unit Payable (KES)</th>
                                                         <th>Zone</th>
                                                         <th>Status</th>
                                                         <th>Tenants</th>
-                                                        {{-- <th>Action</th> --}}
+                                                        <th>Action</th>
                                                     </tr>
                                                 </thead>
                                                 <tbody></tbody>
@@ -1399,6 +1399,36 @@ COPY PERMISSIONS (paste when re-enabling checks):
                             </div>
                         </div>
 
+                        <!-- Edit the unit rental value without changing the other unit details -->
+                        <div class="modal fade" id="editUnitPayableModal" tabindex="-1" aria-labelledby="editUnitPayableTitle" aria-hidden="true">
+                            <div class="modal-dialog modal-dialog-centered">
+                                <div class="modal-content">
+                                    <form id="editUnitPayableForm">
+                                        <div class="modal-header">
+                                            <h5 class="modal-title" id="editUnitPayableTitle">Edit Unit Payable</h5>
+                                            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                                        </div>
+                                        <div class="modal-body">
+                                            <div class="fw-semibold" id="payableUnitCode"></div>
+                                            <div class="text-muted small mb-3" id="payablePropertyName"></div>
+                                            <div class="border rounded p-2 mb-3 d-flex justify-content-between align-items-center">
+                                                <span class="text-muted">Current payable</span>
+                                                <strong id="currentUnitPayable"></strong>
+                                            </div>
+                                            <label for="newUnitPayable" class="form-label">New unit payable (KES)</label>
+                                            <input type="number" class="form-control" id="newUnitPayable" name="rent_amount" min="0" max="99999999999.99" step="0.01" required aria-describedby="unitPayableHelp">
+                                            <div id="unitPayableHelp" class="form-text">Updates the configured monthly rent. Existing invoices and issued returns are not changed.</div>
+                                            <div class="alert alert-danger mt-3 mb-0 d-none" id="unitPayableError" role="alert"></div>
+                                        </div>
+                                        <div class="modal-footer">
+                                            <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                                            <button type="submit" class="btn btn-primary" id="saveUnitPayableBtn"><span class="spinner-border spinner-border-sm me-1 d-none" id="unitPayableSpinner" aria-hidden="true"></span>Save payable</button>
+                                        </div>
+                                    </form>
+                                </div>
+                            </div>
+                        </div>
+
                         <!-- Bulk Upload Modal -->
                         <div class="modal fade" id="bulkUploadModal" tabindex="-1" aria-labelledby="bulkUploadModalLabel" aria-hidden="true">
                             <div class="modal-dialog modal-lg">
@@ -2106,7 +2136,8 @@ COPY PERMISSIONS (paste when re-enabling checks):
                     data: 'property'
                 },
                 {
-                    data: 'unit_code'
+                    data: 'unit_code',
+                    responsivePriority: 1
                 },
                 {
                     data: 'unit_name'
@@ -2118,7 +2149,12 @@ COPY PERMISSIONS (paste when re-enabling checks):
                     data: 'description'
                 },
                 {
-                    data: 'rent_amount'
+                    data: 'rent_amount',
+                    className: 'text-end',
+                    responsivePriority: 2,
+                    render: function(value, type, row) {
+                        return type === 'sort' || type === 'type' ? Number(row.rent_amount_raw || 0) : value;
+                    }
                 },
                 {
                     data: 'zone'
@@ -2137,19 +2173,25 @@ COPY PERMISSIONS (paste when re-enabling checks):
                             '<span class="small text-muted">' + count + ' tenant' + (count === 1 ? '' : 's') + '</span>' +
                             '</span>';
                     }
+                },
+                {
+                    data: null,
+                    orderable: false,
+                    searchable: false,
+                    responsivePriority: 1,
+                    render: function(d, type, row) {
+                        if (type !== 'display') return '';
+                        if (row.payable_action === 'edit' && row.can_edit) {
+                            return '<button type="button" class="btn btn-outline-primary btn-sm edit-unit-payable text-nowrap" data-unit-id="' + Number(row.id) + '"><span class="material-symbols-outlined align-middle me-1" style="font-size:16px;">edit</span>Edit payable</button>';
+                        }
+                        if (row.payable_action === 'rent_review') {
+                            return row.can_review_rent ? '<a class="btn btn-outline-primary btn-sm rent-review-link text-nowrap" href="{{ route('property.escalations.index') }}">Rent Review</a>' : '<span class="text-muted small">Rent Review required</span>';
+                        }
+                        if (row.payable_action === 'vacating') return '<span class="text-muted small">Complete exit first</span>';
+                        if (row.payable_action === 'reserved') return '<span class="text-muted small">Reserved unit</span>';
+                        return '<span class="text-muted">—</span>';
+                    }
                 }
-                // {
-                //     data: 'id',
-                //     orderable: false,
-                //     searchable: false,
-                //     render: function(id, type, row) {
-                //         return `
-                //             <a href="/property/units/${row.encrypted_id}/edit" title="Edit Unit">
-                //                 <span class="material-symbols-outlined" style="font-size:18px;">edit</span>
-                //             </a>
-                //         `;
-                //     }
-                // }
             ],
             createdRow: function(row) {
                 $(row).addClass('group-parent-row table-light').css('cursor', 'pointer');
@@ -2306,7 +2348,9 @@ COPY PERMISSIONS (paste when re-enabling checks):
             $detailRow.show();
         });
 
-        $('#unitsTable').on('click', 'tr.group-parent-row', function() {
+        $('#unitsTable').on('click', 'tr.group-parent-row', function(e) {
+            // Action buttons must not also open the lease history modal.
+            if ($(e.target).closest('button, a, input').length) return;
             var dtRow = unitsTable.row(this);
             var data = dtRow.data();
             if (!data) return;
@@ -2317,6 +2361,64 @@ COPY PERMISSIONS (paste when re-enabling checks):
             renderPreviousLeasesTab(data);
             $('#unit-current-lease-tab').tab('show');
             $('#unitLeaseModal').modal('show');
+        });
+
+        var editingPayableUnit = null;
+        $('#unitsTable').on('click', '.edit-unit-payable', function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            var unitId = Number($(this).data('unit-id'));
+            var row = unitsTable.rows().data().toArray().find(function(unit) { return Number(unit.id) === unitId; });
+            if (!row || !row.can_edit || row.payable_action !== 'edit') return;
+            editingPayableUnit = row;
+            $('#payableUnitCode').text(row.unit_code);
+            $('#payablePropertyName').text(row.property);
+            $('#currentUnitPayable').text('KES ' + row.rent_amount);
+            $('#newUnitPayable').val(row.rent_amount_raw || 0);
+            $('#unitPayableError').addClass('d-none').text('');
+            $('#editUnitPayableModal').modal('show');
+        });
+
+        $('#editUnitPayableForm').on('submit', function(e) {
+            e.preventDefault();
+            if (!editingPayableUnit || !this.checkValidity()) return;
+            var unit = editingPayableUnit;
+            var $button = $('#saveUnitPayableBtn');
+            var $error = $('#unitPayableError');
+            $button.prop('disabled', true);
+            $('#unitPayableSpinner').removeClass('d-none');
+            $error.addClass('d-none').text('');
+            $.ajax({
+                url: "{{ url('/property/units') }}/" + encodeURIComponent(unit.encrypted_id),
+                type: 'PUT',
+                data: { _token: '{{ csrf_token() }}', payable_only: 1, rent_amount: $('#newUnitPayable').val(), original_rent_amount: unit.rent_amount_raw || 0 },
+                success: function(response) {
+                    if (!response.success) {
+                        $error.removeClass('d-none').text(response.message || 'Could not update payable.');
+                        return;
+                    }
+                    $('#editUnitPayableModal').modal('hide');
+                    toastr.success(response.message);
+                    // Refresh the saved amount without jumping to another property or losing the current table page.
+                    unitsTable.rows().every(function() {
+                        var data = this.data();
+                        if (Number(data.id) === Number(unit.id)) {
+                            this.data(Object.assign({}, data, { rent_amount: response.rent_amount, rent_amount_raw: response.rent_amount_raw }));
+                        }
+                    });
+                    unitsTable.draw(false);
+                },
+                error: function(xhr) {
+                    var result = xhr.responseJSON || {};
+                    var errors = result.errors ? Object.values(result.errors).flat() : [];
+                    $error.text(errors.join(' ') || result.message || result.error || 'Failed to update the unit payable. Please try again.').removeClass('d-none');
+                    if (xhr.status === 409) loadUnits($('#propertySelect').val());
+                },
+                complete: function() {
+                    $button.prop('disabled', false);
+                    $('#unitPayableSpinner').addClass('d-none');
+                }
+            });
         });
 
         // Initialize Tenants DataTable immediately but with empty data

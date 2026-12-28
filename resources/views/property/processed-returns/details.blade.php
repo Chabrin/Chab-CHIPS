@@ -13,7 +13,7 @@
                     <div class="card-header d-flex flex-wrap gap-2 justify-content-between align-items-center">
                         <h5 class="mb-0 text-break" id="header-title">{{ $headerInfo['heading'] }}</h5>
                         <a href="{{ route('processed.returns.index') }}" class="btn btn-primary btn-sm">
-                            <span class="material-symbols-outlined" style="font-size:16px;vertical-align:middle;">arrow_back</span> Back
+                            <span class="material-symbols-outlined" style="font-size:16px;vertical-align:middle;">arrow_back</span> Processed returns
                         </a>
                     </div>
                     <div class="card-body py-2 px-3">
@@ -59,33 +59,7 @@
                             <span>Landlord <strong class="text-body" id="hdr-landlord">{{ $headerInfo['landlord_label'] }}</strong></span>
                             <span>Return reference <strong class="text-body" id="hdr-return-code">{{ $headerInfo['return_code'] }}</strong></span>
                         </div>
-                        @if(!empty($headerInfo['merged']))
-                        <!-- Merged return: the property returns it covers -->
-                        <div id="merged-summary" class="border rounded p-3 mb-3">
-                            <div class="fw-bold mb-1">Merged return{{ $headerInfo['merged']['batch_reference'] ? ' &middot; batch ' . $headerInfo['merged']['batch_reference'] : '' }}</div>
-                            <div class="table-responsive">
-                                <table class="table table-sm table-bordered mb-1">
-                                    <thead class="table-light"><tr><th>Property</th><th>Return</th><th class="text-end">Net</th><th>Status</th></tr></thead>
-                                    <tbody>
-                                        @foreach($headerInfo['merged']['properties'] as $row)
-                                        <tr>
-                                            <td>{{ $row['property'] }}</td>
-                                            <td><a href="{{ $row['url'] }}">{{ $row['return_code'] }}</a></td>
-                                            <td class="text-end">{{ number_format($row['net'], 2) }}</td>
-                                            <td>{{ $row['status'] }}</td>
-                                        </tr>
-                                        @endforeach
-                                    </tbody>
-                                    <tfoot>
-                                        <tr><td colspan="2" class="text-end">Total of property returns</td><td class="text-end">{{ number_format($headerInfo['merged']['total'], 2) }}</td><td></td></tr>
-                                        <tr><td colspan="2" class="text-end">Less landlord deductions (listed below)</td><td class="text-end">{{ number_format($headerInfo['merged']['deductions'], 2) }}</td><td></td></tr>
-                                        <tr class="fw-bold"><td colspan="2" class="text-end">Net payable</td><td class="text-end">{{ number_format($headerInfo['merged']['net'], 2) }}</td><td></td></tr>
-                                    </tfoot>
-                                </table>
-                            </div>
-                            <div class="text-muted">Paid into: {{ $headerInfo['merged']['bank'] ? trim(($headerInfo['merged']['bank']['bank_name'] ?? '') . ' ' . ($headerInfo['merged']['bank']['account_name'] ?? '') . ' ' . ($headerInfo['merged']['bank']['account_number'] ?? '')) : 'no bank account chosen for this batch: paid by cheque' }}</div>
-                        </div>
-                        @endif
+                        @include('property.processed-returns.partials.merged-navigation')
 
                         <!-- Detail Lines -->
                         <div class="d-flex justify-content-between align-items-center border-bottom pb-1 mb-1">
@@ -243,6 +217,30 @@
     $(document).ready(function() {
         var summaryBaseUrl = '{{ url("/ajax/processed/returns") }}';
         var currentReturnType = '{{ $return->return_type }}';
+
+        $('.return-navigation-link').on('click', function(e) {
+            if (returnStatementHasUnsavedRemarks()) { e.preventDefault(); alert('Save your remarks before switching returns.'); }
+        });
+
+        $('#merged-property-switcher').on('change', function() {
+            if (returnStatementHasUnsavedRemarks()) {
+                this.selectedIndex = Array.from(this.options).findIndex(function(option) { return option.defaultSelected; });
+                alert('Save your remarks before switching returns.');
+                return;
+            }
+            window.location.assign(this.value);
+        });
+
+        $('#merged-property-filter').on('input', function() {
+            var filter = this.value.trim().toLowerCase();
+            var matches = 0;
+            $('.merged-property-row').each(function() {
+                var matchesFilter = $(this).text().toLowerCase().includes(filter);
+                $(this).toggle(matchesFilter);
+                if (matchesFilter) matches++;
+            });
+            $('#merged-property-no-match').toggleClass('d-none', matches > 0);
+        });
 
         // Pads every number in a code so codes compare in natural order: B2 before B10
         function naturalKey(value) {

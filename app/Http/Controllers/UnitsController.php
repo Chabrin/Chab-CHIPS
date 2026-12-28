@@ -140,6 +140,48 @@ class UnitsController extends Controller
         try {
             $unitId = Crypt::decrypt($id);
             $unit = Unit::lockForUpdate()->findOrFail($unitId);
+            if ($request->boolean('payable_only')) {
+                // The client onboarding screen edits only the rental value; never resubmit a stale full unit record.
+                if (!Property::whereKey($unit->property_id)->exists()) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'You do not have access to this property.'], 403);
+                }
+                $validated = $request->validate([
+                    'rent_amount' => 'required|numeric|min:0|max:99999999999.99|decimal:0,2',
+                    'original_rent_amount' => 'required|numeric|min:0',
+                ]);
+                if (round((float) $validated['original_rent_amount'], 2) !== round((float) $unit->rent_amount, 2)) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'The payable has changed since you opened this unit. Close this dialog and reopen the unit to see the latest value.'], 409);
+                }
+                if (!$unit->isVacant()) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'This unit is occupied or reserved. Use Rent Review for an occupied unit or the existing unit-use process for an owner or caretaker unit.'], 422);
+                }
+                if ($unit->leaseAgreements()->whereIn('current_status_id', [1, 5])->where('lease_status', 'Vacating')->exists()) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'This unit has an exit in progress. Complete the tenant exit before editing the payable.'], 422);
+                }
+                if (\App\Models\UnitChange::installed() && \App\Models\UnitChange::whereIn('state', ['pending', 'scheduled', 'blocked'])
+                    ->whereIn('kind', ['rent', 'status', 'movement'])
+                    ->where(fn ($q) => $q->where('unit_id', $unit->id)->orWhere('destination_id', $unit->id))->exists()) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'This unit has an open rent, movement or unit-use request. Complete or cancel that request before editing the payable.'], 422);
+                }
+                if ((\Illuminate\Support\Facades\Schema::hasTable('cb_lease_escalations') && \App\Models\LeaseEscalation::where('unit_id', $unit->id)
+                        ->whereIn('status', ['pending_zm', 'pending_pm', 'approved_pending_effective'])->exists())
+                    || (\Illuminate\Support\Facades\Schema::hasTable('sys_pm_movement_requests') && \App\Models\TenantMovement::where('current_status_id', 1)
+                        ->where(fn ($q) => $q->where('unit_from_id', $unit->id)->orWhere('unit_to_id', $unit->id))->exists())) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'This unit has an open rent review or movement. Complete or cancel that request before editing the payable.'], 422);
+                }
+
+                // The Unit model's existing audit observer records the old and new amount and the staff member.
+                $unit->update(['rent_amount' => $validated['rent_amount']]);
+                DB::commit();
+                return response()->json(['success' => true, 'message' => 'Unit payable updated successfully.',
+                    'rent_amount' => number_format((float) $unit->rent_amount, 2), 'rent_amount_raw' => $unit->rent_amount]);
+            }
             if (\App\Models\UnitChange::installed()) {
                 $type = (string) $request->input('unit_type_id');
                 $old = (string) $unit->unit_type_id;
