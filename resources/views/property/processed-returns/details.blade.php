@@ -101,6 +101,11 @@
                                     <span class="ms-1" id="pdf-btn-text" style="font-size:0.72rem;">PDF</span>
                                     <span id="pdf-spinner" class="spinner-border spinner-border-sm ms-1 d-none" style="width:.7rem;height:.7rem;"></span>
                                 </a>
+                                <button type="button" id="email-return" data-url="{{ route('processed.returns.email.show', encrypt($return->id)) }}" class="btn btn-outline-primary btn-sm py-0 px-2 d-flex align-items-center">
+                                    <span class="material-symbols-outlined" style="font-size:14px;">mail</span>
+                                    <span class="ms-1" style="font-size:0.72rem;">Email to client</span>
+                                    <span id="email-spinner" class="spinner-border spinner-border-sm ms-1 d-none" style="width:.7rem;height:.7rem;"></span>
+                                </button>
                             </div>
                         </div>
                         <details id="return-transaction-details" class="mb-3 border rounded p-2">
@@ -381,6 +386,8 @@
 
             $('#excel-link').attr('href', r.excel_url);
             $('#pdf-link').attr('href', r.pdf_url);
+            // The PDF and email addresses of a return share its id
+            $('#email-return').data('url', r.pdf_url.split('?')[0].replace('/processed/returns/', '/ajax/processed/returns/').replace(/\/pdf$/, '/email'));
         }
 
         // Download with spinner: polls a cookie set by server when file is ready
@@ -439,6 +446,39 @@
         });
 
         // Initial load of detail lines
+        // Warn with the address first, then send
+        function emailBusy(busy) {
+            $('#email-return').prop('disabled', busy);
+            $('#email-spinner').toggleClass('d-none', !busy);
+        }
+
+        function emailFailed(xhr) {
+            Swal.fire('Not sent', (xhr.responseJSON && xhr.responseJSON.message) || 'The return could not be emailed.', 'error');
+        }
+
+        $('#email-return').on('click', function() {
+            var url = $(this).data('url');
+            emailBusy(true);
+
+            $.get(url).done(function(r) {
+                if (!r.success) {
+                    Swal.fire('Cannot send', r.message, 'warning');
+                    return;
+                }
+                var text = 'This return will be sent to ' + r.email + ' (' + r.name + '). The PDF is locked with the last 4 digits of their mobile number.';
+                if (r.last_sent) text += ' It was already emailed on ' + r.last_sent + '.';
+
+                Swal.fire({ title: 'Email this return?', text: text, icon: 'warning', showCancelButton: true, confirmButtonText: 'Send' }).then(function(answer) {
+                    if (!answer.isConfirmed) return;
+                    emailBusy(true);
+                    $.post({ url: url, headers: { 'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content') } })
+                        .done(function(res) { Swal.fire('Sent', res.message, 'success'); })
+                        .fail(emailFailed)
+                        .always(function() { emailBusy(false); });
+                });
+            }).fail(emailFailed).always(function() { emailBusy(false); });
+        });
+
         loadDetailLines('{{ route("ajax.processed.returns.units", encrypt($return->id)) }}');
 
         // Tab/pill click handler

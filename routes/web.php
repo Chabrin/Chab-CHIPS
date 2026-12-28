@@ -1377,6 +1377,8 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::get('/ajax/processed/returns/{id}/summary', [App\Http\Controllers\ClientReturnsController::class, 'getReturnSummaryData'])->name('ajax.processed.returns.summary');
     Route::get('/processed/returns/{id}/pdf', [App\Http\Controllers\ClientReturnsController::class, 'downloadPdf'])->name('processed.returns.pdf');
     Route::get('/processed/returns/{id}/excel', [App\Http\Controllers\ClientReturnsController::class, 'downloadExcel'])->name('processed.returns.excel');
+    Route::get('/ajax/processed/returns/{id}/email', [App\Http\Controllers\ReturnEmailController::class, 'show'])->name('processed.returns.email.show');
+    Route::post('/ajax/processed/returns/{id}/email', [App\Http\Controllers\ReturnEmailController::class, 'send'])->middleware('throttle:10,1')->name('processed.returns.email.send');
 
     // Landlord Account Statement
     Route::get('/landlord/account/statement', [App\Http\Controllers\LandlordController::class, 'accountStatement'])->name('landlord.account.statement');

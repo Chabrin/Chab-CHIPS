@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Exceptions\ClientAccountException;
+use App\Jobs\SendReturnJob;
 use Exception;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -703,6 +704,8 @@ class ApprovalService
                             }
 
                             $this->returnPosting->postPayout($return, $voucher, (int) Auth::id());
+                            // Emails the client once the approval is saved, if switched on (production only)
+                            SendReturnJob::dispatch($return->id, (int) Auth::id())->afterCommit();
                         }
 
                         // A client advance payout: the advance is already on the client account and the GL,

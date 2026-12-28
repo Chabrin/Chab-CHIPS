@@ -169,7 +169,7 @@ class ReturnListPostgresTest extends TestCase
         $workflow = Mockery::mock(ReturnApprovalWorkflowService::class);
         $workflow->shouldReceive('totalLevels')->once()->andThrow(new ReturnApprovalException('Workflow missing'));
         $controller = Mockery::mock(ClientReturnsController::class, [$workflow, app(MiniReturnService::class),
-            app(ReturnStatementService::class), app(ReturnStatementExport::class), app(UtilityReturnsService::class)])
+            app(ReturnStatementService::class), app(ReturnStatementExport::class), app(UtilityReturnsService::class), app(\App\Services\ReturnPdfService::class)])
             ->makePartial()->shouldAllowMockingProtectedMethods();
         $controller->shouldReceive('checkGlobalRole')->with(99)->andReturn(true);
         $response = $controller->getBatchesData(Request::create('/ajax/returns/batches/data', 'GET', ['year' => 2026, 'month' => 11]));
