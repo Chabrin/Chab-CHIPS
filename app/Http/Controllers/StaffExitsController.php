@@ -64,7 +64,8 @@ class StaffExitsController extends Controller implements HasMiddleware
 
         return view('staff.employee_termination.index', [
             'filters' => $filters, 'counts' => $counts, 'stageCounts' => $stages, 'openStages' => self::OPEN_STAGES,
-            'types' => ExitTypes::options(), 'filtered' => $filters !== $this->filters(new Request()),
+            'types' => ExitTypes::allOptions(), 'filtered' => $filters !== $this->filters(new Request()),
+            'canEditWays' => $this->mayEditWays(),
         ]);
     }
 
@@ -208,6 +209,10 @@ class StaffExitsController extends Controller implements HasMiddleware
         if ($exit && !$exit->isOpen()) {
             return response()->json(['error' => 'The documents of a completed or cancelled exit are kept.'], 422);
         }
+        if ($exit && ExitTypes::requiresDocuments((int) $exit->termination_reason_id)
+            && EmployeeTerminationDocumentTracker::where('parent_id', $exit->id)->where('id', '!=', $doc->id)->doesntExist()) {
+            return response()->json(['error' => ExitTypes::label($exit->termination_reason_id) . ' needs at least one supporting document. Add another before removing this one.'], 422);
+        }
         try {
             Storage::disk('public')->delete($doc->params);
             $doc->delete();
@@ -348,6 +353,14 @@ class StaffExitsController extends Controller implements HasMiddleware
         ];
     }
 
+    /** The list of ways of leaving is HR policy: only the HR manager and the directors may open its settings. */
+    private function mayEditWays(): bool
+    {
+        $user = Auth::user();
+
+        return $user !== null && $user->hasRole(config('exits.hr_roles', []));
+    }
+
     private function findEncrypted(string $encrypted): ?EmployeeTermination
     {
         try {
@@ -365,9 +378,12 @@ class StaffExitsController extends Controller implements HasMiddleware
             'past' => $past,
             'staffOptions' => $exit || $past ? collect() : $this->exits->staffWhoCanLeave(),
             'pastOptions' => $past ? $this->exits->staffWhoLeftWithoutExit() : collect(),
-            'types' => ExitTypes::options(),
+            // An exit keeps its way even if HR has since switched that way off, so it is offered (marked) on the form for that exit
+            'types' => ExitTypes::options() + ($exit && ExitTypes::exists($exit->termination_reason_id) && !ExitTypes::isSelectable($exit->termination_reason_id)
+                ? [(int) $exit->termination_reason_id => ExitTypes::label($exit->termination_reason_id) . ' (switched off)'] : []),
             'hints' => ExitTypes::hints(),
             'withNotice' => ExitTypes::withNotice(),
+            'withDocuments' => ExitTypes::withDocuments(),
             'noticeMonths' => (int) config('exits.notice_months', 1),
             'probationDays' => (int) config('exits.probation_notice_days', 7),
             'today' => CarbonImmutable::today(),

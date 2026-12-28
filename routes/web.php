@@ -343,6 +343,11 @@ Route::middleware('throttle:5,1')->group(function () {
     // Employee Termination: the staff exit process (start, clearance, exit interview, complete, reopen, cancel) and the Certificate of Service.
     // The first addresses are the ones the termination pages always had, so the menu entry does not change.
     Route::get('/hr/employee/termination', [App\Http\Controllers\StaffExitsController::class, 'index'])->name('employee.termination.index');
+    // The list of ways of leaving (HR manager and directors); these come before the {id} routes below so "ways" is never read as an exit number
+    Route::get('/hr/employee/termination/ways', [App\Http\Controllers\ExitWaysController::class, 'index'])->name('employee.termination.ways');
+    Route::post('/hr/employee/termination/ways', [App\Http\Controllers\ExitWaysController::class, 'store'])->name('employee.termination.ways.store');
+    Route::post('/hr/employee/termination/ways/{id}', [App\Http\Controllers\ExitWaysController::class, 'update'])->whereNumber('id')->name('employee.termination.ways.update');
+    Route::delete('/hr/employee/termination/ways/{id}', [App\Http\Controllers\ExitWaysController::class, 'destroy'])->whereNumber('id')->name('employee.termination.ways.destroy');
     Route::get('/hr/employees/termination/{encryptedTerminationID}', [App\Http\Controllers\StaffExitsController::class, 'show'])->name('employee.termination.show');
     Route::get('/ajax/hr/employee/termination/list', [App\Http\Controllers\StaffExitsController::class, 'list'])->name('ajax.employee.termination.list');
     Route::get('/hr/employee/termination/create', [App\Http\Controllers\StaffExitsController::class, 'create'])->name('employee.termination.create');

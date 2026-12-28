@@ -154,7 +154,11 @@ class StaffExits
         $interview = $exit->relationLoaded('exitInterview') ? $exit->exitInterview : $exit->exitInterview()->first();
         $payroll = $last ? $this->finalPayroll((int) $exit->staff_id, $last) : ['done' => false, 'detail' => 'Enter the last working day first.'];
         $dues = app(FinalDues::class)->checkFor($exit);
-        $checks = [
+        $needsDocuments = ExitTypes::requiresDocuments((int) $exit->termination_reason_id);
+        $hasDocuments = !$needsDocuments || ($exit->relationLoaded('documentTrackers') ? $exit->documentTrackers->isNotEmpty() : $exit->documentTrackers()->exists());
+        $checks = ($needsDocuments ? ['documents' => ['label' => 'Supporting documents are attached', 'ok' => $hasDocuments,
+            'detail' => $hasDocuments ? 'The documents for ' . strtolower(ExitTypes::label($exit->termination_reason_id)) . ' are attached.'
+                : ExitTypes::label($exit->termination_reason_id) . ' needs at least one supporting document. Add it under Change the details.']] : []) + [
             'last_day' => ['label' => 'The last working day has passed', 'ok' => $last !== null && $last->lt($today),
                 'detail' => $last === null ? 'Enter the last working day.' : ($last->lt($today) ? 'Their last working day was ' . $last->format('d M Y') . '.'
                     : ($last->isSameDay($today) ? 'Their last working day is today. The exit can be completed from tomorrow.'
@@ -171,7 +175,7 @@ class StaffExits
         $next = collect($checks)->first(fn ($check) => !$check['ok'])['detail'] ?? null;
 
         $stage = match (true) {
-            $last === null => self::STAGE_DETAILS,
+            $last === null, !$hasDocuments => self::STAGE_DETAILS,
             $last->gte($today) => self::STAGE_NOTICE,
             !$checks['clearance']['ok'] => self::STAGE_CLEARANCE,
             !$checks['interview']['ok'] => self::STAGE_INTERVIEW,
@@ -364,6 +368,7 @@ class StaffExits
             throw ValidationException::withMessages(['staff_id' => ["{$staff->full_names} already has an open exit. Open it from the list to change it."]]);
         }
         $details = $this->details($input, $staff, $today);
+        $this->assertDocuments($details['way'], $files);
         $link = $this->disciplineLink((int) ($input['discipline_case'] ?? 0), $staff);
 
         return $this->withStoredFiles($files, function (array $stored) use ($staff, $details, $userId, $link) {
@@ -395,7 +400,8 @@ class StaffExits
     {
         $this->assertOpen($exit, 'way');
         $staff = $exit->staff ?? throw ValidationException::withMessages(['way' => ['This exit has no staff member.']]);
-        $details = $this->details($input, $staff, $today);
+        $details = $this->details($input, $staff, $today, false, (int) $exit->termination_reason_id);
+        $this->assertDocuments($details['way'], $files, $exit);
         $todayDay = CarbonImmutable::instance($today ?? CarbonImmutable::today())->startOfDay();
         if ($details['way'] !== (int) $exit->termination_reason_id || $details['last']->toDateString() !== $exit->last_working_day?->toDateString()
             || $details['notice']?->toDateString() !== $exit->notice_date?->toDateString()) {
@@ -675,6 +681,7 @@ class StaffExits
             throw ValidationException::withMessages(['staff_id' => ["{$staff->full_names} already has an exit recorded. Open it from the list."]]);
         }
         $details = $this->details($input, $staff, $today, true);
+        $this->assertDocuments($details['way'], $files);
 
         return $this->withStoredFiles($files, function (array $stored) use ($staff, $details, $userId) {
             return DB::transaction(function () use ($staff, $details, $userId, $stored) {
@@ -892,13 +899,16 @@ class StaffExits
      *
      * @return array{way: int, notice: ?CarbonImmutable, last: CarbonImmutable, reason: string}
      */
-    private function details(array $input, Staff $staff, ?CarbonInterface $today, bool $past = false): array
+    private function details(array $input, Staff $staff, ?CarbonInterface $today, bool $past = false, ?int $keepWay = null): array
     {
         $today = CarbonImmutable::instance($today ?? CarbonImmutable::today())->startOfDay();
         $errors = [];
         $way = $input['way'] ?? null;
         if (!ExitTypes::exists($way)) {
             $errors['way'] = 'Choose how they are leaving.';
+        } elseif (!ExitTypes::isSelectable($way) && (int) $way !== $keepWay) {
+            // HR switched this way off under Ways of leaving: it cannot be chosen for another exit, but an exit that already has it keeps it
+            $errors['way'] = ExitTypes::label($way) . ' is switched off. Choose another way of leaving.';
         }
         $last = $this->date($input['last_working_day'] ?? null);
         $notice = $this->date($input['notice_date'] ?? null);
@@ -939,6 +949,25 @@ class StaffExits
         }
 
         return ['way' => (int) $way, 'notice' => $notice, 'last' => $last, 'reason' => $reason];
+    }
+
+    /**
+     * Some ways of leaving need supporting documents (a resignation needs its letter). There must be at least one: uploaded now, or already on the
+     * exit being changed.
+     *
+     * @param  UploadedFile[]  $files
+     */
+    private function assertDocuments(int $way, array $files, ?EmployeeTermination $exit = null): void
+    {
+        if (!ExitTypes::requiresDocuments($way)) {
+            return;
+        }
+        $uploaded = collect($files)->contains(fn ($file) => $file instanceof UploadedFile);
+        if ($uploaded || ($exit && $exit->documentTrackers()->exists())) {
+            return;
+        }
+        $label = ExitTypes::label($way);
+        throw ValidationException::withMessages(['documents' => ["{$label} needs at least one supporting document. Attach the letter or form that supports it, for example the resignation letter."]]);
     }
 
     /**

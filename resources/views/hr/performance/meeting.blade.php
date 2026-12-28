@@ -67,20 +67,40 @@
         // HR's list of skill areas, ticked under "Skill gaps" so that the gaps can be counted across staff
         function skillTicks(key) {
             if (key !== 'skill_gaps' || !(page.skill_areas || []).length) return '';
-            return '<div class="d-flex flex-wrap gap-3 mt-2">' + page.skill_areas.map(function(skill, i) {
-                return '<div class="form-check"><input class="form-check-input pm-skill" type="checkbox" id="pmSkill' + i + '" value="' + esc(skill) + '"><label class="form-check-label small" for="pmSkill' + i + '">' + esc(skill) + '</label></div>';
+            return '<div class="pm-pills-label">Tick the skill areas that apply</div><div class="pm-pills" role="group" aria-label="Skill areas">' + page.skill_areas.map(function(skill, i) {
+                return '<label class="pm-pill"><input class="pm-skill" type="checkbox" id="pmSkill' + i + '" value="' + esc(skill) + '"><span>' + esc(skill) + '</span></label>';
             }).join('') + '</div>';
         }
+
+        // What each area is for, so the person recording knows what to write
+        const AREA_ICONS = { skill_gaps: 'trending_up', training_needs: 'school', performance_feedback: 'rate_review', goals: 'flag' };
+        const AREA_HELP = {
+            skill_gaps: 'Where the staff member needs to grow. Tick the areas that apply, so they can be counted across staff, then add any detail.',
+            training_needs: 'Training that would help close those gaps. Switch on approval if the committee agrees to it.',
+            performance_feedback: 'How the staff member has performed in this period, as discussed in the meeting.',
+            goals: 'What was agreed for the next period. Switch on approval if the committee agrees to them.'
+        };
+        const AREA_HINT = {
+            skill_gaps: 'Details of the gaps discussed',
+            training_needs: 'The training that was suggested',
+            performance_feedback: 'Write the feedback that was given',
+            goals: 'The goals that were agreed'
+        };
 
         function recordHtml() {
             if (!page.actions.record || !page.meeting) return '';
             const sections = Object.keys(page.sections).map(function(key) {
                 const required = key === 'performance_feedback';
                 const approve = page.approvable.indexOf(key) !== -1
-                    ? '<div class="form-check mt-1"><input class="form-check-input" type="checkbox" id="pmApp_' + key + '"><label class="form-check-label" for="pmApp_' + key + '">Approved by the committee</label></div>'
+                    ? '<div class="pm-area-foot"><label class="pm-switch" for="pmApp_' + key + '"><input type="checkbox" role="switch" id="pmApp_' + key + '"><span class="pm-switch-track" aria-hidden="true"></span><span class="pm-switch-text">Approved by the committee</span></label></div>'
                     : '';
-                return '<div class="mb-3"><label class="form-label" for="pmSec_' + key + '">' + esc(page.sections[key]) + (required ? ' <span class="text-danger">*</span>' : '') + '</label>'
-                    + '<textarea class="form-control" id="pmSec_' + key + '" rows="3" maxlength="4000"></textarea>' + approve + skillTicks(key) + '</div>';
+                return '<div class="pm-area' + (required ? ' is-required' : '') + '">'
+                    + '<div class="pm-area-head"><span class="pm-area-icon">' + PM.icon(AREA_ICONS[key] || 'notes') + '</span><div>'
+                    + '<label class="pm-area-title" for="pmSec_' + key + '">' + esc(page.sections[key]) + (required ? ' <span class="text-danger">*</span>' : '') + '</label>'
+                    + (AREA_HELP[key] ? '<div class="pm-area-help">' + esc(AREA_HELP[key]) + '</div>' : '') + '</div></div>'
+                    + '<div class="pm-area-body">' + skillTicks(key)
+                    + '<textarea class="form-control" id="pmSec_' + key + '" rows="3" maxlength="4000" placeholder="' + esc(AREA_HINT[key] || '') + '"></textarea></div>'
+                    + approve + '</div>';
             }).join('');
             return '<div class="card mb-3"><div class="card-body" id="pmRecordBox">'
                 + '<h2 class="pr-h">' + PM.icon('fact_check') + 'Record the meeting</h2>'
@@ -89,8 +109,10 @@
                 + '<div class="mt-2"><button type="button" class="btn btn-sm btn-light" id="pmAll">Everyone came</button></div>'
                 + '<div id="pmReqs"></div>'
                 + '<hr><h2 class="pr-h">' + PM.icon('forum') + 'What was discussed</h2>' + sections
-                + '<div class="mb-3"><div class="form-label">Anything else that was discussed</div><div id="pmExtras"></div>'
-                + '<button type="button" class="btn btn-outline-primary btn-sm" id="pmAddExtra">' + PM.icon('add') + ' Add another item</button></div>'
+                + '<div class="pm-area is-other"><div class="pm-area-head"><span class="pm-area-icon">' + PM.icon('add_comment') + '</span><div>'
+                + '<div class="pm-area-title">Anything else that was discussed</div><div class="pm-area-help">Add an item for any other topic that came up, such as workload.</div></div></div>'
+                + '<div class="pm-area-body"><div id="pmExtras"></div>'
+                + '<button type="button" class="btn btn-outline-primary btn-sm" id="pmAddExtra">' + PM.icon('add') + ' Add another item</button></div></div>'
                 + '<button type="button" class="btn btn-primary" id="pmRecord">Record the meeting</button></div></div>';
         }
 

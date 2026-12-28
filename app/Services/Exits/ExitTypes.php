@@ -6,8 +6,12 @@ namespace App\Services\Exits;
  * The ways a staff member can leave. One list for the exit process (stored by number on the termination record) and for Risk and Compliance
  * (stored by key on the staff record, as exit_type).
  *
- * The first three numbers are the ones the termination page always used (1 Retirement, 2 Resignation, 3 Termination), so older records,
- * the Discipline dismissal (3) and anything else that stored them keep their meaning.
+ * The list lives in the database (hr_exit_ways, edited under Employee Termination > Ways of leaving), read through App\Services\Exits\ExitWays,
+ * so HR can add its own, rename them, say whether notice is expected and whether supporting documents are compulsory, and switch them off. The
+ * first three numbers are the ones the termination page always used (1 Retirement, 2 Resignation, 3 Termination), so older records, the
+ * Discipline dismissal (3) and anything else that stored them keep their meaning. Rules in code that hang on a particular way use the constants.
+ *
+ * Until the migration has run the eleven built-in ways below are used as they were, with no document compulsory.
  */
 final class ExitTypes
 {
@@ -23,8 +27,8 @@ final class ExitTypes
     public const MUTUAL_AGREEMENT = 10;
     public const OTHER = 11;
 
-    /** number => [key on the staff record, label, short explanation, whether notice is expected] */
-    private const LIST = [
+    /** number => [key on the staff record, label, short explanation, whether notice is expected]: the ways that were always built in */
+    public const BUILT_IN = [
         self::RETIREMENT => ['retired', 'Retirement', 'Reached retirement age, or retired early.', true],
         self::RESIGNATION => ['resigned', 'Resignation', 'The employee chose to leave.', true],
         self::TERMINATION => ['terminated', 'Termination', 'The company ends employment with notice, for example for poor performance or ill health.', true],
@@ -39,8 +43,8 @@ final class ExitTypes
     ];
 
     /**
-     * The same list by key, for the staff record and Risk and Compliance. Kept in step with LIST (a test checks it); the first six keys are the
-     * ones the Exit Dates page has always saved.
+     * The built-in ways by key, for the staff record and Risk and Compliance. Kept in step with BUILT_IN (a test checks it); the first six keys
+     * are the ones the Exit Dates page has always saved. byKey() adds the ways HR has added.
      */
     public const BY_KEY = [
         'retired' => 'Retirement',
@@ -56,42 +60,88 @@ final class ExitTypes
         'other' => 'Other',
     ];
 
-    /** @return array<int, string> number => label, in the order HR sees them */
+    /** The list for this request, read once; it is flushed when HR changes it. */
+    public static function ways(): ExitWays
+    {
+        if (!app()->bound(ExitWays::class)) {
+            app()->scoped(ExitWays::class, fn () => new ExitWays());
+        }
+
+        return app(ExitWays::class);
+    }
+
+    /** @return array<int, string> number => label of the ways that can be chosen now, in the order HR sees them */
     public static function options(): array
     {
-        return array_map(fn ($type) => $type[1], self::LIST);
+        return array_map(fn ($way) => $way['name'], array_filter(self::ways()->all(), fn ($way) => $way['is_active']));
+    }
+
+    /** @return array<int, string> number => label of every way, including the ones switched off (for filters and old records) */
+    public static function allOptions(): array
+    {
+        return array_map(fn ($way) => $way['name'], self::ways()->all());
     }
 
     /** @return array<int, string> number => short explanation */
     public static function hints(): array
     {
-        return array_map(fn ($type) => $type[2], self::LIST);
+        return array_map(fn ($way) => (string) $way['hint'], self::ways()->all());
     }
 
+    /** Whether this number is a way of leaving at all, switched off or not (an old record may hold one that is now off). */
     public static function exists(mixed $number): bool
     {
-        return is_numeric($number) && isset(self::LIST[(int) $number]);
+        return is_numeric($number) && isset(self::ways()->all()[(int) $number]);
+    }
+
+    /** Whether this way can be chosen for a new exit: it exists and is switched on. */
+    public static function isSelectable(mixed $number): bool
+    {
+        return self::exists($number) && self::ways()->all()[(int) $number]['is_active'];
     }
 
     public static function label(mixed $number): string
     {
-        return self::exists($number) ? self::LIST[(int) $number][1] : 'Not recorded';
+        return self::exists($number) ? self::ways()->all()[(int) $number]['name'] : 'Not recorded';
     }
 
     public static function key(mixed $number): ?string
     {
-        return self::exists($number) ? self::LIST[(int) $number][0] : null;
+        return self::exists($number) ? self::ways()->all()[(int) $number]['key'] : null;
     }
 
     /** Whether notice is expected before the last working day (not for a summary dismissal, a death, absconding and the like). */
     public static function expectsNotice(mixed $number): bool
     {
-        return self::exists($number) && self::LIST[(int) $number][3];
+        return self::exists($number) && self::ways()->all()[(int) $number]['expects_notice'];
     }
 
     /** @return int[] the numbers that expect notice, for the form */
     public static function withNotice(): array
     {
-        return array_keys(array_filter(self::LIST, fn ($type) => $type[3]));
+        return array_keys(array_filter(self::ways()->all(), fn ($way) => $way['expects_notice']));
+    }
+
+    /** Whether supporting documents are compulsory for this way (a resignation needs its letter). */
+    public static function requiresDocuments(mixed $number): bool
+    {
+        return self::exists($number) && self::ways()->all()[(int) $number]['requires_documents'];
+    }
+
+    /** @return int[] the numbers that need supporting documents, for the form */
+    public static function withDocuments(): array
+    {
+        return array_keys(array_filter(self::ways()->all(), fn ($way) => $way['requires_documents']));
+    }
+
+    /** @return array<string, string> key on the staff record => label, for every way including HR's own */
+    public static function byKey(): array
+    {
+        $out = [];
+        foreach (self::ways()->all() as $way) {
+            $out[$way['key']] = $way['name'];
+        }
+
+        return $out;
     }
 }

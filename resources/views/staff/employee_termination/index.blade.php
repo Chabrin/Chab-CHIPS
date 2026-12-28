@@ -22,6 +22,13 @@
                             <small class="text-muted">Start an exit, do the clearance and the exit interview, then complete it once the last working day has passed and that month's payroll is approved.</small>
                         </div>
                         <div class="ms-auto d-flex gap-2">
+                            @if($canEditWays ?? false)
+                                <a class="btn btn-light btn-sm d-flex align-items-center" href="{{ route('employee.termination.ways') }}" id="waysOfLeaving"
+                                   title="Add, rename and switch off the ways of leaving, and set which need notice or documents">
+                                    <span class="material-symbols-outlined">tune</span>
+                                    <span class="ms-1">Ways of leaving</span>
+                                </a>
+                            @endif
                             @permission('create_employee_terminations')
                                 <a class="btn btn-outline-secondary btn-sm d-flex align-items-center" href="{{ route('employee.termination.create', ['past' => 1]) }}" id="recordPastExit"
                                    title="For someone already marked Terminated whose exit was never recorded">
