@@ -1,5 +1,6 @@
 @extends('layouts.main')
 @section('content')
+@php($postArrears = request()->query('purpose') === 'historical')
 <style>
     .invoice-create { max-width: 1220px; margin: auto; }
     .invoice-create .invoice-section { border: 1px solid #e1e6eb; border-radius: 8px; background: var(--bs-body-bg, #fff); padding: 1.25rem; }
@@ -22,8 +23,8 @@
 <div class="page-body" style="padding-top:10px;">
     <div class="container-fluid invoice-create">
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-            <div><h4 class="mb-1">Create Invoice</h4><div class="text-muted small">Find a tenancy, enter the charge and review before saving.</div></div>
-            <a href="{{ route('invoices.tenant.items.index') }}" class="btn btn-outline-secondary btn-sm"><span class="material-symbols-outlined icon-inline">arrow_back</span> Back to invoices</a>
+            <div><h4 class="mb-1">{{ $postArrears ? 'Post Arrears' : 'Create Invoice' }}</h4><div class="text-muted small">{{ $postArrears ? 'Find a tenancy and enter a verified outstanding historical charge.' : 'Find a tenancy, enter the charge and review before saving.' }}</div></div>
+            <a href="{{ route($postArrears ? 'tenant.arrears' : 'invoices.tenant.items.index') }}" class="btn btn-outline-secondary btn-sm"><span class="material-symbols-outlined icon-inline">arrow_back</span> {{ $postArrears ? 'Back to arrears' : 'Back to invoices' }}</a>
         </div>
         <div id="invoice-success" class="alert alert-success d-none" role="status">
             <h5 class="alert-heading mb-2">Invoice created successfully</h5>
@@ -36,24 +37,29 @@
         <form id="createInvoiceForm">
             @csrf
             <section class="invoice-section mb-3" aria-labelledby="tenant-heading">
-                <h5 class="section-label" id="tenant-heading">Find a tenant</h5>
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                    <h5 class="section-label mb-0" id="tenant-heading">Find a tenant</h5>
+                    <button type="button" id="reset-search" class="btn btn-outline-secondary btn-sm">Reset filters</button>
+                </div>
                 <div id="tenant-search-panel">
                     <div class="row g-3">
-                        <div class="col-lg-6">
-                            <label for="tenant_search" class="form-label">Search by tenant, property or unit</label>
-                            <div class="input-group">
-                                <span class="input-group-text"><span class="material-symbols-outlined icon-inline">search</span></span>
-                                <input id="tenant_search" type="search" class="form-control" autocomplete="off" placeholder="Name, phone, unit code, ID or reference" aria-controls="search-results" aria-describedby="search-status">
-                            </div>
-                        </div>
-                        <div class="col-md-7 col-lg-4">
+                        <div class="col-md-7 col-lg-5">
                             <label for="property_filter" class="form-label">Property</label>
-                            <select id="property_filter" class="form-select">
+                            <select id="property_filter" class="form-select" aria-describedby="property-search-help">
                                 <option value="">All properties</option>
                                 @foreach($properties as $property)
-                                    <option value="{{ $property->id }}">{{ $property->property_name }}{{ $property->reference_number ? ' · '.$property->reference_number : '' }}</option>
+                                    <option value="{{ $property->id }}" data-reference="{{ $property->reference_number }}">{{ $property->reference_number ? $property->reference_number.' · ' : '' }}{{ $property->property_name }}</option>
                                 @endforeach
                             </select>
+                            <div id="property-search-help" class="form-text">Open the list and type a property code (e.g. 455B) or name.</div>
+                        </div>
+                        <div class="col-lg-5">
+                            <label for="tenant_search" id="tenant-search-label" class="form-label">Search by tenant, property or unit</label>
+                            <div class="input-group">
+                                <span class="input-group-text"><span class="material-symbols-outlined icon-inline">search</span></span>
+                                <input id="tenant_search" type="search" class="form-control" autocomplete="off" placeholder="Property code, tenant name, phone or unit" aria-controls="search-results" aria-describedby="search-status">
+                            </div>
+                            <div class="form-text" id="tenant-search-help">Search across all properties or choose a property first.</div>
                         </div>
                         <div class="col-md-5 col-lg-2">
                             <label for="status_filter" class="form-label">Tenancy status</label>
@@ -62,7 +68,11 @@
                             </select>
                         </div>
                     </div>
-                    <div id="search-status" class="small text-muted mt-3" role="status" aria-live="polite">Type at least 2 characters, or select a property.</div>
+                    <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
+                        <span id="search-scope" class="badge bg-light text-dark border">All properties</span>
+                        <button type="button" id="search-all-properties" class="btn btn-link btn-sm p-0 d-none">Search all properties</button>
+                    </div>
+                    <div id="search-status" class="small text-muted mt-2" role="status" aria-live="polite">Type at least 2 characters, or select a property.</div>
                     <div id="search-results" class="search-results border rounded mt-2 d-none" aria-label="Matching tenancies"></div>
                 </div>
                 <div id="selected-tenancy" class="d-none">
@@ -96,13 +106,13 @@
                     <div class="mb-3">
                         <label class="form-label d-block">Invoice purpose</label>
                         <div class="d-flex gap-4 flex-wrap">
-                            <div class="form-check"><input class="form-check-input" type="radio" name="is_arrear" id="normal_invoice" value="No" checked><label class="form-check-label" for="normal_invoice">Normal invoice</label></div>
-                            <div class="form-check"><input class="form-check-input" type="radio" name="is_arrear" id="historical_invoice" value="Yes"><label class="form-check-label" for="historical_invoice">Historical arrears</label></div>
+                            <div class="form-check"><input class="form-check-input" type="radio" name="is_arrear" id="normal_invoice" value="No" @checked(!$postArrears)><label class="form-check-label" for="normal_invoice">Normal invoice</label></div>
+                            <div class="form-check"><input class="form-check-input" type="radio" name="is_arrear" id="historical_invoice" value="Yes" @checked($postArrears)><label class="form-check-label" for="historical_invoice">Historical arrears</label></div>
                         </div>
                     </div>
                     <div class="row g-3">
                         <div class="col-md-6"><label for="item_type_id" class="form-label">Invoice item <span class="text-danger">*</span></label><select id="item_type_id" class="form-select" required><option value="">Select item</option></select></div>
-                        <div class="col-md-6"><label for="billing_month" class="form-label">Billing month <span class="text-danger">*</span></label><input id="billing_month" type="month" class="form-control" value="{{ now()->format('Y-m') }}" aria-describedby="billing-month-help" required><div class="form-text" id="billing-month-help">The month the charge relates to.</div><div class="text-danger small d-none" role="status" id="historical-period-error">Historical rent must relate to an earlier month. Choose a past billing month or select Normal invoice.</div></div>
+                        <div class="col-md-6"><label for="billing_month" class="form-label">Billing month <span class="text-danger">*</span></label><input id="billing_month" type="month" class="form-control" value="{{ $postArrears ? '' : now()->format('Y-m') }}" aria-describedby="billing-month-help" required><div class="form-text" id="billing-month-help">The month the charge relates to.</div><div class="text-danger small d-none" role="status" id="historical-period-error">Historical rent must relate to an earlier month. Choose a past billing month or select Normal invoice.</div></div>
                         <div class="col-md-6"><label for="date_due" class="form-label"><span id="due-date-label">Due date</span> <span class="text-danger">*</span></label><input id="date_due" type="date" class="form-control" aria-describedby="due-date-help" required><div id="due-date-help" class="form-text">The date the tenant was expected to pay.</div></div>
                         <div class="col-md-6"><label for="total_amount" class="form-label">Amount <span class="text-danger">*</span></label><div class="input-group"><span class="input-group-text">KES</span><input id="total_amount" type="number" class="form-control" min="0" step="0.01" required></div><div class="form-text" id="amount-hint"></div><button type="button" id="use-reference" class="btn btn-link btn-sm px-0 d-none">Use rent reference</button></div>
                         <div class="col-12 d-none" id="arrear-reason-row"><label for="arrear_reason" class="form-label">Reason for historical arrears <span class="text-danger">*</span></label><textarea id="arrear_reason" class="form-control" rows="2" maxlength="1000" placeholder="Explain the outstanding rent or charge"></textarea><div id="historical-hint" class="form-text"></div><div id="historical-return-help" class="alert alert-info py-2 mt-2 mb-0 d-none" role="note"></div></div>
@@ -139,15 +149,19 @@ $(function () {
     };
     const todayMonth = @json(now()->format('Y-m'));
     const params = new URLSearchParams(window.location.search);
+    const postArrears = params.get('purpose') === 'historical';
     const prefill = {};
     ['tenant_id','property_id','unit_id','lease_id'].forEach(key => { const value = params.get(key); if (value && /^\d+$/.test(value)) prefill[key] = value; });
     let selected = null, context = null, items = [], searchRequest, previewRequest, timer, previewGood = false, saving = false, succeeded = false;
     let amountEdited = false, dueDateEdited = false;
     if ($.fn.select2) {
-        $('#property_filter').select2({width:'100%', minimumResultsForSearch:0});
+        $('#property_filter').select2({width:'100%', minimumResultsForSearch:0, placeholder:'All properties', allowClear:true});
         const selection = $('#property_filter').next('.select2').find('.select2-selection');
         $('label[for="property_filter"]').attr('id','property-filter-label');
         selection.attr('aria-labelledby','property-filter-label '+ selection.attr('aria-labelledby'));
+        $('#property_filter').on('select2:open', function () {
+            $('.select2-container--open .select2-search__field').attr('placeholder','Type property code or name');
+        });
     }
     const money = amount => 'KES ' + Number(amount || 0).toLocaleString('en-KE', {minimumFractionDigits:2, maximumFractionDigits:2});
     const date = value => value ? String(value).slice(0,10) : '—';
@@ -194,15 +208,29 @@ $(function () {
         $('#review-arrear').toggleClass('d-none', !historical);
         updateButton();
     }
+    function updateSearchScope() {
+        const property = $('#property_filter').val();
+        const label = property ? $('#property_filter option:selected').text().trim() : 'All properties';
+        $('#search-scope').text(property ? 'Searching in: '+label : label);
+        $('#search-all-properties').toggleClass('d-none', !property);
+        $('#tenant-search-label').text(property ? 'Search within selected property' : 'Search by tenant, property or unit');
+        $('#tenant_search').attr('placeholder', property ? 'Tenant name, phone or unit (or another property code)' : 'Property code, tenant name, phone or unit');
+        $('#tenant-search-help').text(property ? 'Type a tenant or unit to narrow results. A different exact property code switches property.' : 'Search across all properties or choose a property first.');
+    }
     function renderResults(rows, more, auto) {
         const $results = $('#search-results').empty().toggleClass('d-none', !rows.length);
-        if (!rows.length) { $('#search-status').text('No eligible tenancies found. Try a different name, unit or property.'); return; }
+        if (!rows.length) {
+            const property = $('#property_filter').val();
+            const filtered = $('#status_filter').val() !== 'all';
+            $('#search-status').text(property ? 'No eligible tenancies match in '+$('#property_filter option:selected').text().trim()+'. '+(filtered ? 'Try All tenancies or ' : 'Try ')+'Search all properties.' : 'No eligible tenancies found. Check the property code or name'+(filtered ? ', or select All tenancies.' : '.'));
+            return;
+        }
         $('#search-status').text((more ? 'Showing the first ' : '') + rows.length + ' matching ' + (rows.length === 1 ? 'tenancy' : 'tenancies') + (more ? ' — narrow your search for more precise results.' : '. Choose the correct tenancy.'));
         rows.forEach(lease => {
             const $button = $('<button>', {type:'button', class:'tenancy-result'});
             const $avatar = $('<span>', {class:'tenancy-avatar'}).append($('<span>', {class:'material-symbols-outlined', text:'person'}));
             const $content = $('<span>', {class:'flex-grow-1'}).append($('<span>', {class:'d-block fw-semibold', text:lease.tenant_name || 'Unnamed tenant'}))
-                .append($('<span>', {class:'d-block small text-muted', text:[lease.property_name, unit(lease), lease.phone].filter(Boolean).join(' · ')}))
+                .append($('<span>', {class:'d-block small text-muted', text:[lease.property_reference, lease.property_name, unit(lease), lease.phone].filter(Boolean).join(' · ')}))
                 .append($('<span>', {class:'d-block small text-muted', text:(lease.lease_reference || 'Tenancy') + ' · ' + date(lease.date_start) + ' to ' + (lease.date_end ? date(lease.date_end) : 'open')}));
             $button.append($avatar, $content, $('<span>', {class:'badge '+badge(lease.lease_status), text:lease.lease_status}), $('<span>', {class:'material-symbols-outlined text-muted icon-inline', text:'chevron_right'}));
             $button.on('click', () => selectLease(lease));
@@ -212,6 +240,7 @@ $(function () {
     }
     function search(extra = {}, auto = false) {
         if (searchRequest) searchRequest.abort();
+        updateSearchScope();
         const q = $('#tenant_search').val().trim(), property = $('#property_filter').val();
         if (q.length < 2 && !property && !Object.keys(extra).length) {
             $('#search-results').empty().addClass('d-none'); $('#search-status').text('Type at least 2 characters, or select a property.'); return;
@@ -221,8 +250,28 @@ $(function () {
             .done(response => renderResults(response.results || [], response.more, auto))
             .fail((xhr,status) => { if (status !== 'abort') $('#search-status').text('Search unavailable. Check your connection and try again.'); });
     }
-    $('#tenant_search').on('input', () => { if (searchRequest) searchRequest.abort(); clearTimeout(timer); $('#search-results').empty().addClass('d-none'); timer = setTimeout(search, 280); });
-    $('#property_filter,#status_filter').on('change', () => { clearTimeout(timer); search(); });
+    $('#tenant_search').on('input', () => {
+        if (searchRequest) searchRequest.abort(); clearTimeout(timer); $('#search-results').empty().addClass('d-none');
+        timer = setTimeout(() => {
+            const term = $('#tenant_search').val().trim().toLowerCase();
+            const matches = $('#property_filter option[data-reference]').filter(function () {
+                return term.length >= 2 && String($(this).attr('data-reference')).trim().toLowerCase() === term;
+            });
+            if (matches.length === 1) {
+                $('#property_filter').val(matches.val()).trigger('change.select2');
+                $('#tenant_search').val('');
+            }
+            search();
+        }, 280);
+    });
+    $('#property_filter').on('change', () => { clearTimeout(timer); $('#tenant_search').val(''); search(); });
+    $('#status_filter').on('change', () => { clearTimeout(timer); search(); });
+    $('#search-all-properties').on('click', () => {
+        clearTimeout(timer); $('#property_filter').val('').trigger('change.select2'); search(); $('#tenant_search').trigger('focus');
+    });
+    $('#reset-search').on('click', () => {
+        clearTimeout(timer); $('#tenant_search').val(''); $('#property_filter').val('').trigger('change.select2'); $('#status_filter').val('all'); search(); $('#tenant_search').trigger('focus');
+    });
     function selectLease(lease) {
         clearTimeout(timer); if (searchRequest) searchRequest.abort(); if (previewRequest) previewRequest.abort();
         selected = lease; context = null; previewGood = false; amountEdited = false; dueDateEdited = false;
@@ -236,6 +285,7 @@ $(function () {
         $('#selected-rent,#selected-balance').text('…');
         $('#view-statement').attr('href', urls.statement + '?' + new URLSearchParams({invoice_lease_id:lease.lease_id}));
         $('#tenant-search-panel').addClass('d-none'); $('#selected-tenancy').removeClass('d-none');
+        $('#reset-search').addClass('d-none');
         $('#invoice-fields').prop('disabled', false);
         showError(''); suggestDueDate(); refreshPreview(); review();
     }
@@ -244,6 +294,7 @@ $(function () {
         selected = null; context = null; previewGood = false; amountEdited = false; dueDateEdited = false;
         $('#date_due').val('');
         $('#selected-tenancy').addClass('d-none'); $('#tenant-search-panel').removeClass('d-none'); $('#invoice-fields').prop('disabled', true);
+        $('#reset-search').removeClass('d-none');
         $('#duplicate-warning').addClass('d-none'); $('#preview-status').text(''); $('#total_amount').val(''); $('#amount-hint').text(''); $('#use-reference').addClass('d-none');
         showError(''); review(); $('#tenant_search').trigger('focus');
     }
@@ -313,10 +364,11 @@ $(function () {
     });
     $('#create-another').on('click', () => {
         succeeded=false; $('#invoice-success').addClass('d-none'); $('#createInvoiceForm').removeClass('d-none')[0].reset();
-        $('#billing_month').val(todayMonth); $('#tenant_search').val(''); $('#property_filter').val('').trigger('change.select2'); $('#status_filter').val('all'); clearLease(); search();
-        history.replaceState(null,'',window.location.pathname);
+        $('#billing_month').val(postArrears ? '' : todayMonth); $('#tenant_search').val(''); $('#property_filter').val('').trigger('change.select2'); $('#status_filter').val('all'); clearLease(); search();
+        history.replaceState(null,'',window.location.pathname + (postArrears ? '?purpose=historical' : ''));
     });
     if (prefill.property_id) $('#property_filter').val(prefill.property_id).trigger('change.select2');
+    updateSearchScope();
     if (Object.keys(prefill).length) search(prefill,true);
     review();
 });

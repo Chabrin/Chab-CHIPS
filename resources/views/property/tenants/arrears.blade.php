@@ -14,6 +14,9 @@
                                 Showing <strong id="result_count">0</strong> invoice(s) (max 1000) ·
                                 Total arrears: <strong id="result_total">0.00</strong>
                             </small>
+                            @if($canCreateInvoice)
+                                <a href="{{ route('invoices.tenant.items.create', ['purpose' => 'historical']) }}" class="btn btn-primary btn-sm d-inline-flex align-items-center gap-1"><span class="material-symbols-outlined" style="font-size:18px;">add</span> Post Arrears</a>
+                            @endif
                         </div>
                     </div>
 
@@ -59,7 +62,6 @@
                                         <th>Due Date</th>
                                         <th>Total Amount</th>
                                         <th>Balance</th>
-                                        @if($canCreateInvoice)<th>Action</th>@endif
                                     </tr>
                                     <tr class="column-filters">
                                         <th></th>
@@ -72,7 +74,6 @@
                                         <th></th>
                                         <th></th>
                                         <th></th>
-                                        @if($canCreateInvoice)<th></th>@endif
                                     </tr>
                                 </thead>
                                 <tbody></tbody>
@@ -138,13 +139,6 @@
                 { data: 'date_due' },
                 { data: 'total_amount', className: 'text-end' },
                 { data: 'current_balance', className: 'text-end fw-semibold' }
-                @if($canCreateInvoice)
-                ,{ data: null, orderable:false, searchable:false, render: function (d,t,row) {
-                    if (t !== 'display' || !row.tenant_id || !row.property_id || !row.unit_id) return '';
-                    const query = new URLSearchParams({tenant_id:row.tenant_id, property_id:row.property_id, unit_id:row.unit_id});
-                    return $('<a>', {href:@json(route('invoices.tenant.items.create'))+'?'+query, class:'btn btn-outline-primary btn-sm', text:'Create invoice'})[0].outerHTML;
-                }}
-                @endif
             ],
             paging: true,
             info: true,
