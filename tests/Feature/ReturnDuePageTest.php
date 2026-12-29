@@ -70,6 +70,17 @@ class ReturnDuePageTest extends TestCase
     }
 
     /**
+     * The overdue bar is shown on this page only: the page draws it and the shared layout does not.
+     */
+    public function test_the_overdue_bar_is_on_this_page_and_not_in_the_shared_layout(): void
+    {
+        $html = view('dashboards.returns-due', $this->data(Carbon::create(2026, 6, 1), [], []))->render();
+
+        $this->assertSame(1, substr_count($html, 'id="return-due-bar"'));
+        $this->assertStringNotContainsString('return-due-bar', file_get_contents(resource_path('views/layouts/main.blade.php')));
+    }
+
+    /**
      * The day-by-day table has the six columns that matter, and lists only the days that have something due.
      */
     public function test_the_day_table_has_only_the_necessary_columns_and_leaves_out_days_with_nothing_due(): void

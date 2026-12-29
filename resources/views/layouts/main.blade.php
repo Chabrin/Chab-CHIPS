@@ -267,9 +267,6 @@
                 };
             </script>
 
-            @auth
-                @include('layouts.return-due-bar')
-            @endauth
             @yield('content')
             <!-- ####################### BODY END ################### -->
 

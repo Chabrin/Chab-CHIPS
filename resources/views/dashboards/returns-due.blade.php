@@ -35,6 +35,7 @@
 @endphp
 
 @section('content')
+@include('layouts.return-due-bar')
 <div class="page-body rd-page" style="padding-top:16px;">
     <div class="container-fluid">
 
