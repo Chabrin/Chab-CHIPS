@@ -526,39 +526,44 @@ class ClientReturnsController extends Controller
     {
         try {
             $lineId = decrypt($lineId);
-            $line = ReturnClient::findOrFail($lineId);
+            return DB::transaction(function () use ($request, $lineId) {
+                $line = ReturnClient::findOrFail($lineId);
 
-            $summary = ReturnSummary::where('return_code', $line->return_code)->firstOrFail();
+                $summary = ReturnSummary::where('return_code', $line->return_code)->lockForUpdate()->firstOrFail();
+                $line = ReturnClient::whereKey($lineId)->lockForUpdate()->firstOrFail();
 
-            if ($summary->paid_status != 0 || $summary->approved_status != 0) {
+                if ($summary->paid_status != 0 || $summary->approved_status != 0) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Recovery cannot be set — return is already approved or paid.',
+                    ], 403);
+                }
+
+                $request->validate([
+                    'payable_status' => 'required|integer|in:34,35,36,37',
+                ]);
+
+                $reasons = [
+                    34 => 'Paid Vacant',
+                    35 => 'Sat Deposit',
+                    36 => 'Absconded',
+                    37 => 'Paid Owner',
+                ];
+
+                $changed = (int) $line->payable_status !== (int) $request->payable_status;
+                $line->payable_status = (int) $request->payable_status;
+                $line->payable_status_reason = $reasons[$line->payable_status];
+                $line->save();
+
+                if ($changed) app(\App\Services\ReturnFinancialRefreshService::class)->lineDecisionChanged($summary, 'Return line recovery status changed', (int) Auth::id());
+                $recomputed = $this->recomputeReturnSummary($summary);
+
                 return response()->json([
-                    'success' => false,
-                    'message' => 'Recovery cannot be set — return is already approved or paid.',
-                ], 403);
-            }
-
-            $request->validate([
-                'payable_status' => 'required|integer|in:34,35,36,37',
-            ]);
-
-            $reasons = [
-                34 => 'Paid Vacant',
-                35 => 'Sat Deposit',
-                36 => 'Absconded',
-                37 => 'Paid Owner',
-            ];
-
-            $line->payable_status = (int) $request->payable_status;
-            $line->payable_status_reason = $reasons[$line->payable_status];
-            $line->save();
-
-            $recomputed = $this->recomputeReturnSummary($summary);
-
-            return response()->json([
-                'success' => true,
-                'message' => 'Recovery status saved.',
-                'summary' => $recomputed,
-            ]);
+                    'success' => true,
+                    'message' => 'Recovery status saved.',
+                    'summary' => $recomputed,
+                ]);
+            });
         } catch (Exception $e) {
             Log::error('Error setting recovery status: ' . $e->getMessage());
             return response()->json(['success' => false, 'message' => 'Failed to save recovery status.'], 500);

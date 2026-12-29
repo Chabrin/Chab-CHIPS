@@ -100,6 +100,31 @@ class ReturnStatementExport
         $text('A' . $row, 'Commission, VAT, deductions and the amount payable are on the rent report. The two reports add up to the return.');
         $sheet->mergeCells('A' . $row . ':F' . $row);
 
+        if (!empty($data['arrears'])) {
+            $row += 2;
+            $start = $row;
+            $text('A'.$row, 'ARREARS DETAILS: DATE');
+            $sheet->mergeCells('B'.$row.':D'.$row);
+            $text('B'.$row, 'Details');
+            $text('E'.$row, 'Room');
+            $text('F'.$row, 'Amount');
+            $sheet->getStyle('A'.$row.':F'.$row)->getFont()->setBold(true);
+            foreach ($data['arrears'] as $item) {
+                $row++;
+                $text('A'.$row, $item['date']);
+                $sheet->mergeCells('B'.$row.':D'.$row);
+                $text('B'.$row, $item['details']);
+                $text('E'.$row, $item['room']);
+                $sheet->setCellValue('F'.$row, $item['amount']);
+            }
+            $row++;
+            $sheet->mergeCells('A'.$row.':E'.$row);
+            $text('A'.$row, 'TOTAL INCLUDED ARREARS');
+            $sheet->setCellValue('F'.$row, array_sum(array_column($data['arrears'], 'amount')));
+            $sheet->getStyle('A'.$row.':F'.$row)->getFont()->setBold(true);
+            $sheet->getStyle('F'.($start + 1).':F'.$row)->getNumberFormat()->setFormatCode('#,##0.00');
+            $sheet->getStyle('A'.$start.':F'.$row)->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN);
+        }
         $row = $this->appendNarrations($sheet, $row, 'F', $data['narrations'] ?? []);
         $row += 3;
         foreach (['A' => ['Prepared by', 'prepared'], 'C' => ['Checked by', 'checked'], 'E' => ['Approved by', 'approved']] as $col => [$label, $key]) {

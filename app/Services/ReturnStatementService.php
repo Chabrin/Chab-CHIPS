@@ -59,7 +59,9 @@ class ReturnStatementService
      */
     public function statement(ReturnSummary $return, Collection $lines, ?Collection $ledgerGaps = null, string $part = self::PART_ALL): array {
         if ($part === self::PART_UTILITY) {
-            return $this->withTenantExitSnapshot($return, $this->utilityStatement($lines));
+            $data = $this->utilityStatement($lines);
+            $data['arrears'] = $this->arrearsDetails($return, $lines->filter(fn($line) => $this->isUtilityLine($line)));
+            return $this->withTenantExitSnapshot($return, $data);
         }
 
         $storedNet = null;
@@ -364,7 +366,7 @@ class ReturnStatementService
             $rows[$key][$field] += $amount;
             $totals[$field] += $amount;
             // Informational subset of the water column, never a second income amount.
-            if ($field === 'water_bill' && $type === 'WATER BILL ARREARS') {
+            if ($field === 'water_bill' && $this->isWaterArrears($line)) {
                 $rows[$key]['water_arrears'] = ($rows[$key]['water_arrears'] ?? 0.0) + $amount;
                 $totals['water_arrears'] = ($totals['water_arrears'] ?? 0.0) + $amount;
             }
@@ -592,14 +594,17 @@ class ReturnStatementService
      * @return array
      */
     public function arrearsDetails(ReturnSummary $return, Collection $lines): array {
-        $arrears = $lines->filter(fn($line) => ($line->dr_cr ?? 'CR') !== 'DR' && strtoupper(trim($line->entry_type ?? '')) === 'RENT ARREARS')
+        $arrears = $lines->filter(fn($line) => ($line->dr_cr ?? 'CR') !== 'DR'
+            && ((strtoupper(trim($line->entry_type ?? '')) === 'RENT ARREARS' && $this->columnFor($line) === 'rent_arrears')
+                || ($this->isWaterArrears($line) && (float) ($line->net_amount ?? 0) > 0)))
             ->sort(fn($a, $b) => ($a->unit_seq_id ?? PHP_INT_MAX) <=> ($b->unit_seq_id ?? PHP_INT_MAX)
                 ?: strnatcasecmp($this->roomLabel($a), $this->roomLabel($b))
                 ?: $this->rentMonth($a) <=> $this->rentMonth($b))->values();
 
         return $arrears->map(fn($line) => [
             'date' => $this->shortDate($line->transaction_date ?? null) ?: $this->shortDate($return->prepared_date ?? null),
-            'details' => (string) ($line->narration ?: $line->entry_description),
+            'details' => (string) (($line->narration ?? '') ?: ($line->entry_description ?? ''))
+                . ($this->isWaterArrears($line) && trim((string) ($line->tenant_name ?? '')) !== '' ? ' - '.$line->tenant_name : ''),
             'room' => $this->roomLabel($line),
             'amount' => (float) ($line->net_amount ?? 0),
         ])->all();
@@ -687,6 +692,12 @@ class ReturnStatementService
         };
     }
 
+    private function isWaterArrears($line): bool {
+        return $this->columnFor($line) === 'water_bill'
+            && (str_contains(strtoupper(trim((string) ($line->entry_type ?? ''))), 'ARREAR')
+                || str_contains(strtoupper(trim((string) ($line->entry_description ?? ''))), 'ARREAR'));
+    }
+
     /**
      * The tenant column a credit line feeds, or null when it has none. A line of the old system's catch-all type
      * 'OTHER PAYMENTS/DEPOSITS' is named by its description; any other line by its entry type. Only credits feed columns:
@@ -709,12 +720,12 @@ class ReturnStatementService
             str_contains($name, 'HOUSE') && str_contains($name, 'DEPOSIT') => 'house_deposit_amt',
             str_contains($name, 'ELEC') && str_contains($name, 'DEPOSIT') => 'elec_deposit_amt',
             str_contains($name, 'WATER') && str_contains($name, 'DEPOSIT') => 'water_deposit_amt',
-            str_contains($name, 'RENT ARREARS') || str_contains($description, 'RENT ARREARS')
-                || str_contains($name, 'PREPAY') || str_contains($description, 'PREPAY') => 'rent_arrears',
-            str_contains($name, 'RENT') || str_contains($description, 'RENT') => 'monthly_rent',
             str_contains($name, 'ELEC') || str_contains($description, 'ELEC') => 'elec_bill',
             str_contains($name, 'WATER') || str_contains($description, 'WATER') => 'water_bill',
             str_contains($name, 'SERVICE') || str_contains($description, 'SERVICE') => 'service_charge',
+            str_contains($name, 'RENT ARREARS') || str_contains($description, 'RENT ARREARS')
+                || str_contains($name, 'PREPAY') || str_contains($description, 'PREPAY') => 'rent_arrears',
+            str_contains($name, 'RENT') || str_contains($description, 'RENT') => 'monthly_rent',
             default => null,
         };
     }
@@ -779,7 +790,8 @@ class ReturnStatementService
      * @return int
      */
     private function rentMonth($line): int {
-        $month = trim((string) preg_replace('/^rent for\s+/i', '', (string) ($line->narration ?? '')));
+        $month = trim((string) preg_replace('/^(?:rent|water bill(?: arrears)?) for\s+/i', '', (string) ($line->narration ?? '')));
+        $month = trim((string) preg_replace('/\s*\(invoiced .*\)$/i', '', $month));
 
         return $month === '' ? 0 : (int) strtotime('1 ' . $month);
     }

@@ -47,6 +47,10 @@ trait PostgresReturnFixtures
                 $numeric = preg_match('/amount|balance|percentage|^commission_rate$|^vat_per$|^comm_per$|_total$|^total_credit$|^total_debit$|payable_units|total_units/', $field);
                 $integer = str_ends_with($field, '_id') || in_array($field, ['client_d', 'created_by', 'return_period', 'year', 'month', 'approved_status', 'paid_status', 'payable_status']);
                 $type = $integer ? 'bigint' : ($numeric ? 'numeric(18,2)' : 'text');
+                // The migrated PAYPERC field is varchar(50), unlike the numeric threshold_percentage.
+                if ($model instanceof ReturnClient && $field === 'pay_percentage') {
+                    $type = 'varchar(50)';
+                }
                 if (in_array($field, ['is_merged', 'paid_owner_correction_pending'], true)) {
                     $type = 'boolean DEFAULT FALSE';
                 }

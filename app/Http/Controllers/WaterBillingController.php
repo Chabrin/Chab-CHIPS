@@ -59,6 +59,10 @@ class WaterBillingController extends Controller
                 ->orWhereIn('item_type_id', DB::table('sys_set_invoiceable_items')->where('billing_code', WaterBillingService::CODE)->select('id'));
         })
             ->whereDate('returns_period', $month.'-01')->with(['tenant','unit'])->orderBy('id')->get();
+        $invoiceModes = DB::table('property_water_billing_policies')->whereIn('id', $invoices->pluck('water_policy_id')->filter()->unique())->pluck('mode', 'id');
+        foreach ($invoices as $invoice) {
+            $invoice->effective_water_payment_rule = WaterBillingService::invoicePaymentRule($invoice->water_payment_rule, $invoiceModes[$invoice->water_policy_id] ?? null);
+        }
         $existing = DebtorInvoice::where('property_id', $id)->whereDate('water_bill_period', $period ?? '1900-01-01')->pluck('lease_id')->flip();
         return view('property.water-billing.show', compact('property','month','policy','period','units','leases','rates','invoices','existing','hasPolicies','nextPolicy'));
     }
@@ -69,21 +73,21 @@ class WaterBillingController extends Controller
         $data = $request->validate([
             'effective_month'=>'required|date_format:Y-m',
             'mode'=>'required|in:previous,current,fixed,disabled',
-            'payment_rule'=>'required|in:fully_collected,advance',
-            'rates'=>'nullable|array', 'rates.*'=>'nullable|numeric|min:0|max:9999999999.99',
+            'payment_rule'=>'nullable|in:collected,fully_collected,advance',
+            'rates'=>'nullable|array|max:5000', 'rates.*'=>'nullable|numeric|min:0|max:9999999999.99',
         ]);
         $rates = [];
         if ($data['mode'] === 'fixed') {
             $units = Unit::where('property_id', $id)->pluck('id')->map(fn($v)=>(int)$v)->all();
             foreach ($data['rates'] ?? [] as $unit=>$value) {
-                if (!in_array((int)$unit, $units, true)) return back()->withErrors(['rates'=>'A unit does not belong to this property.']);
+                if (!ctype_digit((string)$unit) || !in_array((int)$unit, $units, true)) return back()->withErrors(['rates'=>'A unit does not belong to this property.']);
                 if ($value !== null && $value !== '') $rates[$unit] = round((float)$value, 2);
             }
         }
         DB::transaction(function () use ($data, $id, $rates, $request) {
             Property::whereKey($id)->lockForUpdate()->firstOrFail();
             $effective=$data['effective_month'].'-01';
-            $rule=WaterBillingService::paymentRule($data['mode'],$data['payment_rule']);
+            $rule=WaterBillingService::paymentRule($data['mode'],$data['payment_rule'] ?? 'advance');
             $hasPolicies=DB::table('property_water_billing_policies')->where('property_id',$id)->exists();
             if ($hasPolicies && $data['effective_month'] < now()->format('Y-m')) {
                 throw \Illuminate\Validation\ValidationException::withMessages(['effective_month'=>'Existing water billing policies cannot be changed for a past month.']);
@@ -93,17 +97,23 @@ class WaterBillingController extends Controller
                 && DebtorInvoice::where('property_id',$id)->whereNotNull('water_policy_id')->whereDate('returns_period','>=',$effective)->exists()) {
                 throw \Illuminate\Validation\ValidationException::withMessages(['effective_month'=>'Water invoices already exist from this month under the original policy. Set a later effective month or reconcile them before changing the billing arrangement.']);
             }
+            // A blank rate leaves a saved unit rate unchanged. Enter zero to stop charging a unit.
+            // Merge under the property lock so a one-time upload can cover only selected units.
+            if ($data['mode'] === 'fixed' && $current?->mode === 'fixed') {
+                $rates = array_replace(json_decode($current->unit_amounts ?? '{}', true), $rates);
+            }
             DB::table('property_water_billing_policies')->insert([
                 'property_id'=>$id, 'effective_month'=>$data['effective_month'].'-01', 'mode'=>$data['mode'],
-                'payment_rule'=>WaterBillingService::paymentRule($data['mode'], $data['payment_rule']),
+                'payment_rule'=>$rule,
                 'unit_amounts'=>json_encode($rates), 'created_by'=>$request->user()->id,
                 'created_at'=>now(), 'updated_at'=>now(),
             ]);
         });
-        return redirect()->route('water-billing.show', ['id'=>$id,'month'=>$data['effective_month']])->with('success','Water billing settings saved. Existing invoices retain their original policy.');
+        return redirect()->route('water-billing.show', ['id'=>$id,'month'=>$data['effective_month']])->with('success','Water billing settings saved. Existing invoice amounts and water periods are unchanged.');
     }
 
     public function template(Request $request, int $id) {
+        if ($request->query('kind') === 'fixed') return $this->fixedTemplate($request, $id);
         $property = $this->property($request, $id, 'create_invoices');
         $month = $request->validate(['month'=>'required|date_format:Y-m'])['month'];
         $policy = WaterBillingService::policy($id, $month.'-01');
@@ -160,6 +170,7 @@ class WaterBillingController extends Controller
     }
 
     public function preview(Request $request, int $id) {
+        if ($request->input('kind') === 'fixed') return $this->fixedPreview($request, $id);
         $this->property($request, $id, 'create_invoices');
         $data = $request->validate(['month'=>'required|date_format:Y-m','file'=>'required|file|mimes:xlsx|max:4096']);
         $month=$data['month'];
@@ -195,6 +206,85 @@ class WaterBillingController extends Controller
             return redirect()->route('water-billing.show',['id'=>$id,'month'=>$month])->with('preview_amounts',$amounts)->with('success','Upload read successfully. Review the populated amounts and post when ready. No invoices have been created yet.');
         } catch (\Throwable $e) {
             return back()->withErrors(['file'=>$e->getMessage()]);
+        }
+    }
+
+    /** Unit-based fixed rates are set once, including for currently vacant units. */
+    private function fixedTemplate(Request $request, int $id) {
+        $property = $this->property($request, $id, 'update_properties');
+        $month = $request->validate(['month'=>'required|date_format:Y-m'])['month'];
+        $units = Unit::where('property_id', $id)->orderBy('unit_number')->orderBy('id')->get();
+        if ($units->isEmpty()) return redirect()->route('water-billing.show', ['id'=>$id,'month'=>$month])->withErrors(['rates'=>'This property has no units. Add its units before setting fixed water amounts.']);
+        $book = new Spreadsheet();
+        $sheet = $book->getActiveSheet();
+        $sheet->setTitle('Fixed water rates');
+        $sheet->fromArray(['Property ID', $id, 'Template type', 'fixed-water-v1'], null, 'A1');
+        $sheet->getRowDimension(1)->setVisible(false);
+        $sheet->mergeCells('A2:C2')->setCellValue('A2', 'FIXED MONTHLY WATER AMOUNTS');
+        $sheet->getStyle('A2:C2')->getFont()->setBold(true)->setSize(16)->getColor()->setRGB('FFFFFF');
+        $sheet->getStyle('A2:C2')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('173B59');
+        $sheet->getRowDimension(2)->setRowHeight(30);
+        foreach ([3=>['Property',trim($property->property_name.' ('.$property->reference_number.')')],4=>['Client / landlord',$property->client?->names ?? 'Client name not recorded'],5=>['Frequency','Every month until changed'],6=>['Purpose','One-time rate setup (no invoices created)']] as $row=>[$label,$value]) {
+            $sheet->setCellValue('A'.$row,$label)->mergeCells('B'.$row.':C'.$row);
+            $sheet->setCellValueExplicit('B'.$row,(string)$value,DataType::TYPE_STRING);
+            $sheet->getStyle('A'.$row)->getFont()->setBold(true);
+            $sheet->getRowDimension($row)->setRowHeight(21);
+        }
+        $sheet->mergeCells('A7:C7')->setCellValue('A7','Enter monthly amounts in blue. Blank = keep existing rate or skip; zero = no charge. Do not edit unit details.');
+        $sheet->getStyle('A7:C7')->getAlignment()->setWrapText(true)->setVertical('center');
+        $sheet->getRowDimension(7)->setRowHeight(34);
+        $sheet->fromArray(['Unit code','Unit number','Monthly water (KES)','Unit ID'], null, 'A8');
+        $n = 9;
+        foreach ($units as $unit) {
+            $sheet->setCellValueExplicit('A'.$n,(string)$unit->unit_code,DataType::TYPE_STRING);
+            $sheet->setCellValueExplicit('B'.$n,(string)$unit->unit_number,DataType::TYPE_STRING);
+            $sheet->setCellValue('D'.$n,$unit->id);
+            $sheet->getRowDimension($n)->setRowHeight(20);
+            $n++;
+        }
+        $last = $n-1;
+        foreach (['A'=>23,'B'=>28,'C'=>25] as $col=>$width) $sheet->getColumnDimension($col)->setWidth($width);
+        $sheet->getColumnDimension('D')->setVisible(false);
+        $sheet->getStyle('A8:C8')->getFont()->setBold(true)->getColor()->setRGB('FFFFFF');
+        $sheet->getStyle('A8:C8')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('173B59');
+        $sheet->getStyle('C9:C'.$last)->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('E5F2FF');
+        $sheet->getStyle('C9:C'.$last)->getNumberFormat()->setFormatCode('#,##0.00');
+        $sheet->getStyle('C9:C'.$last)->getProtection()->setLocked(Protection::PROTECTION_UNPROTECTED);
+        $sheet->getProtection()->setSheet(true);
+        $sheet->getCell('C9')->getDataValidation()->setType(DataValidation::TYPE_DECIMAL)->setOperator(DataValidation::OPERATOR_BETWEEN)->setFormula1('0')->setFormula2('9999999999.99')->setAllowBlank(true)->setShowErrorMessage(true)->setErrorTitle('Invalid amount')->setError('Enter zero, a positive amount, or leave blank.')->setSqref('C9:C'.$last);
+        $sheet->freezePane('A9');
+        $sheet->setShowGridlines(false);
+        $sheet->setSelectedCell('C9');
+        return response()->streamDownload(fn() => (new Xlsx($book))->save('php://output'), 'fixed-water-rates-'.$id.'.xlsx');
+    }
+
+    private function fixedPreview(Request $request, int $id) {
+        $this->property($request, $id, 'update_properties');
+        $data = $request->validate(['month'=>'required|date_format:Y-m','file'=>'required|file|mimes:xlsx|max:4096']);
+        $month = $data['month'];
+        try {
+            $book=IOFactory::createReader('Xlsx')->load($request->file('file')->getRealPath());
+            $sheet=$book->getActiveSheet();
+            if ((string)$sheet->getCell('B1')->getValue() !== (string)$id || $sheet->getCell('D1')->getValue() !== 'fixed-water-v1') throw new RuntimeException('Download the fixed-rate template for this property.');
+            if ($sheet->getHighestDataRow()>5008) throw new RuntimeException('Upload at most 5,000 rows.');
+            $units = Unit::where('property_id',$id)->get()->keyBy('id');
+            $rates=[];
+            for ($i=9;$i<=$sheet->getHighestDataRow();$i++) {
+                $cell=$sheet->getCell('C'.$i);
+                $raw=$cell->getValue();
+                if ($raw === null || $raw === '') continue;
+                $unitId=$sheet->getCell('D'.$i)->getValue();
+                $unit=$units->get($unitId);
+                if (!$unit || array_key_exists($unitId,$rates) || (string)$unit->unit_code !== (string)$sheet->getCell('A'.$i)->getValue()
+                    || (string)$unit->unit_number !== (string)$sheet->getCell('B'.$i)->getValue()) throw new RuntimeException('Row '.$i.': invalid or duplicate unit. Download a fresh template.');
+                if ($cell->getDataType() === DataType::TYPE_FORMULA || !is_numeric($raw) || !is_finite((float)$raw) || $raw<0 || $raw>9999999999.99) throw new RuntimeException('Row '.$i.': enter zero or a positive numeric monthly amount (not a formula).');
+                $rates[$unitId]=round((float)$raw,2);
+            }
+            $book->disconnectWorksheets();
+            if (!$rates) throw new RuntimeException('No fixed water amounts were entered.');
+            return redirect()->route('water-billing.show',['id'=>$id,'month'=>$month])->with('preview_rates',$rates)->with('success','Fixed water amounts loaded. Review and save the billing method to apply these rates. No invoices have been created.');
+        } catch (\Throwable $e) {
+            return redirect()->route('water-billing.show',['id'=>$id,'month'=>$month])->withErrors(['rates'=>$e->getMessage()])->withInput(['mode'=>'fixed']);
         }
     }
 

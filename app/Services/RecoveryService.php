@@ -585,6 +585,9 @@ class RecoveryService
             $locked->actioned_at = now();
             $locked->posted_to_landlord_at = now();
             $locked->save();
+            app(ReturnFinancialRefreshService::class)->invoiceChanged($invoice, 'Recovery confirmed and posted', $userId);
+            // A recovery deduction belongs to its posting month, even if the tenant invoice is older.
+            if (empty($invoice->returns_period)) app(ReturnFinancialRefreshService::class)->propertyChanged((int) $locked->property_id, now()->format('Ym'), 'Recovery posted', $userId);
 
             Log::info('RecoveryService: recovery confirmed', ['recovery_id' => $locked->id, 'reason' => $reason['key'], 'invoice_id' => $invoice->id, 'amount' => $amount, 'by' => $userId]);
 

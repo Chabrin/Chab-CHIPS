@@ -37,8 +37,8 @@ class WaterBillingPageTest extends TestCase
         $invoice = (new DebtorInvoice)->forceFill(['reference_number'=>'WATER-001','total_amount'=>1500,'current_balance'=>500,'water_payment_rule'=>'fully_collected','water_bill_period'=>'2026-11-01']);
         $invoice->setRelation('unit',$unit)->setRelation('tenant',$tenant);
         return view('property.water-billing.show',[
-            'property'=>$property,'month'=>'2026-12','period'=>$mode==='previous'?'2026-11-01':'2026-12-01',
-            'policy'=>$mode===null?null:(object)['id'=>1,'mode'=>$mode,'effective_month'=>'2026-12-01','payment_rule'=>$mode==='previous'?'fully_collected':'advance'],
+            'property'=>$property,'month'=>'2026-12','period'=>in_array($mode,['previous','current'],true)?'2026-11-01':'2026-12-01',
+            'policy'=>$mode===null?null:(object)['id'=>1,'mode'=>$mode,'effective_month'=>'2026-12-01','payment_rule'=>$mode==='previous'?'collected':'advance'],
             'units'=>collect([$unit]),'leases'=>collect([$lease]),'rates'=>[2=>750],
             'invoices'=>$posted?collect([$invoice]):collect(),'existing'=>$posted?collect([4=>0]):collect(),'hasPolicies'=>$mode!==null,
         ])->render();
@@ -55,16 +55,19 @@ class WaterBillingPageTest extends TestCase
         $this->assertStringContainsString('Month to invoice or review',$page);
         $this->assertStringContainsString('Start using this method from',$page);
         $this->assertStringContainsString('Find unit or tenant',$page);
-        $this->assertStringContainsString('Water period: December 2026',$this->page('current'));
+        $this->assertStringContainsString('Water period: November 2026',$this->page('current'));
     }
 
-    public function test_fixed_water_billing_page_uses_unit_rates_without_actual_amount_upload(): void
+    public function test_fixed_water_billing_page_has_one_time_rate_upload_and_recurring_invoices(): void
     {
         $page=$this->page('fixed');
         $this->assertStringContainsString('Generate fixed water invoices',$page);
-        $this->assertStringContainsString('Fixed water invoices are generated when monthly rent invoices are posted.',$page);
+        $this->assertStringContainsString('Fixed unit rates are saved once.',$page);
         $this->assertStringContainsString('750.00',$page);
         $this->assertStringNotContainsString('Download Excel template',$page);
+        $this->assertStringContainsString('Download fixed-rate Excel template',$page);
+        $this->assertStringContainsString('Review fixed rates',$page);
+        $this->assertStringNotContainsString('Only after tenant pays in full',$page);
         $this->assertStringNotContainsString('name="amounts[4]"',$page);
     }
 
@@ -74,6 +77,8 @@ class WaterBillingPageTest extends TestCase
         $this->assertStringContainsString('Already invoiced',$page);
         $this->assertStringNotContainsString('name="amounts[4]"',$page);
         $this->assertStringContainsString('WATER-001',$page);
+        $this->assertStringContainsString('Amount paid by tenant',$page);
+        $this->assertStringContainsString('How landlord is paid',$page);
         $this->assertStringContainsString('1,500.00',$page);
         $this->assertStringContainsString('500.00',$page);
     }
@@ -91,6 +96,15 @@ class WaterBillingPageTest extends TestCase
         $unconfigured=$this->page(null);
         $this->assertStringContainsString('One-time setup for this property',$unconfigured);
         $this->assertSame(4,substr_count($unconfigured,'type="radio" name="mode"'));
+        $this->assertStringContainsString('Pay landlord what tenants have paid',$unconfigured);
+        $this->assertStringContainsString('Pay landlord last month&#039;s water bill in full',$unconfigured);
+        $this->assertStringContainsString('Same water charge every month',$unconfigured);
+        $this->assertStringContainsString('Usually covers water from two months back, including payments for recent or older bills. Partial payments count; unpaid balances carry forward.',$unconfigured);
+        $this->assertStringContainsString('Do not include the same payment twice.',$unconfigured);
+        $this->assertStringNotContainsString('A December return will mainly include October water payments',$unconfigured);
+        $this->assertStringContainsString('If a tenant owes KES 1,000 and pays KES 600, include KES 600 in the return.',$unconfigured);
+        $this->assertStringContainsString('Water not billed through CHIPS',$unconfigured);
+        $this->assertStringNotContainsString('id="water-post"',$this->page('disabled'));
         $this->assertDoesNotMatchRegularExpression('/<input type="radio" name="mode"[^>]*checked/', $unconfigured);
         $this->assertStringContainsString('Setup needed',$unconfigured);
         $this->assertStringContainsString('Choose and save a billing method before creating water invoices.',$unconfigured);

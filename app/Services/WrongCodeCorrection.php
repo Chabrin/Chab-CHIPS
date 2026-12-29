@@ -84,6 +84,7 @@ class WrongCodeCorrection
             Check::fail('The original allocations and tenant credits need reconciliation by Accounts.');
         }
         $journals = [];
+        $affectedInvoices = [];
         foreach ($allocations as $a) {
             $invoice = DB::table('sys_pm_debtors_invoices')->where('id', $a->invoice_id)->lockForUpdate()->first();
             if (! $invoice || $invoice->tenant_id != $p->tenant_id || $a->amount_allocated <= 0 ||
@@ -94,6 +95,7 @@ class WrongCodeCorrection
             $this->guardReturn($invoice);
             try {
                 $journals[] = $this->reversal->reverse($p, $a, $invoice, $change->reference(), 'Wrong code reversal of '.$p->reference, $actor)['journal_id'];
+                $affectedInvoices[] = $invoice;
             } catch (PaymentReversalException $e) {
                 Check::fail($e->getMessage());
             }
@@ -116,6 +118,7 @@ class WrongCodeCorrection
             $this->guardReturn($invoice);
         }
 
+        app(ReturnFinancialRefreshService::class)->invoicesChanged($affectedInvoices, 'Wrong code claim: original payment reversed', $actor);
         return ['original_payment' => $p, 'original_allocations' => $allocations->all(), 'reversal_journals' => $journals,
             'new_allocations' => $new->all(), 'unallocated' => round($p->amount - $new->sum('amount_allocated'), 2), 'posting' => $posted];
     }

@@ -32,7 +32,8 @@ trait ReturnsPayThresholdTrait
         string $returnPeriod,
         string $monthStart,
         string $prevMonthStart,
-        ?int $propertyId = null
+        ?int $propertyId = null,
+        ?array $onlyCodes = null
     ): void {
         $propertyFilter = $propertyId ? "AND rc2.property_id = ?" : "";
 
@@ -59,6 +60,12 @@ trait ReturnsPayThresholdTrait
 
         if ($propertyId) {
             $bindings[] = $propertyId;
+        }
+        $codeFilter = '';
+        if ($onlyCodes !== null) {
+            if (!$onlyCodes) return;
+            $codeFilter = 'AND rc2.invoice_id IS NOT NULL AND rc2.return_code IN (' . implode(',', array_fill(0, count($onlyCodes), '?')) . ')';
+            array_push($bindings, ...$onlyCodes);
         }
 
         // An approved override (Approval Setup > Threshold Override) replaces the 85% decision of its rent line, in either
@@ -170,6 +177,7 @@ trait ReturnsPayThresholdTrait
                 WHERE rc2.return_period = ?
                   AND rc2.entry_type = 'RENT CURRENT'
                   {$propertyFilter}
+                  {$codeFilter}
             ) sub
             WHERE rc.id = sub.rc_id
         ", $bindings);

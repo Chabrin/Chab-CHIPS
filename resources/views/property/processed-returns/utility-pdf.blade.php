@@ -110,6 +110,7 @@
     </tr></table>
     <p style="font-size:7pt;margin-top:6px;">Commission, VAT, deductions and the amount payable are on the rent report. The two reports add up to the return.</p>
     </div>
+    @include('property.processed-returns.partials.pdf-arrears')
     @include('property.processed-returns.partials.statement-narrations')
     <div class="statement-closing">
     @include('property.processed-returns.partials.pdf-signoff')

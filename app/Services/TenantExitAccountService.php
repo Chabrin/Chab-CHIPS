@@ -126,6 +126,7 @@ class TenantExitAccountService
     {
         // Use the same lock and current balance as a payment, with a non-cash credit on the statement.
         $remaining = $amount;
+        $affectedInvoices = [];
         foreach ($invoices as $invoice) {
             if ($remaining <= 0) {
                 break;
@@ -135,6 +136,7 @@ class TenantExitAccountService
             $newBalance = round($balance - $applied, 2);
             $invoice->update(['current_balance' => $newBalance, 'current_status_id' => $newBalance > 0 ? 8 : 9]);
             $this->recordArrearsCredit($exit, $leaseId, $invoice, $applied, $reference, $userId);
+            $affectedInvoices[] = $invoice;
             $remaining = round($remaining - $applied, 2);
         }
 
@@ -142,6 +144,7 @@ class TenantExitAccountService
         if ($remaining > 0) {
             $this->recordArrearsCredit($exit, $leaseId, null, $remaining, $reference, $userId);
         }
+        app(ReturnFinancialRefreshService::class)->invoicesChanged($affectedInvoices, 'Deposit applied to tenant arrears', $userId);
     }
 
     private function recordArrearsCredit(TenantExit $exit, ?int $leaseId, ?DebtorInvoice $invoice, float $amount, string $reference, int $userId): void

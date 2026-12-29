@@ -42,15 +42,15 @@ class WaterBillingReturnsPostgresTest extends TestCase
         return (float) DB::table('cb_returns_clients')->where('invoice_id',4)->when($period,fn($q)=>$q->where('return_period',$period))->sum('net_amount');
     }
 
-    public function test_partial_payment_not_remitted_and_late_full_payment_is_remitted_once(): void {
-        $this->invoice('fully_collected',500);
+    public function test_partial_payment_is_remitted_and_late_payment_is_remitted_once(): void {
+        $this->invoice('collected',500);
         $this->allocate(1000,'2026-12-05');
         $this->runReturn('202612');
-        $this->assertSame(0.0,$this->returned());
+        $this->assertSame(1000.0,$this->returned(202612));
         $this->allocate(500,'2027-01-05');
         DB::table('sys_pm_debtors_invoices')->where('id',4)->update(['current_balance'=>0,'current_status_id'=>9]);
         $this->runReturn('202701');
-        $this->assertSame(1500.0,$this->returned(202701));
+        $this->assertSame(500.0,$this->returned(202701));
         $this->assertSame('WATER BILL ARREARS',DB::table('cb_returns_clients')->where('invoice_id',4)->where('return_period',202701)->value('entry_type'));
         $this->runReturn('202701',2);
         $this->runReturn('202702');
@@ -62,11 +62,11 @@ class WaterBillingReturnsPostgresTest extends TestCase
         $this->allocate(1000,'2026-12-05');
         $this->allocate(500,'2027-01-05');
         $this->runReturn('202612');
-        $this->assertSame(0.0,$this->returned());
+        $this->assertSame(1000.0,$this->returned());
     }
 
     public function test_advance_is_paid_in_full_when_unpaid_then_not_paid_again(): void {
-        $this->invoice('advance',1500,'2026-12-01');
+        $this->invoice('advance',1500,'2026-11-01');
         $this->runReturn('202612');
         $this->assertSame(1500.0,$this->returned());
         $this->allocate(1500,'2027-01-10');
@@ -84,6 +84,73 @@ class WaterBillingReturnsPostgresTest extends TestCase
         // Regenerating a main return for the same month must count money already on the mini.
         $this->runReturn('202701');
         $this->assertSame(1500.0,$this->returned());
+    }
+
+    public function test_current_and_older_water_collections_are_included_in_main_and_mini_without_duplicates(): void {
+        $this->invoice('collected',1500,'2026-10-01');
+        DB::table('sys_pm_debtors_invoices')->where('id',4)->update(['returns_period'=>'2026-11-01']);
+        $this->allocate(400,'2026-12-05');
+        $this->runReturn('202612');
+        $this->assertSame(400.0,$this->returned(202612));
+        $line=DB::table('cb_returns_clients')->where('invoice_id',4)->sole();
+        $this->assertSame('WATER BILL ARREARS',$line->entry_type);
+        $this->assertStringContainsString('October 2026 (invoiced November 2026)',$line->narration);
+        $this->assertSame(400.0,(float)$line->amount_payable_landlord);
+        $this->allocate(350,'2026-12-20');
+        $this->runReturn('202612',2);
+        $this->assertSame(750.0,$this->returned(202612));
+        $this->runReturn('202612',3);
+        $this->assertSame(750.0,$this->returned());
+        $this->allocate(750,'2027-01-03');
+        $this->runReturn('202701');
+        $this->assertSame(750.0,$this->returned(202701));
+        $this->assertSame(1500.0,$this->returned());
+    }
+
+    public function test_current_invoice_collected_after_main_is_included_as_water_arrears_on_mini(): void {
+        $this->invoice('collected',1500);
+        $this->runReturn('202612');
+        $this->allocate(200,'2026-12-20');
+        $this->runReturn('202612',2);
+        $this->assertSame(200.0,$this->returned());
+        $this->assertSame('WATER BILL ARREARS',DB::table('cb_returns_clients')->where('invoice_id',4)->sole()->entry_type);
+    }
+
+    public function test_unpaid_managed_water_does_not_prevent_other_tenant_water_collections(): void {
+        $this->invoice('collected',1500);
+        DB::table('sys_pm_units')->insert(['id'=>3,'unit_code'=>'P2-2','vat_able'=>'No']);
+        DB::table('cb_tenant_records')->insert(['id'=>11,'names'=>'Another tenant']);
+        DB::table('sys_pm_debtors_invoices')->insert([
+            'id'=>5,'property_id'=>2,'unit_id'=>3,'tenant_id'=>11,'lease_id'=>3,'client_id'=>1,
+            'item_type_id'=>2,'return_type_id'=>'Water Bill','created_by'=>1,'debtor_type_id'=>'2','current_status_id'=>8,
+            'returns_period'=>'2026-12-01','total_amount'=>800,'current_balance'=>300,'reference_number'=>'WATER-5',
+            'water_policy_id'=>1,'water_payment_rule'=>'collected','water_bill_period'=>'2026-11-01',
+        ]);
+        DB::table('sys_pm_tenants_payments_invoices')->insert(['invoice_id'=>5,'amount_allocated'=>500,'trans_date_time'=>'2026-12-15']);
+        $this->runReturn('202612');
+        $this->assertSame(0.0,$this->returned());
+        $this->assertSame(500.0,(float)DB::table('cb_returns_clients')->where('invoice_id',5)->sum('net_amount'));
+    }
+
+    public function test_main_return_precheck_accepts_an_older_water_invoice_with_new_collections(): void {
+        $this->invoice('collected',1500,'2026-10-01');
+        DB::table('sys_pm_debtors_invoices')->where('id',4)->update(['returns_period'=>'2026-11-01']);
+        DB::table('sys_pm_debtors_invoices')->where('id',3)->delete();
+        $this->allocate(125,'2026-12-01');
+        $generator=new class {
+            use ReturnsRentLinesTrait;
+            public function countForMonth(): int { return $this->countApprovedInvoices('2026-12-01',2); }
+        };
+        $this->assertSame(1,$generator->countForMonth());
+    }
+
+    public function test_old_fixed_full_collection_snapshot_uses_advance_without_rewriting_invoice(): void {
+        DB::statement('CREATE TEMP TABLE property_water_billing_policies (id bigint, mode text) ON COMMIT DROP');
+        DB::table('property_water_billing_policies')->insert(['id'=>1,'mode'=>'fixed']);
+        $this->invoice('fully_collected',1500,'2026-12-01');
+        $this->runReturn('202612');
+        $this->assertSame(1500.0,$this->returned());
+        $this->assertSame('fully_collected',DB::table('sys_pm_debtors_invoices')->where('id',4)->value('water_payment_rule'));
     }
 
     public function test_separate_utility_return_and_snapshot_override_catalogue_name(): void {

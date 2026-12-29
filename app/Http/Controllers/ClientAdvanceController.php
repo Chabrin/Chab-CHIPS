@@ -897,6 +897,10 @@ class ClientAdvanceController extends Controller
                 'rescheduled_at'                    => now(),
             ]);
 
+            if (LandlordAccount::where('advance_id', $advance->id)->exists()) {
+                app(\App\Services\ReturnFinancialRefreshService::class)->clientChanged((int) $advance->client_id,
+                    $advance->property_id ? (int) $advance->property_id : null, now()->format('Ym'), 'Landlord advance restructured', (int) Auth::id());
+            }
             DB::commit();
 
             return response()->json(['success' => true, 'message' => 'Advance restructured successfully']);
