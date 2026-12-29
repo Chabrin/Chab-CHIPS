@@ -1,5 +1,5 @@
-/* Return due dates: fills the bar under the header and the dashboard card from one request. Nothing is shown unless the
-   server says the person works with returns, and a failed request leaves the page as it was. The card starts collapsed:
+/* Return due dates: fills the bar under the header, on the pages that have no card, and the dashboard card from one request.
+   Nothing is shown unless the server says the person works with returns, and a failed request leaves the page as it was. The card starts collapsed:
    only its title shows, and clicking the title opens it. */
 (function () {
     'use strict';
@@ -36,6 +36,8 @@
        "2 due today". */
     function fillBar(data) {
         if (!bar) return;
+        /* A page that has the card already says all this, so the bar is only for the pages without it */
+        if (cards.length > 0) { bar.hidden = true; return; }
         var groups = [['overdue', data.overdue, data.overdue_mine], ['today', data.today, data.today_mine], ['soon', data.soon, data.soon_mine]]
             .filter(function (group) { return group[1] > 0; });
         if (!data.visible || groups.length === 0) { bar.hidden = true; return; }

@@ -52,12 +52,15 @@ async function run(data, options) {
     return { barEl, cardEl, requests, window };
 }
 
+/** A page without the card: the only page the bar is shown on. */
+const runBar = data => run(data, { card: false });
+
 const summary = (extra = {}) => ({ visible: true, granular: false, soon_days: 3, since: '2026-11-01', overdue: 0, overdue_mine: 0, today: 0, today_mine: 0, soon: 0, soon_mine: 0,
     month_due: 0, month_paid: 0, url: '/returns/list?year=2026&month=11', ...extra });
 const text = (card, name) => card.querySelectorAll(`[data-rd="${name}"]`)[0].textContent;
 
 test('the bar says what is overdue, due today and due soon, and how many are waiting on the user', async () => {
-    const { barEl, requests } = await run(summary({ overdue: 7, overdue_mine: 2, today: 1, soon: 3, soon_mine: 1 }));
+    const { barEl, requests } = await runBar(summary({ overdue: 7, overdue_mine: 2, today: 1, soon: 3, soon_mine: 1 }));
     assert.equal(barEl.hidden, false);
     assert.equal(barEl.textContent, '7 landlord returns are overdue (2 waiting on you) \u00b7 1 due today \u00b7 3 due in the next 3 days (1 waiting on you)Open my returns');
     assert.equal(barEl.className, 'return-due-bar rd-bar-danger');
@@ -67,34 +70,43 @@ test('the bar says what is overdue, due today and due soon, and how many are wai
 });
 
 test('the most urgent group is the sentence and one return reads as one', async () => {
-    assert.equal((await run(summary({ overdue: 1 }))).barEl.textContent, '1 landlord return is overdue' + 'Open my returns');
-    assert.equal((await run(summary({ overdue: 4 }))).barEl.textContent, '4 landlord returns are overdue' + 'Open my returns');
-    assert.equal((await run(summary({ today: 2, soon: 3 }))).barEl.textContent, '2 landlord returns are due today \u00b7 3 due in the next 3 days' + 'Open my returns');
-    assert.equal((await run(summary({ soon: 1, soon_mine: 1 }))).barEl.textContent, '1 landlord return is due in the next 3 days (1 waiting on you)' + 'Open my returns');
+    assert.equal((await runBar(summary({ overdue: 1 }))).barEl.textContent, '1 landlord return is overdue' + 'Open my returns');
+    assert.equal((await runBar(summary({ overdue: 4 }))).barEl.textContent, '4 landlord returns are overdue' + 'Open my returns');
+    assert.equal((await runBar(summary({ today: 2, soon: 3 }))).barEl.textContent, '2 landlord returns are due today \u00b7 3 due in the next 3 days' + 'Open my returns');
+    assert.equal((await runBar(summary({ soon: 1, soon_mine: 1 }))).barEl.textContent, '1 landlord return is due in the next 3 days (1 waiting on you)' + 'Open my returns');
 });
 
 test('the bar no longer opens with a label in front of the figures', async () => {
-    const { barEl } = await run(summary({ overdue: 4 }));
+    const { barEl } = await runBar(summary({ overdue: 4 }));
     assert.doesNotMatch(barEl.textContent, /^Returns due/);
     assert.equal(barEl.children[0].textContent, '4 landlord returns are overdue');
     assert.equal(barEl.children[0].className, 'rd-part rd-overdue');
 });
 
 test('the bar is a warning, not an alarm, while nothing is overdue yet', async () => {
-    const { barEl } = await run(summary({ soon: 1 }));
+    const { barEl } = await runBar(summary({ soon: 1 }));
     assert.equal(barEl.className, 'return-due-bar rd-bar-warn');
     assert.match(barEl.textContent, /^1 landlord return is due in the next 3 days/);
 });
 
 test('HR managers and Directors are pointed to the page that shows who held the returns', async () => {
-    const { barEl } = await run(summary({ granular: true, overdue: 4, url: '/dashboard/returns-due?month=2026-11' }));
+    const { barEl } = await runBar(summary({ granular: true, overdue: 4, url: '/dashboard/returns-due?month=2026-11' }));
     assert.equal(barEl.textContent, '4 landlord returns are overdue' + 'See who is holding them up');
     assert.equal(barEl.children.at(-1).href, '/dashboard/returns-due?month=2026-11');
 });
 
 test('the bar stays hidden when nothing is due or the user does not work with returns', async () => {
-    assert.equal((await run(summary())).barEl.hidden, true);
-    assert.equal((await run({ visible: false })).barEl.hidden, true);
+    assert.equal((await runBar(summary())).barEl.hidden, true);
+    assert.equal((await runBar({ visible: false })).barEl.hidden, true);
+});
+
+test('on a page that has the card the bar stays hidden, and the card carries the figures from the one request', async () => {
+    const { barEl, cardEl, requests } = await run(summary({ granular: true, overdue: 4, url: '/dashboard/returns-due?month=2026-11' }));
+    assert.equal(barEl.hidden, true);
+    assert.equal(barEl.textContent, '');
+    assert.equal(cardEl.hidden, false);
+    assert.equal(text(cardEl, 'overdue'), '4');
+    assert.equal(requests.length, 1);
 });
 
 test('the card shows the figures, who holds them and where it leads', async () => {
