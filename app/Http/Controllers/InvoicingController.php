@@ -37,7 +37,7 @@ class InvoicingController extends Controller
     /**
      * Inject the services that post invoices to the GL and bill water.
      */
-    public function __construct(InvoiceJournalService $invoiceJournals, private \App\Services\WaterBillingService $water) {
+    public function __construct(InvoiceJournalService $invoiceJournals, private \App\Services\WaterBillingService $water, private \App\Services\SharedUnitLeaseService $sharedUnits) {
         $this->invoiceJournals = $invoiceJournals;
     }
 
@@ -1439,7 +1439,10 @@ class InvoicingController extends Controller
     public function showGenerateInvoices()
     {
         try {
-            return view('property.invoices.generate-invoices');
+            // The page offers next month first, so the units it would skip are listed for that month
+            $sharedUnits = $this->sharedUnits->forMonth(now()->startOfMonth()->addMonth()->toDateString());
+
+            return view('property.invoices.generate-invoices', compact('sharedUnits'));
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
             Log::error('Error loading generate invoices page: ' . $e->getMessage());
@@ -1571,6 +1574,10 @@ class InvoicingController extends Controller
 
             // A lease that has not started yet is not billed
             $started = \App\Services\InvoiceBillingService::leaseStartedSql('l', $billingDateFormatted);
+
+            // Two leases on one unit: neither is billed until staff end the wrong one
+            $sharedUnits = $this->sharedUnits->forMonth($billingDateFormatted);
+            $sharedCondition = $sharedUnits->isEmpty() ? '' : 'AND src.unit_id NOT IN (' . $sharedUnits->keys()->map(fn ($id) => (int) $id)->implode(',') . ')';
 
             // PostgreSQL invoice generation query
             $sql = "
@@ -1802,6 +1809,7 @@ class InvoicingController extends Controller
                 )
                 {$holdCondition}
                 {$unitBilling}
+                {$sharedCondition}
                 ORDER BY src.lease_id
             ";
 
@@ -1930,12 +1938,14 @@ class InvoicingController extends Controller
                 $water = $this->water->generateFixedForRun($billingDateFormatted, $billingDateFormatted, $batchNumber);
                 $generatedCount += $water['count'];
                 $waterNote = $water['skipped'] ? ' Fixed water not billed: ' . implode(' | ', $water['skipped']) : '';
+                $unitsSkipped = $this->sharedUnits->lines($sharedUnits);
+                $unitNote = $unitsSkipped ? ' Units not billed, more than one active lease: ' . implode(' | ', $unitsSkipped) : '';
                 // Fill in the tracking row created above with the final outcome.
                 DB::table('sys_pm_generated_invoice_months')
                     ->where('id', $trackingId)
                     ->update([
                         'invoice_count' => $generatedCount,
-                        'notes' => "Generated {$generatedCount} invoices. {$heldLeases} lease(s) held for Tenant Exit Accounts review.{$waterNote}",
+                        'notes' => "Generated {$generatedCount} invoices. {$heldLeases} lease(s) held for Tenant Exit Accounts review.{$unitNote}{$waterNote}",
                     ]);
 
                 app(\App\Services\ReturnFinancialRefreshService::class)->invoicesChanged(
@@ -1950,6 +1960,7 @@ class InvoicingController extends Controller
                     'count' => $generatedCount,
                     'held_for_accounts' => $heldLeases,
                     'water_skipped' => $water['skipped'],
+                    'units_skipped' => $unitsSkipped,
                 ]);
             } catch (\PDOException $e) {
                 DB::rollBack();

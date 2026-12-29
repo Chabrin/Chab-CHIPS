@@ -357,6 +357,78 @@ class UnitChangesPostgresTest extends TestCase
         $this->assertSame($none, $stage(1)['message'], 'a caretaker unit pays no rent');
     }
 
+    /**
+     * Put a second tenant, with an active lease of their own, on unit 1.
+     */
+    private function secondLeaseOnUnitOne(string $start = '2025-06-01'): void
+    {
+        DB::table('sys_pm_clients')->insert(['id' => 4, 'unit_id' => 1, 'type_id' => 2, 'names' => 'Tenant <4>', 'property_id' => 1]);
+        DB::table('sys_pm_lease_agreements')->insert(['id' => 4, 'client_id' => 21, 'unit_id' => 1, 'tenant_id' => 4, 'property_id' => 1, 'current_status_id' => 5,
+            'lease_status' => 'Active', 'date_start' => $start, 'sla_id' => 1, 'zone_id' => 9, 'service_charges_amount' => 500]);
+        DB::table('sys_pm_properties')->update(['active' => true]);
+    }
+
+    public function test_monthly_batch_skips_and_lists_a_unit_with_two_active_leases(): void
+    {
+        $this->actingAs($this->user(1));
+        $this->occupy(2, 21);
+        $this->secondLeaseOnUnitOne();
+        $month = now('Africa/Nairobi')->startOfMonth()->addMonthNoOverflow();
+        $run = fn (string $billing) => app(\App\Http\Controllers\InvoicingController::class)->processGenerateInvoices(Request::create('/', 'POST', ['billing_month' => $billing]))->getData(true);
+        $response = $run($month->format('Y-m'));
+        $this->assertTrue($response['success'], $response['message']);
+        $this->assertSame([2], DB::table('sys_pm_debtors_invoices')->pluck('lease_id')->all(), 'neither tenant of unit 1 is billed, the other unit is');
+        $this->assertSame(['U1, House 1 (): Tenant 1 / Tenant <4> (2 leases)'], $response['units_skipped']);
+        $this->assertStringContainsString('Tenant 1 / Tenant <4>', DB::table('sys_pm_generated_invoice_months')->value('notes'));
+
+        $listed = app(\App\Http\Controllers\InvoicingController::class)->showGenerateInvoices()->getData()['sharedUnits'];
+        $html = view('property.invoices.partials.shared-units', ['sharedUnits' => $listed])->render();
+        $this->assertStringContainsString('1 unit has more than one active lease', $html);
+        $this->assertStringContainsString('Tenant &lt;4&gt;', $html);
+
+        // The wrong lease is ended: the unit is billed again and nothing is listed
+        DB::table('sys_pm_lease_agreements')->where('id', 4)->update(['lease_status' => 'Terminated']);
+        $response = $run($month->copy()->addMonthNoOverflow()->format('Y-m'));
+        $this->assertSame([], $response['units_skipped']);
+        $this->assertSame(1, DB::table('sys_pm_debtors_invoices')->where('lease_id', 1)->count());
+        $this->assertSame('', trim(view('property.invoices.partials.shared-units', ['sharedUnits' => collect()])->render()));
+    }
+
+    public function test_the_next_tenants_lease_does_not_stop_the_current_tenant_being_billed(): void
+    {
+        $this->actingAs($this->user(1));
+        $month = now('Africa/Nairobi')->startOfMonth()->addMonthNoOverflow();
+        $this->secondLeaseOnUnitOne($month->copy()->addMonthNoOverflow()->toDateString());
+        $response = app(\App\Http\Controllers\InvoicingController::class)->processGenerateInvoices(Request::create('/', 'POST', ['billing_month' => $month->format('Y-m')]))->getData(true);
+        $this->assertSame([], $response['units_skipped']);
+        $this->assertSame([1], DB::table('sys_pm_debtors_invoices')->pluck('lease_id')->all());
+    }
+
+    public function test_client_invoicing_tab_skips_a_unit_with_two_active_leases(): void
+    {
+        (require database_path('migrations/2026_09_04_000001_create_temp_generated_invoices_table.php'))->up();
+        DB::statement('CREATE TEMP TABLE cb_sla_invoiceable_items (id bigserial, sla_id bigint, item_id bigint, amount numeric, percentage_of_rent numeric, created_at timestamp, updated_at timestamp)');
+        DB::table('cb_sla_invoiceable_items')->insert(['sla_id' => 1, 'item_id' => 11, 'amount' => 500]);
+        $this->actingAs($this->user(1));
+        $this->occupy(2, 21);
+        DB::table('sys_pm_units')->where('id', 2)->update(['property_id' => 1]);
+        DB::table('sys_pm_lease_agreements')->where('id', 2)->update(['property_id' => 1]);
+        $this->secondLeaseOnUnitOne();
+        $month = now('Africa/Nairobi')->startOfMonth()->addMonthNoOverflow();
+        $post = fn (string $action, array $fields) => app(\App\Http\Controllers\RentInvoicingController::class)->{$action}(Request::create('/', 'POST', $fields + [
+            'property_id' => 1, 'billing_month' => $month->format('Y-m'), 'due_date' => $month->toDateString(), 'scope' => 'all', 'date_mode' => 'full_month', 'item_id' => 11]))->getData(true);
+
+        $rent = $post('generate', []);
+        $this->assertSame(1, $rent['staged'] ?? null, json_encode($rent));
+        $this->assertStringContainsString('Not billed, more than one active lease on the unit: U1.', $rent['message']);
+        $this->assertSame([2], DB::table('temp_generated_invoices')->pluck('lease_id')->all());
+        $this->assertSame('Not billed, more than one active lease on the unit: U1.', $post('generate', ['scope' => 'selected', 'tenant_ids' => [4]])['message']);
+
+        $charge = $post('createRecurringItem', []);
+        $this->assertSame([1, 1, ['U1: not billed, more than one active lease on the unit.']], [$charge['created'] ?? null, $charge['failed'] ?? null, $charge['errors'] ?? null], json_encode($charge));
+        $this->assertSame([2], DB::table('sys_pm_debtors_invoices')->pluck('lease_id')->all());
+    }
+
     public function test_registered_schedule_applies_only_due_changes_once(): void
     {
         $tomorrow=now('Africa/Nairobi')->addDay()->setTime(10,5);

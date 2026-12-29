@@ -9,10 +9,11 @@ use Illuminate\Support\Facades\Log;
  * Handles updating pay percentage and payable status for rent lines.
  * 
  * The 85% threshold logic:
+ * - Each unit is judged on its own rent: a tenant with two units can be payable on one and withheld on the other
  * - "Earlier" is by the month billed (not the due date), and an invoice that charged nothing is passed over
  * - If tenant paid >= 85% of their latest earlier rent invoice (open, partly paid or cleared), they are payable (status 1);
  *   the figure is not rounded up, so 84.995% is below
- * - If no previous invoice exists (new tenant), they are payable (status 2)
+ * - If the tenant has no previous invoice on the unit (new there), they are payable (status 2)
  * - If previous invoice paid < 85%, they are NOT payable (status 0) and net_amount = 0
  */
 trait ReturnsPayThresholdTrait
@@ -37,7 +38,7 @@ trait ReturnsPayThresholdTrait
     ): void {
         $propertyFilter = $propertyId ? "AND rc2.property_id = ?" : "";
 
-        // The rule looks at the tenant's earlier RENT invoices only: an unpaid deposit or service charge must not hold
+        // The rule looks at the tenant's earlier RENT invoices for the unit only: an unpaid deposit or service charge must not hold
         // back the rent. Legacy invoices have no item_type_id, so the item is matched by its stored name as well.
         // Open, partly paid and cleared invoices all count, so a tenant who paid 10% last month does not drop out of the
         // check (a partly paid invoice is status 8) and a fully paid one reads as 100%.
@@ -45,6 +46,9 @@ trait ReturnsPayThresholdTrait
         $rentItemId = "(SELECT id FROM sys_set_invoiceable_items WHERE billing_code = '0024')";
         $rentOlder = \App\Services\InvoiceBillingService::sameItemCondition('older', $rentItemId, "'RENT'");
         $rentPrev = \App\Services\InvoiceBillingService::sameItemCondition('pi2', $rentItemId, "'RENT'");
+        // Each unit is judged on its own rent. An old invoice that names no unit still counts for its tenant.
+        $unitOlder = "(older.unit_id = rc2.unit_id OR older.unit_id IS NULL OR rc2.unit_id IS NULL)";
+        $unitPrev = "(pi2.unit_id = rc2.unit_id OR pi2.unit_id IS NULL OR rc2.unit_id IS NULL)";
         $paid = "(pi.total_amount - pi.current_balance)";
         $enough = "{$paid} >= pi.total_amount * 0.85";
         // Shown as 84.99 at most when short of 85%, so the figure on a withheld line never reads 85
@@ -114,7 +118,7 @@ trait ReturnsPayThresholdTrait
                             END
                         WHEN NOT EXISTS (
                             SELECT 1 FROM sys_pm_debtors_invoices older
-                            WHERE older.tenant_id = rc2.tenant_id
+                            WHERE older.tenant_id = rc2.tenant_id AND {$unitOlder}
                               AND older.returns_period::date < ?::date
                               AND older.total_amount > 0
                               AND older.current_status_id IN ({$liveStatuses})
@@ -133,7 +137,7 @@ trait ReturnsPayThresholdTrait
                             END
                         WHEN NOT EXISTS (
                             SELECT 1 FROM sys_pm_debtors_invoices older
-                            WHERE older.tenant_id = rc2.tenant_id
+                            WHERE older.tenant_id = rc2.tenant_id AND {$unitOlder}
                               AND older.returns_period::date < ?::date
                               AND older.total_amount > 0
                               AND older.current_status_id IN ({$liveStatuses})
@@ -152,7 +156,7 @@ trait ReturnsPayThresholdTrait
                         ) THEN 1
                         WHEN pi.id IS NULL AND NOT EXISTS (
                             SELECT 1 FROM sys_pm_debtors_invoices older
-                            WHERE older.tenant_id = rc2.tenant_id
+                            WHERE older.tenant_id = rc2.tenant_id AND {$unitOlder}
                               AND older.returns_period::date < ?::date
                               AND older.total_amount > 0
                               AND older.current_status_id IN ({$liveStatuses})
@@ -165,7 +169,7 @@ trait ReturnsPayThresholdTrait
                 LEFT JOIN LATERAL (
                     SELECT pi2.id, pi2.current_balance, pi2.total_amount
                     FROM sys_pm_debtors_invoices pi2
-                    WHERE pi2.tenant_id = rc2.tenant_id
+                    WHERE pi2.tenant_id = rc2.tenant_id AND {$unitPrev}
                       AND pi2.returns_period::date < ?::date
                       AND pi2.total_amount > 0
                       AND pi2.current_status_id IN ({$liveStatuses})

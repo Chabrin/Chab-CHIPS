@@ -293,4 +293,38 @@ class LateRentRegenerationPostgresTest extends TestCase
         $this->generate('202701');
         $this->assertSame(0.0, $this->paidOut(self::DEC));
     }
+
+    /**
+     * The same tenant rents unit 3 as well, cleared every month while unit 2 is not.
+     */
+    public function test_a_tenant_with_two_units_is_judged_on_each_unit(): void
+    {
+        $this->seedRent();
+        DB::table('sys_pm_units')->insert(['id' => 3, 'unit_code' => 'P2-2', 'vat_able' => 'No']);
+        $columns = ['property_id' => 2, 'unit_id' => 3, 'tenant_id' => 10, 'lease_id' => 3, 'client_id' => 1, 'sla_id' => 3, 'item_type_id' => 1, 'debtor_type_id' => '2',
+            'created_by' => 1, 'total_amount' => 10000];
+        DB::table('sys_pm_debtors_invoices')->insert(['id' => 32, 'current_balance' => 0, 'current_status_id' => 9, 'returns_period' => '2026-12-01', 'date_time' => '2026-12-01', 'date_due' => '2026-12-05', 'reference_number' => 'RENT-32'] + $columns);
+        DB::table('sys_pm_debtors_invoices')->insert(['id' => 33, 'current_balance' => 10000, 'current_status_id' => 1, 'returns_period' => '2027-01-01', 'date_time' => '2027-01-01', 'date_due' => '2027-01-05', 'reference_number' => 'RENT-33'] + $columns);
+        $this->generate('202701');
+        $this->assertSame([0.0, 10000.0], [$this->paidOut(self::JAN), $this->paidOut(33)], 'unit 2 is withheld, unit 3 is paid');
+
+        // The other way round: unit 2 clears December and unit 3 does not
+        $this->pay(self::DEC, 10000);
+        DB::table('sys_pm_debtors_invoices')->where('id', 32)->update(['current_balance' => 10000, 'current_status_id' => 1]);
+        $this->generate('202701');
+        $this->assertSame([10000.0, 0.0], [$this->paidOut(self::JAN), $this->paidOut(33)]);
+
+        // With no December of its own, unit 3 is new to the tenant
+        DB::table('sys_pm_debtors_invoices')->where('id', 32)->delete();
+        $this->generate('202701');
+        $this->assertSame(10000.0, $this->paidOut(33));
+    }
+
+    public function test_an_old_invoice_without_a_unit_still_counts_for_its_tenant(): void
+    {
+        $this->seedRent();
+        DB::table('sys_pm_debtors_invoices')->where('id', self::DEC)->update(['unit_id' => null]);
+        $this->generate('202701');
+        $this->assertSame(0.0, $this->paidOut(self::JAN));
+    }
 }

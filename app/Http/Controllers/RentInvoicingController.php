@@ -44,9 +44,9 @@ class RentInvoicingController extends Controller
     use InvoiceCreationTrait;
 
     /**
-     * Inject the service that posts invoices to the GL.
+     * Inject the service that posts invoices to the GL and the one that finds units with more than one lease to bill.
      */
-    public function __construct(InvoiceJournalService $invoiceJournals) {
+    public function __construct(InvoiceJournalService $invoiceJournals, private \App\Services\SharedUnitLeaseService $sharedUnits) {
         $this->invoiceJournals = $invoiceJournals;
     }
 
@@ -97,6 +97,14 @@ class RentInvoicingController extends Controller
 
             if ($leases->isEmpty()) {
                 return response()->json(['success' => false, 'message' => 'No active leases with rent found for this selection.'], 422);
+            }
+
+            // Two leases on one unit: neither is billed until staff end the wrong one
+            $shared = $this->sharedUnits->forMonth($returnsPeriod, (int) $property->id)->only($leases->pluck('unit_id')->all());
+            $sharedNote = $shared->isEmpty() ? '' : 'Not billed, more than one active lease on the unit: ' . $shared->pluck('unit_code')->implode(', ') . '.';
+            $leases = $leases->whereNotIn('unit_id', $shared->keys()->all());
+            if ($leases->isEmpty()) {
+                return response()->json(['success' => false, 'message' => $sharedNote], 422);
             }
 
             $staged = 0;
@@ -163,6 +171,9 @@ class RentInvoicingController extends Controller
             }
             if ($held > 0) {
                 $message .= " {$held} lease(s) held for Tenant Exit Accounts review.";
+            }
+            if ($sharedNote !== '') {
+                $message .= " {$sharedNote}";
             }
 
             return response()->json(['success' => true, 'message' => $message, 'staged' => $staged, 'skipped' => $skipped, 'held_for_accounts' => $held]);
@@ -512,6 +523,14 @@ class RentInvoicingController extends Controller
         $created = 0;
         $failed = 0;
         $errors = [];
+
+        // Monthly charges skip a unit with two leases, as the rent does; a one-off charge is the user's own choice of tenant
+        if ($scheduledBilling) {
+            $shared = $this->sharedUnits->forMonth($returnsPeriod, (int) $property->id)->only($leases->pluck('unit_id')->all());
+            $leases = $leases->whereNotIn('unit_id', $shared->keys()->all());
+            $failed = $shared->count();
+            $errors = $shared->map(fn ($unit) => "{$unit->unit_code}: not billed, more than one active lease on the unit.")->values()->all();
+        }
 
         foreach ($leases as $lease) {
             $unit = Unit::find($lease->unit_id);
