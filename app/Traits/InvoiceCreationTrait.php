@@ -214,6 +214,10 @@ trait InvoiceCreationTrait
                 ]);
             }
 
+            // Monthly generation refreshes once per affected property after the whole batch is posted.
+            if (empty($data['batch_number']) && empty($data['skip_return_refresh'])) {
+                app(\App\Services\ReturnFinancialRefreshService::class)->invoiceChanged($invoice, 'Tenant invoice posted', (int) Auth::id());
+            }
             return $invoice;
         });
     }

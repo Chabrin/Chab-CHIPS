@@ -14,7 +14,7 @@ class ReturnApprovalInbox
     /**
      * Called inside the workflow transaction, with the return and its approval item locked.
      */
-    public function transition(object $item, int $actionId, ?int $nextLevel, int $actorId, bool $returned = false): void
+    public function transition(object $item, int $actionId, ?int $nextLevel, int $actorId, bool $returned = false, ?string $refreshReason = null): void
     {
         if (!Schema::hasColumn('notifications', 'assignment_key')) {
             return;
@@ -69,13 +69,13 @@ class ReturnApprovalInbox
                     'initiated_by' => $names[$submitter] ?? null,
                     'stage' => $isForwarding ? 'Field Officer forwarding' : 'Approval level '.$nextLevel,
                     'action_label' => $isForwarding ? 'Review and forward' : 'Review return'],
-                'title' => $returned ? 'Landlord return sent back' : 'Landlord return ready for review',
-                'message' => $description.($returned ? ' was sent back to your step for revision.' : ' is waiting for your review.'),
+                'title' => $refreshReason !== null ? 'Landlord return automatically refreshed' : ($returned ? 'Landlord return sent back' : 'Landlord return ready for review'),
+                'message' => $refreshReason !== null ? $description.' was refreshed: '.$refreshReason.'. Please verify the revised figures.' : $description.($returned ? ' was sent back to your step for revision.' : ' is waiting for your review.'),
                 'action_url' => $url,
             ]);
         }
 
-        if ($returned && $submitter !== $actorId && !in_array($submitter, $assigned, true)) {
+        if ($returned && $refreshReason === null && $submitter !== $actorId && !in_array($submitter, $assigned, true)) {
             $this->sendOutcome($submitter, $actionId, $url, 'Landlord return sent back', $description.' was returned for revision.');
         }
     }

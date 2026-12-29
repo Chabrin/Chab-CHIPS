@@ -249,6 +249,19 @@ class PaymentAllocationService
      */
     protected function processPayment(object $payment): array
     {
+        $results = $this->processPaymentAllocations($payment);
+        if ($results['allocations'] > 0 && ReturnFinancialRefreshService::available()) {
+            $invoices = DB::table('sys_pm_debtors_invoices as i')
+                ->join('sys_pm_tenants_payments_invoices as a', 'a.invoice_id', '=', 'i.id')
+                ->where('a.payment_id', $payment->id)->distinct()
+                ->get(['i.property_id', 'i.returns_period', 'i.debtor_type_id']);
+            app(ReturnFinancialRefreshService::class)->invoicesChanged($invoices, 'Tenant payment allocated', (int) auth()->id());
+        }
+        return $results;
+    }
+
+    private function processPaymentAllocations(object $payment): array
+    {
         $results   = ['allocations' => 0, 'cleared' => 0, 'partial' => 0, 'returns_updated' => 0];
         $remaining = (float) ($payment->unallocated_amount
             ?? $this->calculatePaymentBalance($payment->id, (float) $payment->amount));
@@ -319,7 +332,7 @@ class PaymentAllocationService
         foreach ($invoices as $invoice) {
             if ($remaining <= 0) break;
 
-            $alloc = $this->allocateInvoice($invoice, $payment, $remaining);
+            $alloc = $this->allocateInvoice($invoice, $payment, $remaining, false);
 
             if (!$alloc['allocated']) continue;
 
@@ -359,7 +372,8 @@ class PaymentAllocationService
     public function allocateInvoice(
         object $invoice,
         object $payment,
-        ?float $precomputedBalance = null
+        ?float $precomputedBalance = null,
+        bool $refreshReturn = true
     ): array {
         $empty = [
             'allocated'      => false,
@@ -459,6 +473,7 @@ class PaymentAllocationService
 
         // (ix) Post GL Journal 3 — commission split + client funds (fatal — failure rolls back the transaction)
         $this->postAllocationGl($payment, $invoice, $scenario['allocate_amount']);
+        if ($refreshReturn) app(ReturnFinancialRefreshService::class)->invoiceChanged($lockedInvoice, 'Tenant payment allocated', (int) auth()->id());
 
         Log::info('[Allocation] Row written', [
             'payment_id'     => $payment->id,

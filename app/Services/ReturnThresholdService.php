@@ -147,7 +147,11 @@ class ReturnThresholdService
                 throw new Exception("Return not found for invoice: {$invoiceId}");
             }
 
-            $success = $this->executeThresholdUpdate($invoiceId, null);
+            $success = DB::transaction(function () use ($invoiceId, $invoice) {
+                $updated = $this->executeThresholdUpdate($invoiceId, null);
+                if ($updated) app(ReturnFinancialRefreshService::class)->invoiceChanged($invoice, 'Return threshold recalculated', (int) auth()->id());
+                return $updated;
+            });
 
             // Get updated values
             $updatedReturn = $this->getReturnByInvoiceId($invoiceId);

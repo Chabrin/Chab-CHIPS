@@ -54,7 +54,7 @@ trait ReturnsDeductionsTrait
     protected function insertAdvancePaymentLines(string $returnPeriod, string $transactionDate, int $generatedBy, int $returnYear, int $returnMonth, ?int $propertyId = null, ?string $returnCode = null, bool $batchProperty = false): int {
         $propertyFilter = $propertyId ? "WHERE property_id = ?" : "";
         $codeFilter = $returnCode !== null ? "return_code = ?" : "return_code LIKE 'R1%'";
-        $advanceFilter = $returnCode !== null ? "AND la.advance_id IS NULL" : $this->advancePaidSql('la');
+        $advanceFilter = $returnCode !== null && !str_starts_with($returnCode, 'R1') ? "AND la.advance_id IS NULL" : $this->advancePaidSql('la');
         $paidOwnerHold = \App\Services\PaidOwnerReturnCorrectionService::reservedForUnpaidPayoutSql();
 
         // Bindings in the order the placeholders appear: return period, optional return code, optional property, month,
@@ -81,6 +81,9 @@ trait ReturnsDeductionsTrait
                     JOIN cb_returns_merge_batches mb2 ON mb2.id = mbi.batch_id
                     WHERE mbi.property_id = la.property_id))"
             : "NOT EXISTS (SELECT 1 FROM cb_returns_merge_batches mb WHERE mb.landlord_id = la.client_id)";
+        if ($returnCode !== null && str_starts_with($returnCode, 'R1')) {
+            $scope .= ' AND (la.property_id IS NULL OR la.property_id = b.property_id)';
+        }
 
         $advancesInserted = DB::affectingStatement("
             WITH first_lines AS (
@@ -267,7 +270,7 @@ trait ReturnsDeductionsTrait
         $period = $returnYear * 100 + $returnMonth;
         $propertyFilter = $propertyId ? 'AND mr.property_id = ?' : '';
 
-        if ($returnCode !== null) {
+        if ($returnCode !== null && !str_starts_with($returnCode, 'R1')) {
             // A mini return takes only confirmed recoveries: the old rows of its month are already on the return of that month
             $timing = "mr.transaction_number LIKE 'REC-%'";
             $bindings = [];
@@ -397,7 +400,7 @@ trait ReturnsDeductionsTrait
      */
     protected function linkTakenRecoveries(): void {
         foreach ($this->takenRecoveryRows as $code => $ids) {
-            $summaryId = DB::table('cb_returns_summary')->where('return_code', $code)->where('approved_status', 0)->orderByDesc('id')->value('id');
+            $summaryId = DB::table('cb_returns_summary')->where('return_code', $code)->where('approved_status', '!=', 1)->where('paid_status', '!=', 1)->orderByDesc('id')->value('id');
 
             if (!$summaryId) {
                 throw new \RuntimeException("Return {$code} took recoveries but has no summary to link them to.");
@@ -427,7 +430,8 @@ trait ReturnsDeductionsTrait
         int $generatedBy,
         int $returnYear,
         int $returnMonth,
-        ?int $propertyId = null
+        ?int $propertyId = null,
+        ?array $onlyCodes = null
     ): int {
         $propertyFilter = $propertyId ? "AND mr.property_id = ?" : "";
 
@@ -439,6 +443,41 @@ trait ReturnsDeductionsTrait
         // A collected bill belongs on the utility return (RU) of a client who has one. When the property has no utility
         // line this month the utility return takes its code from the rent return's, and the summary step creates it.
         $wantsUtility = "(COALESCE(pcl.utility_returns, 'with_rent') = '" . UtilityReturnsService::SEPARATE_RETURN . "' AND " . UtilityReturnsService::utilityItemSql('mr.transaction_type') . ")";
+
+        $targetCode = "CASE WHEN {$wantsUtility} AND rc_base.return_code NOT LIKE 'RU%' AND rc_base.return_code NOT LIKE '%UNKNOWN%' THEN 'RU' || SUBSTRING(rc_base.return_code FROM 2) ELSE rc_base.return_code END";
+        $baseScope = $onlyCodes === null ? '' : "AND (return_code LIKE 'R1%' OR return_code LIKE 'RU1%')";
+        $targetScope = '';
+        if ($onlyCodes !== null) {
+            if (!$onlyCodes) return 0;
+            $targetScope = "AND ({$targetCode}) IN (" . implode(',', array_fill(0, count($onlyCodes), '?')) . ")";
+            array_push($bindings, ...$onlyCodes);
+        }
+        $source = "            FROM cb_money_recoveries mr
+            LEFT JOIN sys_pm_properties mp ON mp.id = mr.property_id
+            LEFT JOIN sys_pm_clients pcl ON pcl.id = mp.client_id
+            JOIN LATERAL (
+                -- Prefer the return of the kind the item belongs to (utility or rent)
+                SELECT return_code, return_id, property_code
+                FROM cb_returns_clients
+                WHERE return_period = ? AND property_id = mr.property_id {$baseScope}
+                ORDER BY CASE WHEN (return_code LIKE 'RU%') = {$wantsUtility} THEN 0 ELSE 1 END, id
+                LIMIT 1
+            ) rc_base ON true
+            WHERE mr.transaction_class = 'CR'
+              AND mr.year = ?
+              AND mr.month = ?
+              AND mr.return_id IS NULL
+              {$propertyFilter}
+            {$targetScope}
+";
+        // During refresh the summaries already exist. Lock the exact source rows and link each
+        // one to its actual destination, rather than guessing the destination from the property.
+        $reserved = $onlyCodes === null ? [] : DB::select("SELECT mr.id, ({$targetCode}) AS target_code {$source} FOR UPDATE OF mr", array_slice($bindings, 3));
+        if ($onlyCodes !== null) {
+            if (!$reserved) return 0;
+            $source .= ' AND mr.id IN (' . implode(',', array_fill(0, count($reserved), '?')) . ')';
+            array_push($bindings, ...array_column($reserved, 'id'));
+        }
 
         $collectionsInserted = DB::affectingStatement("
             INSERT INTO cb_returns_clients (
@@ -452,7 +491,7 @@ trait ReturnsDeductionsTrait
                 server_time, user_id
             )
             SELECT
-                CASE WHEN {$wantsUtility} AND rc_base.return_code NOT LIKE 'RU%' AND rc_base.return_code NOT LIKE '%UNKNOWN%' THEN 'RU' || SUBSTRING(rc_base.return_code FROM 2) ELSE rc_base.return_code END,
+                {$targetCode},
                 ?::integer,
                 COALESCE(mr.transaction_number, ''),
                 ?,
@@ -478,23 +517,13 @@ trait ReturnsDeductionsTrait
                 'TENANT ACCOUNT',
                 NOW(),
                 ?
-            FROM cb_money_recoveries mr
-            LEFT JOIN sys_pm_properties mp ON mp.id = mr.property_id
-            LEFT JOIN sys_pm_clients pcl ON pcl.id = mp.client_id
-            JOIN LATERAL (
-                -- Prefer the return of the kind the item belongs to (utility or rent)
-                SELECT return_code, return_id, property_code
-                FROM cb_returns_clients
-                WHERE return_period = ? AND property_id = mr.property_id
-                ORDER BY CASE WHEN (return_code LIKE 'RU%') = {$wantsUtility} THEN 0 ELSE 1 END, id
-                LIMIT 1
-            ) rc_base ON true
-            WHERE mr.transaction_class = 'CR'
-              AND mr.year = ?
-              AND mr.month = ?
-              AND mr.return_id IS NULL
-              {$propertyFilter}
+            {$source}
         ", $bindings);
+
+        foreach ($reserved as $row) {
+            $summaryId = DB::table('cb_returns_summary')->where('return_code', $row->target_code)->value('id');
+            DB::table('cb_money_recoveries')->where('id', $row->id)->update(['return_id' => $summaryId, 'is_locked' => true]);
+        }
 
         Log::info("ReturnsDeductionsTrait: Collection CR lines inserted", [
             'count' => $collectionsInserted,

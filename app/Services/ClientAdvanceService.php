@@ -262,6 +262,8 @@ class ClientAdvanceService
         }
 
         $this->journal($reference . '/PAY', 'Advance ' . $reference . ' paid out, voucher ' . $voucher->voucher_number, $details, $journalLines, $userId);
+        app(ReturnFinancialRefreshService::class)->clientChanged((int) $advance->client_id, $advance->property_id ? (int) $advance->property_id : null,
+            now()->format('Ym'), 'Landlord advance paid out', $userId);
     }
 
     /**

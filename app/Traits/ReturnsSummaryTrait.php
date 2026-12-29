@@ -43,10 +43,7 @@ trait ReturnsSummaryTrait
         // The rent lines already carry their commission and VAT, and insertCommissionLines adds a DR 'COMMISSION' line
         // that repeats the same two totals for the printed return. That line is left out of every total below, or the
         // commission and the VAT would be taken off the landlord twice.
-        $vatRate = InvoiceBillingService::VAT_RATE;
-        $netAmount = "SUM(CASE WHEN rc.dr_cr = 'CR' THEN rc.net_amount ELSE 0 END)
-                    - SUM(rc.commission_amount) - SUM(rc.vat_amount)
-                    - SUM(CASE WHEN rc.dr_cr = 'DR' THEN rc.net_amount ELSE 0 END)";
+        $amounts = $this->returnFinancialAggregates();
         $setup = app(\App\Services\ReturnApprovalSetupService::class);
         $version = $setup->available() ? (int) $setup->current()->id : null;
         $versionColumn = $version ? ', return_workflow_version_id' : '';
@@ -86,29 +83,24 @@ trait ReturnsSummaryTrait
                         ELSE 0
                     END
                 ) AS commission_rate,
-                SUM(CASE WHEN rc.dr_cr = 'CR' THEN rc.net_amount ELSE 0 END) AS total_credit,
-                -- The commissionable amount, as the old system stored it: rent and arrears less the VAT inside the rent of VAT units
-                SUM(CASE WHEN rc.dr_cr = 'CR' AND rc.is_commissionable = 'Yes'
-                         THEN rc.net_amount - CASE WHEN rc.is_vatable = 'Yes' THEN ROUND(rc.net_amount * {$vatRate} / (100 + {$vatRate}), 2) ELSE 0 END
-                         ELSE 0 END) AS commission_total,
-                -- The VAT-inclusive rent of VAT units (the old system's vatable_total)
-                SUM(CASE WHEN rc.dr_cr = 'CR' AND rc.is_vatable = 'Yes' THEN rc.net_amount ELSE 0 END) AS vatable_total,
-                SUM(rc.commission_amount) AS commission_amount,
-                SUM(rc.commission_amount) + SUM(rc.vat_amount)
-                    + SUM(CASE WHEN rc.dr_cr = 'DR' THEN rc.net_amount ELSE 0 END) AS total_debit,
-                {$netAmount} AS net_amount,
+                {$amounts['total_credit']} AS total_credit,
+                {$amounts['commission_total']} AS commission_total,
+                {$amounts['vatable_total']} AS vatable_total,
+                {$amounts['commission_amount']} AS commission_amount,
+                {$amounts['total_debit']} AS total_debit,
+                {$amounts['net_amount']} AS net_amount,
                 0 AS transaction_amount,
-                {$netAmount} AS net_balance,
+                {$amounts['net_balance']} AS net_balance,
                 ? AS prepared_by,
                 1 AS prepared_status,
                 NOW() AS prepared_date,
                 0 AS approved_status,
                 0 AS paid_status,
                 rc.return_id,
-                SUM(CASE WHEN rc.entry_type = 'RENT CURRENT' AND rc.payable_status IN (1, 2, 3) THEN rc.net_amount ELSE 0 END) AS payable_amount,
-                SUM(CASE WHEN rc.entry_type = 'RENT CURRENT' AND (rc.payable_status = 0 OR rc.payable_status IS NULL) THEN rc.amount_payable_landlord ELSE 0 END) AS non_payable_amount,
-                COUNT(DISTINCT CASE WHEN rc.entry_type = 'RENT CURRENT' AND rc.payable_status IN (1, 2, 3) THEN rc.unit_id END) AS payable_units,
-                COUNT(DISTINCT CASE WHEN rc.entry_type = 'RENT CURRENT' THEN rc.unit_id END) AS total_units {$versionValue}
+                {$amounts['payable_amount']} AS payable_amount,
+                {$amounts['non_payable_amount']} AS non_payable_amount,
+                {$amounts['payable_units']} AS payable_units,
+                {$amounts['total_units']} AS total_units {$versionValue}
             FROM cb_returns_clients rc
             WHERE rc.return_period = ?
               AND COALESCE(rc.entry_type, '') <> 'COMMISSION'
@@ -146,6 +138,30 @@ trait ReturnsSummaryTrait
         }
 
         return count($inserted);
+    }
+
+    /** Shared source of financial totals for both generation and in-place refresh. Exclude COMMISSION display lines in the caller. */
+    protected function returnFinancialAggregates(): array
+    {
+        $vat = InvoiceBillingService::VAT_RATE;
+        $credit = "COALESCE(SUM(CASE WHEN rc.dr_cr = 'CR' THEN rc.net_amount ELSE 0 END), 0)";
+        $commission = "COALESCE(SUM(rc.commission_amount), 0)";
+        $debit = "$commission + COALESCE(SUM(rc.vat_amount), 0) + COALESCE(SUM(CASE WHEN rc.dr_cr = 'DR' THEN rc.net_amount ELSE 0 END), 0)";
+        $net = "$credit - ($debit)";
+
+        return [
+            'total_credit' => $credit,
+            'commission_total' => "COALESCE(SUM(CASE WHEN rc.dr_cr = 'CR' AND rc.is_commissionable = 'Yes' THEN rc.net_amount - CASE WHEN rc.is_vatable = 'Yes' THEN ROUND(rc.net_amount * {$vat} / (100 + {$vat}), 2) ELSE 0 END ELSE 0 END), 0)",
+            'vatable_total' => "COALESCE(SUM(CASE WHEN rc.dr_cr = 'CR' AND rc.is_vatable = 'Yes' THEN rc.net_amount ELSE 0 END), 0)",
+            'commission_amount' => $commission,
+            'total_debit' => $debit,
+            'net_amount' => $net,
+            'net_balance' => $net,
+            'payable_amount' => "COALESCE(SUM(CASE WHEN rc.entry_type = 'RENT CURRENT' AND rc.payable_status IN (1, 2, 3) THEN rc.net_amount ELSE 0 END), 0)",
+            'non_payable_amount' => "COALESCE(SUM(CASE WHEN rc.entry_type = 'RENT CURRENT' AND (rc.payable_status NOT IN (1, 2, 3) OR rc.payable_status IS NULL) THEN rc.amount_payable_landlord ELSE 0 END), 0)",
+            'payable_units' => "COUNT(DISTINCT CASE WHEN rc.entry_type = 'RENT CURRENT' AND rc.payable_status IN (1, 2, 3) THEN rc.unit_id END)",
+            'total_units' => "COUNT(DISTINCT CASE WHEN rc.entry_type = 'RENT CURRENT' THEN rc.unit_id END)",
+        ];
     }
 
     /**

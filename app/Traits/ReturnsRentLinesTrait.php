@@ -82,7 +82,7 @@ trait ReturnsRentLinesTrait
      * @param int $sequence 1 for the main return, 2 to 9 for a mini return (the digit after the R of the return code)
      * @return int Number of lines inserted
      */
-    protected function insertRentLines(string $returnPeriod, string $monthStart, string $transactionDate, int $baseReturnId, int $generatedBy, string $monthName, int $returnYear, ?int $propertyId = null, int $sequence = 1): int {
+    protected function insertRentLines(string $returnPeriod, string $monthStart, string $transactionDate, int $baseReturnId, int $generatedBy, string $monthName, int $returnYear, ?int $propertyId = null, int $sequence = 1, ?array $onlyCodes = null): int {
         if (!preg_match('/^\d{4}-\d{2}-01$/', $monthStart)) {
             throw new \InvalidArgumentException("The return month must be the first day of a month (YYYY-MM-01), got {$monthStart}.");
         }
@@ -263,6 +263,13 @@ trait ReturnsRentLinesTrait
             $bindings[] = $propertyId;
         }
         $bindings[] = $returnPeriod;
+        // Automatic refresh has existing summaries only; never create another owner's return or a missing utility twin.
+        if ($onlyCodes !== null) {
+            if (!$onlyCodes) return 0;
+            $notApproved .= ' AND (' . $returnCode . ') IN (' . implode(',', array_fill(0, count($onlyCodes), '?')) . ')';
+            $bindings[] = $returnPeriod;
+            array_push($bindings, ...$onlyCodes);
+        }
 
         // A mini return is late money by definition, including collections for the current invoice month.
         $waterArrears = $isMini ? $managedWater : "({$managedWater} AND i.returns_period::date < {$month})";

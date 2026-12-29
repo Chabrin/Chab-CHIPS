@@ -103,6 +103,7 @@ class WrongCodeCorrection
             Check::fail('The original allocations and tenant credits need reconciliation by Accounts.');
         }
         $journals = [];
+        $affectedInvoices = [];
         foreach ($allocations as $a) {
             $invoice = DB::table('sys_pm_debtors_invoices')->where('id', $a->invoice_id)->lockForUpdate()->first();
             $credit = $credits->firstWhere('invoice_id', $a->invoice_id);
@@ -122,6 +123,7 @@ class WrongCodeCorrection
                 'date_time' => now(), 'entry_by' => $actor, 'dr_cr' => 'DR', 'credit_amount' => 0, 'debit_amount' => $a->amount_allocated,
                 'entry_ref' => $change->reference(), 'narration' => 'Wrong code reversal of '.$p->reference, 'receipt_number' => null]));
             $this->executeThresholdUpdate($invoice->id, $p->id);
+            $affectedInvoices[] = $invoice;
         }
         // Allocation sums drive both payment availability and invoice balance. Retire only the exact rows just reversed.
         DB::table('sys_pm_tenants_payments_invoices')->where('payment_id', $p->id)->whereIn('id', $d['allocation_ids'])->delete();
@@ -141,6 +143,7 @@ class WrongCodeCorrection
             $this->guardReturn($invoice);
         }
 
+        app(ReturnFinancialRefreshService::class)->invoicesChanged($affectedInvoices, 'Wrong code claim: original payment reversed', $actor);
         return ['original_payment' => $p, 'original_allocations' => $allocations->all(), 'reversal_journals' => $journals,
             'new_allocations' => $new->all(), 'unallocated' => round($p->amount - $new->sum('amount_allocated'), 2), 'posting' => $posted];
     }

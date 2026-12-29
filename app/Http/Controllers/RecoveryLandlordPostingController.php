@@ -105,6 +105,8 @@ class RecoveryLandlordPostingController extends Controller
                     $this->postRecoveryToLandlordAccount($recovery);
                     $recovery->posted_to_landlord_at = now();
                     $recovery->save();
+                    app(\App\Services\ReturnFinancialRefreshService::class)->propertyChanged((int) $recovery->property_id,
+                        \Carbon\Carbon::parse($recovery->recovery_date ?: now())->format('Ym'), 'Recovery posted to landlord account', (int) Auth::id());
                 });
 
                 $posted++;

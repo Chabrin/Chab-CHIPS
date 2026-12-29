@@ -1936,6 +1936,9 @@ class InvoicingController extends Controller
                         'notes' => "Generated {$generatedCount} invoices. {$heldLeases} lease(s) held for Tenant Exit Accounts review.",
                     ]);
 
+                app(\App\Services\ReturnFinancialRefreshService::class)->invoicesChanged(
+                    DB::table('sys_pm_debtors_invoices')->where('batch_number', $batchNumber)
+                        ->distinct()->get(['property_id', 'returns_period']), 'Monthly invoices posted', (int) Auth::id());
                 DB::commit();
 
                 return response()->json([

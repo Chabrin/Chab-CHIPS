@@ -1354,6 +1354,7 @@ class TenantsController extends Controller
             'returns_period' => $now->toDateString(),
             'total_amount' => $amount,
             'deposit_held_by' => $validated['deposit_held_by'] ?? null,
+            'skip_return_refresh' => true, // Tenant onboarding remains a manual refresh.
         ]);
 
         Deposit::create([
