@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\TenantPayment;
 use App\Services\PaymentAllocationService;
+use App\Services\PaymentMoveService;
 use App\Services\PaymentRecallService;
 use App\Services\TenantPaymentRowService;
 use Illuminate\Validation\ValidationException;
@@ -37,14 +38,17 @@ class TenantPaymentsController extends Controller
 
     private TenantPaymentRowService $paymentRows;
 
+    private PaymentMoveService $moveService;
+
     /**
-     * Inject the allocation the manual allocation goes through, the recall that decides which rows offer it, and the
-     * rows of the payments page.
+     * Inject the allocation the manual allocation goes through, the recall and move that decide which rows offer them,
+     * and the rows of the payments page.
      */
-    public function __construct(PaymentAllocationService $allocationService, PaymentRecallService $recallService, TenantPaymentRowService $paymentRows) {
+    public function __construct(PaymentAllocationService $allocationService, PaymentRecallService $recallService, TenantPaymentRowService $paymentRows, PaymentMoveService $moveService) {
         $this->allocationService = $allocationService;
         $this->recallService = $recallService;
         $this->paymentRows = $paymentRows;
+        $this->moveService = $moveService;
     }
 
     /**
@@ -593,17 +597,26 @@ class TenantPaymentsController extends Controller
             $payments = $this->paymentRows->rows($this->allocatedPayments($filters), (int) $filters['property_id'], $filters['date_from'], $filters['date_to']);
             // Only a bank statement payment that is on invoices can be recalled: the link, or else why not
             $mayRecall = (bool) Auth::user()?->isAbleTo(PaymentRecallService::PERMISSION);
+            // A payment on no invoice can be moved to another unit instead, by the same people
+            $mayMove = $mayRecall && $this->moveService->installed();
+            $moved = $mayMove ? $this->moveService->movedPayments($payments->pluck('bank_payment_id')->filter()->values()->all()) : collect();
 
             return response()->json([
                 'success' => true,
-                'payments' => $payments->map(function ($p) use ($mayRecall) {
+                'payments' => $payments->map(function ($p) use ($mayRecall, $mayMove, $moved) {
                     $refusals = $mayRecall && $p->bank_payment_id && $p->amount > 0 ? $this->recallService->refusals((int) $p->bank_payment_id) : null;
+                    $moveRefusals = $mayMove && $p->bank_payment_id && $p->amount == 0 ? $this->moveService->refusals((int) $p->bank_payment_id) : null;
+                    // A moved payment that is now on invoices keeps a way back to the record of the move
+                    $movedUrl = $p->amount > 0 && $moved->contains((int) $p->bank_payment_id) ? route('tenant.payments.move', $p->bank_payment_id) : null;
 
                     return [
                         'id' => $p->id,
                         'invoice_ref' => $p->invoice_ref ?? '-',
                         'recall_url' => $refusals === [] ? route('tenant.payments.recall', $p->bank_payment_id) : null,
                         'recall_note' => $refusals[0] ?? null,
+                        'move_url' => $moveRefusals === [] ? route('tenant.payments.move', $p->bank_payment_id) : null,
+                        'move_note' => $moveRefusals[0] ?? null,
+                        'moved_url' => $movedUrl,
                         'free' => $p->bank_payment_id ? number_format($p->free, 2) : '-',
                         'free_raw' => $p->free ?? 0,
                         'property_amount_raw' => $p->property_amount ?? $p->amount,

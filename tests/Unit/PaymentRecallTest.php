@@ -6,7 +6,9 @@ use App\Exceptions\PaymentReversalException;
 use App\Http\Middleware\AccessChecker;
 use App\Http\Middleware\OneLogin;
 use App\Models\User;
+use App\Services\BankStatement\BankStatementPaymentService;
 use App\Services\PaymentAllocationService;
+use App\Services\PaymentMoveService;
 use App\Services\PaymentRecallService;
 use App\Services\UnappliedPaymentService;
 use Illuminate\Database\Schema\Blueprint;
@@ -18,9 +20,9 @@ use Tests\Concerns\RendersPagesWithPlainLayout;
 use Tests\TestCase;
 
 /**
- * Recalling a payment from an invoice, then putting the freed money somewhere else. The paid state is built with the
- * real allocation, so what is recalled is what production writes. Only the automatic run's invoice list is Postgres SQL,
- * so that one query is replaced.
+ * Recalling a payment from an invoice, then putting the freed money somewhere else, on another unit included. The paid
+ * state is built with the real allocation, so what is recalled is what production writes. Only the automatic run's
+ * invoice list is Postgres SQL, so that one query is replaced.
  */
 class PaymentRecallTest extends TestCase
 {
@@ -40,6 +42,7 @@ class PaymentRecallTest extends TestCase
         $this->createTables();
 
         (include database_path('migrations/2026_12_28_120000_create_payment_recalls.php'))->up();
+        (include database_path('migrations/2026_12_29_120000_create_payment_moves.php'))->up();
 
         $this->recalls = app(PaymentRecallService::class);
         $this->allocation = app(PaymentAllocationService::class);
@@ -505,6 +508,13 @@ class PaymentRecallTest extends TestCase
         $this->getJson(route('ajax.payment.allocations.invoices', self::PAYMENT))->assertForbidden();
         $this->postJson(route('ajax.payment.allocations.apply', self::PAYMENT), ['invoice_id' => 2])->assertForbidden();
 
+        $this->get(route('tenant.payments.move', self::PAYMENT))->assertRedirect('/dashboard');
+        $this->post(route('tenant.payments.move.store', self::PAYMENT), ['unit_id' => 30, 'lease_id' => 20, 'reason' => 'No'])->assertRedirect('/dashboard');
+        foreach (['clients', 'properties', 'leases'] as $lookup) {
+            $this->getJson(route('ajax.tenant.payments.move.' . $lookup))->assertForbidden();
+        }
+
+        $this->assertSame(0, DB::table('cb_payment_moves')->count());
         $this->assertSame(0, DB::table('cb_payment_recalls')->count());
         $this->assertSame(1, DB::table('sys_pm_tenants_payments_invoices')->count());
     }
@@ -529,6 +539,153 @@ class PaymentRecallTest extends TestCase
         $this->getJson(route('ajax.payment.allocations.invoices', self::PAYMENT))->assertOk()->assertJsonCount(2, 'invoices');
         $this->postJson(route('ajax.payment.allocations.apply', self::PAYMENT), ['invoice_id' => 2])->assertOk()->assertJsonPath('message', 'KES 5,000.00 allocated to the invoice.');
         $this->assertEquals(0, DB::table('sys_pm_debtors_invoices')->find(2)->current_balance);
+    }
+
+    /** The money leaves the old tenant and pays the new one, with the ledger, GL and bank line following. */
+    public function test_a_recalled_payment_moves_to_another_unit_and_is_spread_over_its_unpaid_invoices(): void {
+        $this->recalls->recall($this->pay(1), 'Wrong unit', self::ACTOR);
+
+        $move = $this->mover()->move(self::PAYMENT, 30, 20, 'Posted to the wrong unit', self::ACTOR);
+
+        $payment = DB::table('sys_pm_tenants_payments')->find(self::PAYMENT);
+        $this->assertEquals([50, 30, 20, 70, 12], [$payment->tenant_id, $payment->unit_id, $payment->lease_id, $payment->client_id, $payment->current_status_id]);
+        $this->assertEquals([11 => 3000, 12 => 4000], DB::table('sys_pm_tenants_payments_invoices')->pluck('amount_allocated', 'invoice_id')->all());
+        $this->assertEquals(10000, DB::table('sys_pm_debtors_invoices')->find(1)->current_balance);
+        $this->assertEquals(0, DB::table('sys_pm_debtors_invoices')->whereIn('id', [11, 12])->sum('current_balance'));
+
+        // The old tenant nets to nothing and the new one holds what went on their invoices
+        $ledger = fn (int $tenant) => (float) DB::table('sys_pm_tenants_accounts_trans')->where('tenant_id', $tenant)->selectRaw('SUM(credit_amount) - SUM(debit_amount) as net')->value('net');
+        $this->assertEquals([0, 7000], [$ledger(5), $ledger(50)]);
+        $this->assertSame(4, DB::table('sys_gl_transactions')->count());
+        $this->assertEquals(0, DB::table('sys_gl_transactions_91_repeat')->sum('amount'));
+
+        $line = DB::table('cb_equity_statement_lines')->find(1);
+        $this->assertEquals([50, 30, 'TEST-B2', 'Paid', 'Sent'], [$line->tenant_id, $line->unit_id, $line->unit_code, $line->match_status, $line->receipt_status]);
+        $this->assertStringContainsString('PMV-000001', $line->match_note);
+
+        $this->assertSame(['PMV-000001', 'TEST-A1', 'TEST-B2', 'Right Tenant', 'Recaller', 'INV-11, INV-12'], [$move->reference, $move->from_unit, $move->to_unit, $move->to_tenant, $move->moved_by_name, $move->invoices]);
+        $this->assertEquals([12000, 7000], [$move->amount, $move->allocated]);
+    }
+
+    /** It has to be recalled first. */
+    public function test_a_payment_still_on_an_invoice_is_not_moved(): void {
+        $this->pay(1);
+        $mover = $this->mover();
+
+        $this->assertMoveRefused($mover, 30, 20, 'Recall it first');
+    }
+
+    /** The unit and tenant must match each other and differ from where the payment is. */
+    public function test_the_tenant_must_be_on_the_chosen_unit_and_not_the_one_already_paid(): void {
+        $mover = $this->mover();
+
+        $this->assertMoveRefused($mover, 3, 20, 'not on the unit');
+        $this->assertMoveRefused($mover, 3, 4, 'already with that unit');
+    }
+
+    /** Each of these keeps a payment where it is. */
+    public function test_old_system_money_recoveries_open_claims_and_ledger_leftovers_are_not_moved(): void {
+        $mover = $this->mover();
+        $this->assertSame([], $mover->refusals(self::PAYMENT));
+
+        DB::table('sys_pm_tenants_payments')->update(['recovery_type_id' => '37']);
+        $this->assertStringContainsString('recovery', $mover->refusals(self::PAYMENT)[0]);
+        DB::table('sys_pm_tenants_payments')->update(['recovery_type_id' => null]);
+
+        DB::table('unit_changes')->insert(['id' => 1, 'payment_id' => self::PAYMENT, 'state' => 'pending']);
+        $this->assertStringContainsString('wrong code claim', $mover->refusals(self::PAYMENT)[0]);
+        DB::table('unit_changes')->delete();
+
+        DB::table('sys_pm_tenants_accounts_trans')->insert(['payment_id' => self::PAYMENT, 'tenant_id' => 5, 'current_status_id' => 1, 'credit_amount' => 500, 'debit_amount' => 0]);
+        $this->assertStringContainsString('tenant ledger', $mover->refusals(self::PAYMENT)[0]);
+
+        DB::table('sys_pm_tenants_payments')->update(['current_status_id' => 1]);
+        $this->assertStringContainsString('old system', $mover->refusals(self::PAYMENT)[0]);
+    }
+
+    /** A move is saved whole or not at all. */
+    public function test_a_move_whose_allocation_fails_changes_nothing(): void {
+        $failing = Mockery::mock(PaymentAllocationService::class);
+        $failing->shouldReceive('allocatePaymentById')->andThrow(new \RuntimeException('GL journal failed'));
+        $mover = $this->mover($failing);
+        $before = [$this->books(), DB::table('cb_equity_statement_lines')->get()->toArray()];
+
+        try {
+            $mover->move(self::PAYMENT, 30, 20, 'Wrong unit', self::ACTOR);
+            $this->fail('The move went through.');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('GL journal failed', $e->getMessage());
+        }
+
+        $this->assertEquals($before, [$this->books(), DB::table('cb_equity_statement_lines')->get()->toArray()]);
+        $this->assertSame(0, DB::table('cb_payment_moves')->count());
+    }
+
+    /** The move page from a recall through to the record it leaves. */
+    public function test_the_screens_move_a_recalled_payment_end_to_end(): void {
+        $user = Mockery::mock(User::class)->makePartial();
+        $user->shouldReceive('isAbleTo')->andReturn(true);
+        $user->id = self::ACTOR;
+        $this->app->instance('laratrust', Mockery::mock()->shouldReceive('hasPermission')->andReturn(true)->getMock());
+        $this->withoutMiddleware([OneLogin::class, AccessChecker::class]);
+        $this->actingAs($user);
+        $this->mover();
+        $this->recalls->recall($this->pay(1), 'Wrong unit', self::ACTOR);
+        $choice = ['unit_id' => 30, 'lease_id' => 20, 'reason' => 'Posted to the wrong unit'];
+
+        $this->get(route('tenant.payments.recall', self::PAYMENT))->assertOk()->assertSee('Move to another unit');
+        $this->get(route('tenant.payments.move', self::PAYMENT))->assertOk()->assertSee('Confirm move')->assertSee('A receipt was already emailed to Test Tenant');
+        $this->post(route('tenant.payments.move.store', self::PAYMENT), ['reason' => 'No unit'])->assertSessionHasErrors(['unit_id', 'lease_id']);
+        $this->post(route('tenant.payments.move.store', self::PAYMENT), $choice)
+            ->assertRedirect(route('tenant.payments.move', self::PAYMENT))
+            ->assertSessionHas('success', 'Payment moved to TEST-B2. Reference PMV-000001. KES 7,000.00 put on invoices, KES 5,000.00 free.');
+        $this->get(route('tenant.payments.move', self::PAYMENT))->assertOk()->assertSee('PMV-000001')->assertSee('This payment is on invoices')->assertDontSee('Confirm move');
+        $this->post(route('tenant.payments.move.store', self::PAYMENT), $choice)->assertSessionHas('error', 'This payment is on invoices. Recall it first.');
+    }
+
+    /** A move is refused with this reason and leaves everything as it was. */
+    private function assertMoveRefused(PaymentMoveService $mover, int $unitId, int $leaseId, string $reason): void {
+        $before = $this->books();
+
+        try {
+            $mover->move(self::PAYMENT, $unitId, $leaseId, 'Should not happen', self::ACTOR);
+            $this->fail('The move was allowed');
+        } catch (PaymentReversalException $e) {
+            $this->assertStringContainsStringIgnoringCase($reason, $e->getMessage());
+        }
+
+        $this->assertEquals($before, $this->books());
+        $this->assertSame(0, DB::table('cb_payment_moves')->count());
+    }
+
+    /**
+     * A second unit with its own tenant, landlord and unpaid invoices, and the move that pays them through the real
+     * allocation. Only the Postgres invoice list and the lease lookup are replaced.
+     */
+    private function mover(?PaymentAllocationService $allocation = null): PaymentMoveService {
+        Schema::create('sys_pm_movement_requests', function (Blueprint $table) {
+            $table->integer('new_lease_id');
+            $table->string('reference_number')->nullable();
+        });
+        DB::table('sys_pm_units')->insert(['id' => 30, 'unit_code' => 'TEST-B2']);
+        DB::table('sys_pm_clients')->insert(['id' => 50, 'names' => 'Right Tenant']);
+        DB::table('sys_pm_lease_agreements')->insert([['id' => 4, 'unit_id' => 3], ['id' => 20, 'unit_id' => 30]]);
+        $right = ['tenant_id' => 50, 'client_id' => 70, 'property_id' => 22, 'unit_id' => 30, 'lease_id' => 20];
+        $this->invoice(11, 3000, $right);
+        $this->invoice(12, 4000, $right);
+
+        $allocation ??= new class extends PaymentAllocationService {
+            /** The invoice list without the Postgres ordering. */
+            protected function getUnsettledInvoices(int $leaseId, int $debtorTypeId = 2): Collection {
+                return DB::table('sys_pm_debtors_invoices')->where('lease_id', $leaseId)->where('current_balance', '>', 0)->orderBy('id')->get();
+            }
+        };
+        $payments = Mockery::mock(BankStatementPaymentService::class, [$allocation])->makePartial();
+        $payments->shouldReceive('context')->with(20)->andReturn($right + ['sla_id' => 1]);
+        $this->app->instance(PaymentAllocationService::class, $allocation);
+        $this->app->instance(BankStatementPaymentService::class, $payments);
+
+        return app(PaymentMoveService::class);
     }
 
     /** The recall is refused with this reason and leaves the invoice, payment, ledger and GL as they were. */
@@ -642,6 +799,7 @@ class PaymentRecallTest extends TestCase
         $columns('cb_tenant_exit_settlements', ['exit_id', 'current_status_id']);
         $columns('unit_changes', ['payment_id'], ['state']);
         $columns('cb_bank_statement_uploads', [], ['bank']);
-        $columns('cb_equity_statement_lines', ['upload_id', 'payment_id'], ['match_status', 'match_note', 'receipt_status'], [], ['updated_at']);
+        $columns('cb_equity_statement_lines', ['upload_id', 'payment_id', 'unit_id', 'lease_id', 'tenant_id', 'property_id'], ['unit_code', 'match_status', 'match_note', 'receipt_status'], [], ['updated_at']);
+        $columns('sys_pm_lease_agreements', ['unit_id']);
     }
 }

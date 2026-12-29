@@ -29,6 +29,7 @@
                         </table>
                     </div>
                     <a class="btn btn-primary" href="{{ route('payment.allocations.page', ['payment' => $records->first()->payment_id]) }}">Allocate now</a>
+                    <a class="btn btn-outline-primary" href="{{ route('tenant.payments.move', $records->first()->payment_id) }}">Move to another unit</a>
                 </div>
             </section>
         @else

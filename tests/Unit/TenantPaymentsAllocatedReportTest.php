@@ -4,9 +4,13 @@ namespace Tests\Unit;
 
 use App\Exports\TenantPaymentsAllocatedExport;
 use App\Http\Controllers\TenantPaymentsController;
+use App\Models\User;
+use App\Services\PaymentMoveService;
+use App\Services\PaymentRecallService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Maatwebsite\Excel\Facades\Excel;
+use Mockery;
 use Tests\TestCase;
 
 class TenantPaymentsAllocatedReportTest extends TestCase
@@ -114,5 +118,37 @@ class TenantPaymentsAllocatedReportTest extends TestCase
 
             return true;
         });
+    }
+
+    /** The page offers a move on a payment with nothing on an invoice, and the record of one already made. */
+    public function test_a_free_payment_is_offered_a_move_and_a_moved_one_keeps_its_record(): void {
+        DB::table('sys_pm_tenants_payments')->where('id', 2)->update(['property_id' => 1]);
+        DB::table('sys_pm_tenants_payments_invoices')->where('payment_id', 2)->delete();
+        // A global role, so the signed in user sees every property
+        $prefix = DB::getTablePrefix();
+        DB::statement("CREATE TABLE {$prefix}cb_roles (id integer PRIMARY KEY, is_global integer)");
+        DB::statement("CREATE TABLE {$prefix}cb_role_user (role_id integer, user_id integer)");
+        DB::table('cb_roles')->insert(['id' => 1, 'is_global' => 1]);
+        DB::table('cb_role_user')->insert(['role_id' => 1, 'user_id' => 1]);
+        $user = Mockery::mock(User::class)->makePartial();
+        $user->shouldReceive('isAbleTo')->andReturn(true);
+        $user->id = 1;
+        $this->actingAs($user);
+        $recalls = Mockery::mock(PaymentRecallService::class);
+        $recalls->shouldReceive('refusals')->andReturn([]);
+        $moves = Mockery::mock(PaymentMoveService::class);
+        $moves->shouldReceive('installed')->andReturn(true);
+        $moves->shouldReceive('movedPayments')->andReturn(collect([1]));
+        // Only the payment with nothing on an invoice is asked about
+        $moves->shouldReceive('refusals')->once()->with(2)->andReturn([]);
+        $this->app->instance(PaymentRecallService::class, $recalls);
+        $this->app->instance(PaymentMoveService::class, $moves);
+
+        $filters = ['property_id' => 1, 'date_from' => '2026-11-01', 'date_to' => '2026-11-30'];
+        $payments = app(TenantPaymentsController::class)->searchAllocatedPayments(Request::create('/ajax/payments/allocated/search', 'POST', $filters))->getData(true)['payments'];
+
+        $this->assertSame([null, null, route('tenant.payments.move', 2)], array_column($payments, 'move_url'));
+        $this->assertSame([null, route('tenant.payments.move', 1), null], array_column($payments, 'moved_url'));
+        $this->assertSame([null, route('tenant.payments.recall', 1), null], array_column($payments, 'recall_url'));
     }
 }

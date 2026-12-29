@@ -203,9 +203,15 @@
                     data: 'recall_url',
                     orderable: false,
                     searchable: false,
-                    render: (url, type, row) => url
-                        ? $('<a class="btn btn-outline-danger btn-sm">Recall</a>').attr('href', url).prop('outerHTML')
-                        : (row.recall_note ? $('<span class="small text-muted d-inline-block" style="min-width:16rem;">').text(row.recall_note).prop('outerHTML') : '')
+                    render: (url, type, row) => {
+                        const link = (href, label, style) => $('<a class="btn btn-sm me-1"></a>').addClass(style).attr('href', href).text(label).prop('outerHTML');
+                        const note = row.recall_note || row.move_note;
+
+                        return (url ? link(url, 'Recall', 'btn-outline-danger') : '')
+                            + (row.move_url ? link(row.move_url, 'Move to unit', 'btn-outline-primary') : '')
+                            + (row.moved_url ? link(row.moved_url, 'Moved', 'btn-link') : '')
+                            + (note ? $('<span class="small text-muted d-inline-block" style="min-width:16rem;">').text(note).prop('outerHTML') : '');
+                    }
                 }
                 @endpermission
             ],

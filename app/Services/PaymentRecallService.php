@@ -469,7 +469,7 @@ class PaymentRecallService
      *
      * @param object $payment
      */
-    private function bankTable(object $payment): ?string {
+    public function bankTable(object $payment): ?string {
         $bank = empty($payment->extract_id) ? null : DB::table('cb_bank_statement_uploads')->where('id', $payment->extract_id)->value('bank');
 
         return $bank ? BankStatementBanks::get($bank)['table'] : null;
@@ -492,7 +492,7 @@ class PaymentRecallService
      *
      * @param object $payment
      */
-    private function receiptStatus(object $payment): ?string {
+    public function receiptStatus(object $payment): ?string {
         $table = $this->bankTable($payment);
 
         return $table ? DB::table($table)->where('payment_id', $payment->id)->value('receipt_status') : null;
