@@ -96,7 +96,7 @@ class PaymentsAllocationController extends Controller
     {
         try {
             $request->validate([
-                'lease_id' => 'required|integer|exists:sys_pm_lease_agreements_27_repeat,id'
+                'lease_id' => 'required|integer|exists:sys_pm_lease_agreements,id'
             ]);
 
             $results = $this->allocationService->processPayments(null, null, $request->lease_id);

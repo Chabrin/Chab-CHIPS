@@ -974,15 +974,14 @@ class ClientReturnsController extends Controller
                 $totalInvoices += $this->countApprovedInvoices($monthStart, $pid);
             }
 
-            if ($totalInvoices == 0) {
+            // One property goes on without invoices this month: late money may be waiting, or its draft has to be cleared
+            if ($totalInvoices == 0 && !$requestedPropertyId) {
                 DB::rollBack();
-                return response()->json([
-                    'success' => false,
-                    'message' => $requestedPropertyId
-                        ? 'No  invoices found for this property in the selected period.'
-                        : 'No  invoices found for the selected period.'
-                ], 422);
+                return response()->json(['success' => false, 'message' => 'No  invoices found for the selected period.'], 422);
             }
+            // A draft carrying invoice lines must be rebuilt even when nothing is left to put on it (its invoice was voided)
+            $hadInvoiceDraft = $requestedPropertyId && DB::table('cb_returns_clients')->where('property_id', $requestedPropertyId)
+                ->where('return_period', (int) $returnPeriod)->whereNotNull('invoice_id')->exists();
 
             Log::info("=== RETURN GENERATION START ===", [
                 'returns_month'    => $returnsMonth,
@@ -1099,11 +1098,13 @@ class ClientReturnsController extends Controller
                 ]);
             }
 
-            if ($rentInserted == 0) {
+            if ($rentInserted == 0 && !$hadInvoiceDraft) {
                 DB::rollBack();
                 return response()->json([
                     'success' => false,
-                    'message' => 'No returns generated. All returns may already be approved.'
+                    'message' => $totalInvoices == 0
+                        ? 'No  invoices found for this property in the selected period.'
+                        : 'No returns generated. All returns may already be approved.'
                 ], 422);
             }
 
@@ -1152,6 +1153,10 @@ class ClientReturnsController extends Controller
 
             $message = "Client returns generated successfully{$propLabel}: {$summaryCount} MAINRETURN(s)";
             $message .= " ({$rentInserted} rent + {$advancesInserted} advance + {$recoveriesInserted} recovery + {$collectionsInserted} collection lines). They are drafts: forward them to the manager from the Returns List.";
+            if ($rentInserted == 0) {
+                $message = "No invoice is left to return for this month, so the old draft was cleared{$propLabel}."
+                    . ($summaryCount ? ' A draft with only its deductions remains.' : '');
+            }
 
             return response()->json([
                 'success'            => true,
@@ -1268,6 +1273,10 @@ class ClientReturnsController extends Controller
     {
         if (count($returnIds) === 1) {
             return route('returns.details', encrypt($returnIds[0]));
+        }
+        // Nothing left after a draft was cleared: the month's list, not an empty selection
+        if (!$returnIds) {
+            return route('returns.batches.index', ['year' => $year, 'month' => $month]);
         }
 
         $generation = (string) \Illuminate\Support\Str::uuid();

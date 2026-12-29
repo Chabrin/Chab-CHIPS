@@ -300,6 +300,63 @@ class UnitChangesPostgresTest extends TestCase
         $this->assertEquals(11000, DB::table('sys_pm_tenants_accounts_trans')->sole()->debit_amount);
     }
 
+    /**
+     * Lease 2 starts the month after the one billed and only its deposit was billed; lease 3 has the same start date but
+     * its tenant already paid rent for an earlier month, so the date was moved and the tenancy goes on.
+     */
+    private function leasesStartingAfter(\Carbon\CarbonInterface $month): void
+    {
+        foreach ([2 => 21, 3 => 22] as $id => $owner) {
+            $this->occupy($id, $owner);
+            DB::table('sys_pm_lease_agreements')->where('id', $id)->update(['date_start' => $month->copy()->addMonthNoOverflow()->startOfMonth()->toDateString(), 'service_charges_amount' => 500]);
+        }
+        foreach ([2 => 12, 3 => 10] as $id => $item) {
+            DB::table('sys_pm_debtors_invoices')->insert(['client_id' => $id === 2 ? 21 : 22, 'property_id' => $id, 'unit_id' => $id, 'tenant_id' => $id, 'lease_id' => $id,
+                'item_type_id' => $item, 'total_amount' => 700, 'current_balance' => 0, 'returns_period' => $month->copy()->subMonthNoOverflow()->startOfMonth()->toDateString(),
+                'debtor_type_id' => 2, 'current_status_id' => 9]);
+        }
+    }
+
+    public function test_monthly_batch_does_not_bill_a_lease_before_it_starts(): void
+    {
+        $this->actingAs($this->user(6));
+        $month = now('Africa/Nairobi')->startOfMonth()->addMonthNoOverflow();
+        $this->leasesStartingAfter($month);
+        $billed = fn (\Carbon\CarbonInterface $m) => DB::table('sys_pm_debtors_invoices')->whereDate('returns_period', $m->toDateString())
+            ->orderBy('lease_id')->orderBy('item_type_id')->get()->map(fn ($i) => [(int) $i->lease_id, (int) $i->item_type_id])->all();
+        $run = function (\Carbon\CarbonInterface $m) {
+            $response = app(\App\Http\Controllers\InvoicingController::class)->processGenerateInvoices(Request::create('/', 'POST', ['billing_month' => $m->format('Y-m')]));
+            $this->assertTrue($response->getData()->success, $response->getContent());
+        };
+        $run($month);
+        $this->assertSame([[1, 10], [3, 10], [3, 11]], $billed($month));
+
+        $next = $month->copy()->addMonthNoOverflow();
+        $run($next);
+        $this->assertSame([[1, 10], [2, 10], [2, 11], [3, 10], [3, 11]], $billed($next), 'the lease is billed from the month it starts');
+    }
+
+    public function test_rent_invoicing_page_bills_the_same_leases_as_the_monthly_batch(): void
+    {
+        (require database_path('migrations/2026_09_04_000001_create_temp_generated_invoices_table.php'))->up();
+        $this->actingAs($this->user(1));
+        $month = now('Africa/Nairobi')->startOfMonth()->addMonthNoOverflow();
+        $this->leasesStartingAfter($month);
+        DB::table('sys_pm_properties')->update(['active' => true]);
+        $none = 'No active leases with rent found for this selection.';
+        $stage = fn (int $property) => app(\App\Http\Controllers\RentInvoicingController::class)->generate(Request::create('/', 'POST', [
+            'property_id' => $property, 'billing_month' => $month->format('Y-m'), 'due_date' => $month->toDateString(), 'scope' => 'all', 'date_mode' => 'full_month']))->getData(true);
+        $this->assertSame($none, $stage(2)['message'], 'the lease has not started');
+        $this->assertSame(1, $stage(3)['staged'] ?? null);
+
+        // The tenancy of unit 1 stays on file although the unit was given to a caretaker
+        $this->assertSame(1, $stage(1)['staged'] ?? null);
+        DB::table('temp_generated_invoices')->where('property_id', 1)->delete();
+        DB::table('unit_changes')->insert(['kind' => 'status', 'version' => 1, 'steps' => '[]', 'direct' => true, 'creator_id' => 6, 'property_id' => 1, 'unit_id' => 1,
+            'state' => 'completed', 'step' => 0, 'revision' => 0, 'effective_on' => $this->today, 'details' => json_encode(['type' => 3])]);
+        $this->assertSame($none, $stage(1)['message'], 'a caretaker unit pays no rent');
+    }
+
     public function test_registered_schedule_applies_only_due_changes_once(): void
     {
         $tomorrow=now('Africa/Nairobi')->addDay()->setTime(10,5);
