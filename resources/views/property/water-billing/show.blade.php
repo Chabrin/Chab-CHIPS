@@ -83,7 +83,7 @@
                 <div class="wb-settings-layout">
                     <fieldset class="m-0 p-0 border-0" style="min-width:0">
                         <legend class="wb-label">How is water billed at this property?</legend>
-                        @php($methodDescriptions=['previous'=>"Usually covers water from two months back, including payments for recent or older bills. Partial payments count; unpaid balances carry forward.",'current'=>"Pay last month's water bill in full, even if tenants have not paid yet.",'fixed'=>"Set the monthly amount for each unit once. Pay the landlord that amount every month, whether tenants have paid or not.",'disabled'=>'Water billing is handled outside the system. CHIPS does not create new water invoices.'])
+                        @php($methodDescriptions=['previous'=>"Pay for water from two months back. Payments for older bills count as water arrears. Partial payments count; last month's water waits until the next return.",'current'=>"Pay last month's water bill in full, even if tenants have not paid yet.",'fixed'=>"Set the monthly amount for each unit once. Pay the landlord that amount every month, whether tenants have paid or not.",'disabled'=>'Water billing is handled outside the system. CHIPS does not create new water invoices.'])
                         <div class="wb-methods">
                             @foreach($modeLabels as $value=>$label)
                                 <label class="wb-method"><input type="radio" name="mode" value="{{ $value }}" required @checked($selectedMode===$value)><span><span class="wb-method-name">{{ $label }}</span><span class="wb-method-desc">{{ $methodDescriptions[$value] }}</span></span></label>
@@ -172,9 +172,9 @@ document.addEventListener('DOMContentLoaded',()=>{
             const fixed=mode==='fixed';
             document.getElementById('water-fixed-rates').hidden=!fixed;
             const [y,m]=(start.value||'{{ $month }}').split('-').map(Number);
-            const invoice=format(new Date(y,m-1,1)), previous=format(new Date(y,m-2,1));
+            const invoice=format(new Date(y,m-1,1)), previous=format(new Date(y,m-2,1)), twoBack=format(new Date(y,m-3,1));
             const descriptions={
-                previous:`Water bills are issued at month-end or early the following month, allowing time for payment. If a tenant owes KES 1,000 and pays KES 600, include KES 600 in the return. The remaining KES 400 stays unpaid. Do not include the same payment twice.`,
+                previous:`In the ${invoice} return, ${twoBack} water is the normal bill. Payments for older water bills count as water arrears. Payments for ${previous} water wait until the next return. If a tenant owes KES 1,000 and pays KES 600, include KES 600 in the return. The remaining KES 400 stays unpaid. Do not include the same payment twice.`,
                 current:`In ${invoice}, enter the water bills for ${previous}. Include the full bill in the ${invoice} return, even if the tenant has paid nothing.`,
                 fixed:`Enter or upload each unit's monthly water amount once. From ${invoice}, CHIPS creates water invoices every month. The landlord receives the full monthly amount even if the tenant has not paid.`,
                 disabled:'CHIPS will not create new water bills under this method. Existing invoices are not cancelled.'

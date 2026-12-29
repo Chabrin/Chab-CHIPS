@@ -80,13 +80,23 @@ trait ReturnsRentLinesTrait
         $waterCollected = "LEAST(i.total_amount, GREATEST(COALESCE((SELECT SUM(a.amount_allocated)
             FROM sys_pm_tenants_payments_invoices a WHERE a.invoice_id = i.id
             AND COALESCE(a.trans_date_time, a.date_time)::date < ({$month} + INTERVAL '1 month')::date), 0), 0))";
+        $waterAdvance = $this->managedWaterAdvanceSql();
+        // Collection-based water is released only from two consumption months back or older.
+        // Keep earlier payments on newer bills until their eligible return, using the recorded water period.
+        return "CASE WHEN {$waterAdvance} THEN i.total_amount
+            WHEN i.water_bill_period::date < ({$month} - INTERVAL '1 month')::date THEN {$waterCollected}
+            ELSE 0 END";
+    }
+
+    private function managedWaterAdvanceSql(): string
+    {
         // Old fixed invoices may have a full-collection snapshot. Apply the corrected advance rule without rewriting history.
         $waterAdvance = "(i.water_payment_rule = 'advance')";
         if (\Illuminate\Support\Facades\Schema::hasTable('property_water_billing_policies')) {
             $waterAdvance = "({$waterAdvance} OR EXISTS (SELECT 1 FROM property_water_billing_policies wp
                 WHERE wp.id = i.water_policy_id AND wp.mode = 'fixed'))";
         }
-        return "CASE WHEN {$waterAdvance} THEN i.total_amount ELSE {$waterCollected} END";
+        return $waterAdvance;
     }
 
     /**
@@ -297,8 +307,16 @@ trait ReturnsRentLinesTrait
             array_push($bindings, ...$onlyCodes);
         }
 
-        // A mini return is late money by definition, including collections for the current invoice month.
-        $waterArrears = $isMini ? $managedWater : "({$managedWater} AND i.returns_period::date < {$month})";
+        // Scenario 1: the normal water month is exactly two months before the return.
+        // Classify by consumption month, not the invoice date or whether this is a main or mini return.
+        // Preserve existing advance/fixed classifications.
+        $waterArrears = 'FALSE';
+        if ($hasWaterPolicy) {
+            $waterAdvance = $this->managedWaterAdvanceSql();
+            $advanceArrears = $isMini ? 'TRUE' : "i.returns_period::date < {$month}";
+            $waterArrears = "({$managedWater} AND CASE WHEN {$waterAdvance} THEN {$advanceArrears}
+                ELSE i.water_bill_period::date < ({$month} - INTERVAL '2 months')::date END)";
+        }
         $waterNarration = $hasWaterPolicy
             ? "WHEN {$managedWater} THEN 'Water Bill' || CASE WHEN {$waterArrears} THEN ' Arrears' ELSE '' END || ' for ' || TRIM(TO_CHAR(COALESCE(i.water_bill_period, i.returns_period)::date, 'FMMonth YYYY')) || ' (invoiced ' || TRIM(TO_CHAR(i.returns_period::date, 'FMMonth YYYY')) || ')'"
             : '';
@@ -390,8 +408,9 @@ trait ReturnsRentLinesTrait
         $itemName = "COALESCE(it.item_name, NULLIF(i.return_type_id, ''), split_part(i.narration, ' FOR ', 1))";
         $hasWaterPolicy = \Illuminate\Support\Facades\Schema::hasColumn('sys_pm_debtors_invoices', 'water_payment_rule');
         if ($hasWaterPolicy) $itemName = "(CASE WHEN i.water_payment_rule IS NOT NULL THEN 'Water Bill' ELSE {$itemName} END)";
-        // An older water invoice with new collections can be the property's only eligible invoice.
-        $waterEligible = $hasWaterPolicy ? " OR (i.water_payment_rule IS NOT NULL AND i.returns_period::date < {$month}
+        // Managed water is counted only when there is money eligible to pass on.
+        $unmanagedOnly = $hasWaterPolicy ? ' AND i.water_payment_rule IS NULL' : '';
+        $waterEligible = $hasWaterPolicy ? " OR (i.water_payment_rule IS NOT NULL AND i.returns_period::date <= {$month}
             AND ({$this->managedWaterOwedSql($month)}) > COALESCE((SELECT SUM(pl.net_amount) FROM cb_returns_clients pl
                 WHERE pl.invoice_id = i.id AND pl.dr_cr = 'CR'
                 AND (pl.return_period <> TO_CHAR({$month}, 'YYYYMM')::integer
@@ -410,7 +429,7 @@ trait ReturnsRentLinesTrait
         return DB::selectOne("
             SELECT COUNT(*) as cnt FROM sys_pm_debtors_invoices i
             LEFT JOIN sys_set_invoiceable_items it ON it.id = i.item_type_id
-            WHERE ((i.returns_period::date = ?::date AND NOT {$historicalRent}){$historicalEligible}{$waterEligible})
+            WHERE ((i.returns_period::date = ?::date AND NOT {$historicalRent}{$unmanagedOnly}){$historicalEligible}{$waterEligible})
               AND {$eligiblePeriod}
               AND i.current_status_id IN (" . InvoiceBillingService::RETURNABLE_STATUSES . ")
               AND i.debtor_type_id = '2'

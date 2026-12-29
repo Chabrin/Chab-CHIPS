@@ -93,9 +93,9 @@ class WaterBillingInvoicingTest extends TestCase
         $id=$this->policy(1,'previous','fully_collected');
         $service=app(WaterBillingService::class);
         $invoice=$service->post(Property::findOrFail(1),1,'2026-12-01','2026-12-10',1500,$id);
-        $this->assertSame('2026-11-01',$invoice->water_bill_period);
+        $this->assertSame('2026-10-01',$invoice->water_bill_period);
         $this->assertSame('2026-12-01',$invoice->returns_period);
-        $this->assertSame('Water Bill FOR November 2026',$invoice->narration);
+        $this->assertSame('Water Bill FOR October 2026',$invoice->narration);
         $this->assertEquals(1500,$invoice->total_amount);
         $this->assertEquals(1500,$invoice->current_balance);
         $this->assertEquals(0,$invoice->comm_ammount);
@@ -138,7 +138,7 @@ class WaterBillingInvoicingTest extends TestCase
         $id=$this->policy(1,'previous','fully_collected');
         DB::table('sys_pm_debtors_invoices')->insert([
             'property_id'=>1,'unit_id'=>1,'tenant_id'=>1,'returns_period'=>'2026-12-01',
-            'narration'=>'WATER BILL FOR November 2026','total_amount'=>1500,
+            'narration'=>'WATER BILL FOR October 2026','total_amount'=>1500,
         ]);
         try {
             app(WaterBillingService::class)->post(Property::findOrFail(1),1,'2026-12-01','2026-12-10',1500,$id);
@@ -185,9 +185,9 @@ class WaterBillingInvoicingTest extends TestCase
             $sheet=$book->getActiveSheet();
             $this->assertEquals(1,$sheet->getCell('B1')->getValue());
             $this->assertSame('2026-12',$sheet->getCell('D1')->getValue());
-            $this->assertSame('2026-11-01',$sheet->getCell('H1')->getValue());
+            $this->assertSame('2026-10-01',$sheet->getCell('H1')->getValue());
             $this->assertEquals('Example Landlord',$sheet->getCell('B4')->getValue());
-            $this->assertSame('November 2026',$sheet->getCell('B5')->getValue());
+            $this->assertSame('October 2026',$sheet->getCell('B5')->getValue());
             $this->assertSame('December 2026',$sheet->getCell('B6')->getValue());
             $this->assertSame('P1-A',$sheet->getCell('A9')->getValue());
             $this->assertSame('Tenant One',$sheet->getCell('B9')->getValue());
@@ -196,11 +196,25 @@ class WaterBillingInvoicingTest extends TestCase
             $this->assertSame('Tenant Two',$sheet->getCell('B10')->getValue());
             $this->assertEquals(3,$sheet->getCell('D10')->getValue());
             $this->assertNull($sheet->getCell('C10')->getValue());
+            foreach (['A9','B9','C9','C10'] as $cell) {
+                $this->assertSame('thin',$sheet->getStyle($cell)->getBorders()->getBottom()->getBorderStyle());
+                $this->assertSame('thin',$sheet->getStyle($cell)->getBorders()->getRight()->getBorderStyle());
+            }
             $this->assertFalse($sheet->getColumnDimension('D')->getVisible());
             $this->assertFalse($sheet->getRowDimension(1)->getVisible());
             $this->assertTrue($sheet->getProtection()->getSheet());
             $this->assertSame('unprotected',$sheet->getStyle('C9')->getProtection()->getLocked());
             $sheet->setCellValue('C9',1350);
+            // An old scenario-1 template labelled November must not be posted as October.
+            $sheet->setCellValue('H1','2026-11-01');
+            (new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($book))->save($path);
+            $stale=new \Illuminate\Http\UploadedFile($path,'old-water.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',null,true);
+            $request=\Illuminate\Http\Request::create('/','POST',['month'=>'2026-12'],[],['file'=>$stale]);
+            $request->setUserResolver(fn()=>$actor);
+            $controller->preview($request,1);
+            $this->assertStringContainsString('Download a fresh template',session('errors')->first('file'));
+            $this->assertSame(0,DebtorInvoice::count());
+            $sheet->setCellValue('H1','2026-10-01');
             (new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($book))->save($path);
             $upload=new \Illuminate\Http\UploadedFile($path,'water.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',null,true);
             $request=\Illuminate\Http\Request::create('/','POST',['month'=>'2026-12'],[],['file'=>$upload]);
@@ -215,6 +229,24 @@ class WaterBillingInvoicingTest extends TestCase
         } finally { @unlink($path); }
     }
 
+    public function test_scenario_two_template_still_uses_one_month_back(): void {
+        $this->policy(1,'current','advance');
+        DB::table('sys_pm_clients')->insert([['id'=>1,'names'=>'Tenant One'],['id'=>10,'names'=>'Example Landlord']]);
+        $request=\Illuminate\Http\Request::create('/','GET',['month'=>'2026-12']);
+        $request->setUserResolver(fn()=>new class {public int $id=7; public function isAbleTo($permission){return true;}});
+        $response=app(\App\Http\Controllers\WaterBillingController::class)->template($request,1);
+        ob_start(); $response->sendContent(); $xlsx=ob_get_clean();
+        $path=tempnam(sys_get_temp_dir(),'water-advance');
+        try {
+            file_put_contents($path,$xlsx);
+            $sheet=\PhpOffice\PhpSpreadsheet\IOFactory::createReader('Xlsx')->load($path)->getActiveSheet();
+            $this->assertSame('November 2026',$sheet->getCell('B5')->getValue());
+            $this->assertSame('December 2026',$sheet->getCell('B6')->getValue());
+            $this->assertSame('2026-11-01',$sheet->getCell('H1')->getValue());
+            $this->assertSame('thin',$sheet->getStyle('C9')->getBorders()->getBottom()->getBorderStyle());
+        } finally { @unlink($path); }
+    }
+
     public function test_template_redirects_with_explanation_instead_of_downloading_empty_sheet(): void {
         $this->policy(2,'previous','fully_collected');
         DB::table('sys_pm_lease_agreements')->where('id',2)->update(['date_start'=>'2026-12-01']);
@@ -222,7 +254,7 @@ class WaterBillingInvoicingTest extends TestCase
         $request->setUserResolver(fn()=>new class {public function isAbleTo($permission){return true;}});
         $response=app(\App\Http\Controllers\WaterBillingController::class)->template($request,2);
         $this->assertInstanceOf(\Illuminate\Http\RedirectResponse::class,$response);
-        $this->assertStringContainsString('No eligible tenancies were found for November 2026',session('errors')->first('file'));
+        $this->assertStringContainsString('No eligible tenancies were found for October 2026',session('errors')->first('file'));
     }
 
     public function test_monthly_run_skips_only_the_property_with_a_faulty_water_setup(): void {
@@ -300,6 +332,10 @@ class WaterBillingInvoicingTest extends TestCase
             $this->assertSame('P2-A',$sheet->getCell('A9')->getValue());
             $this->assertEquals(2,$sheet->getCell('D9')->getValue());
             $this->assertNull($sheet->getCell('C10')->getValue());
+            foreach (['A9','B9','C9','C10'] as $cell) {
+                $this->assertSame('thin',$sheet->getStyle($cell)->getBorders()->getBottom()->getBorderStyle());
+                $this->assertSame('thin',$sheet->getStyle($cell)->getBorders()->getRight()->getBorderStyle());
+            }
             $sheet->setCellValue('C9',750);
             (new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($book))->save($path);
             $upload=new \Illuminate\Http\UploadedFile($path,'fixed.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',null,true);
