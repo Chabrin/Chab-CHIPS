@@ -12,9 +12,9 @@ use Illuminate\Support\Facades\Schema;
  * A bonus HR asks for, for one staff member and one payroll month. A second person approves it; on approval it becomes a one-time item on
  * that month's payroll, so it is paid and taxed with the salary.
  *
- * Status: with_approver (waiting for approval), approved (on the month's payroll), rejected and cancelled. How the amount was set: fixed
- * (typed in), percent (a share of basic pay), review (the share set for the level of a finalised performance review) or gratuity (what is owed
- * on a contract that has gratuity terms).
+ * Status: with_approver (waiting for approval), approved (on the month's payroll), rejected and cancelled. How the amount was set is the key
+ * of a way (see BonusWay): fixed (typed in), percent (a share of basic pay), review (the share set for the level of a finalised performance
+ * review), gratuity (what is owed on a contract that has gratuity/service pay terms), or a way HR added.
  */
 class BonusRequest extends Model
 {
@@ -49,7 +49,7 @@ class BonusRequest extends Model
         self::BASIS_FIXED => 'A fixed amount',
         self::BASIS_PERCENT => 'A share of basic pay',
         self::BASIS_REVIEW => 'From a performance review',
-        self::BASIS_GRATUITY => 'Gratuity owed on the contract',
+        self::BASIS_GRATUITY => 'Gratuity/service pay owed on the contract',
     ];
 
     protected static function boot()
@@ -159,9 +159,20 @@ class BonusRequest extends Model
         return self::STATUS_COLOURS[$this->status] ?? 'secondary';
     }
 
+    /** How the amount was set, by the name of the way (HR can rename the ways on the Settings tab). */
     public function getBasisLabelAttribute(): string
     {
-        return self::BASIS_LABELS[$this->basis] ?? (string) $this->basis;
+        return BonusWay::labelOf($this->basis);
+    }
+
+    /** A short line under the name in the list: the share of basic pay, or what a way HR added set (a number of days, a set amount). */
+    public function getBasisDetailAttribute(): ?string
+    {
+        if ($this->percent !== null && $this->basis !== self::BASIS_FIXED) {
+            return rtrim(rtrim(number_format((float) $this->percent, 2, '.', ''), '0'), '.') . '% of basic';
+        }
+
+        return $this->basis_note && !isset(BonusWay::BUILT_IN[$this->basis]) ? $this->basis_note : null;
     }
 
     public function isWaiting(): bool

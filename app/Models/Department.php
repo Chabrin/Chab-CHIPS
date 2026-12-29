@@ -19,9 +19,22 @@ class Department extends Model
     protected $fillable = [
         'date_time',
         'department_name',
+        'head_staff_id',
+        'alternate_staff_id',
     ];
     public function positions()
 {
     return $this->hasMany(Position::class, 'department_id');
 }
+
+    /** The selected head of department (see DepartmentHeads for whether they can still act as one). */
+    public function head()
+    {
+        return $this->belongsTo(Staff::class, 'head_staff_id');
+    }
+
+    public function alternate()
+    {
+        return $this->belongsTo(Staff::class, 'alternate_staff_id');
+    }
 }

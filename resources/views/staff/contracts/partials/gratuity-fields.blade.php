@@ -1,5 +1,5 @@
 {{-- The contract's gratuity terms, as a block of the contract form: whether it earns one, how it is worked out and the rate. The rate starts at the
-     company default (changed on the Gratuity tab of Bonus Requests) and can be changed here for this contract alone. $contract: the contract being
+     company default (changed on the Gratuity/service pay tab of Bonus Requests) and can be changed here for this contract alone. $contract: the contract being
      edited (null when adding). Left out on a database that has not been given the gratuity columns yet. --}}
 @php
     $gratuityService = app(\App\Services\Gratuity\Gratuity::class);
@@ -21,7 +21,7 @@
         <input type="hidden" name="gratuity_enabled" value="0">
         <div class="form-check">
             <input class="form-check-input" type="checkbox" name="gratuity_enabled" id="gratuity_enabled" value="1" {{ $gratuityOn ? 'checked' : '' }}>
-            <label class="form-check-label" for="gratuity_enabled">This contract earns a gratuity</label>
+            <label class="form-check-label" for="gratuity_enabled">This contract earns gratuity/service pay</label>
         </div>
         <div class="row mt-2" id="gratuityFields" style="{{ $gratuityOn ? '' : 'display:none;' }}">
             <div class="col-md-8 mb-2">

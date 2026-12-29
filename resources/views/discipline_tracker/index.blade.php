@@ -24,9 +24,10 @@
                         <div class="alert alert-info d-flex align-items-start gap-2 mb-3" role="alert">
                             <span class="material-symbols-outlined">info</span>
                             <div>
-                                A newly created incident report starts as <strong>Pending</strong> and must be
+                                A new incident report that goes to HR starts as <strong>Pending</strong> and must be
                                 confirmed before its case can proceed to the next steps — that's why a Pending
-                                case's number and view action are disabled below.
+                                case's number and view action are disabled below. One that goes to the head of the
+                                employee's department opens straight away: the head registers it at step 2, and HR can read it.
                                 @permission('update_discipline_records')
                                     Confirm pending cases at
                                     <a href="{{ route('workflow.approvals.confirmations') }}">Maker-Checker Confirmations</a>.
@@ -44,6 +45,7 @@
                                         <th>Current Step</th>
                                         <th>Severity</th>
                                         <th>Status</th>
+                                        <th>Handled By</th>
                                         <th>Created By</th>
                                         <th>Date Created</th>
                                         <th>Action</th>
@@ -181,6 +183,13 @@ $(document).ready(function() {
                     return '-';
                 }
             },
+            {
+                data: 'handled_by',
+                render: function(data, type, row) {
+                    let who = row.handler ? `${data}<br><small class="text-muted">${$('<div>').text(row.handler).html()}</small>` : data;
+                    return row.escalated ? `${who}<br><span class="badge badge-light-warning">Escalated</span>` : who;
+                }
+            },
             { 
                 data: 'created_by',
                 render: (data) => data || '-'
@@ -233,7 +242,7 @@ $(document).ready(function() {
                 }
             }
         ],
-        order: [[8, 'desc']], // Sort by date created desc
+        order: [[9, 'desc']], // Sort by date created desc
         paging: true,
         info: true,
         lengthChange: true,

@@ -46,7 +46,7 @@ class FinalDues
         'leave_pay' => [ExitDuesLine::EARNING, 'Leave not taken', true],
         'notice_pay' => [ExitDuesLine::EARNING, 'Pay in lieu of notice', true],
         'severance' => [ExitDuesLine::EARNING, 'Severance pay', true],
-        'gratuity' => [ExitDuesLine::EARNING, 'Gratuity', false],
+        'gratuity' => [ExitDuesLine::EARNING, 'Gratuity/service pay', false],
         'other_earnings' => [ExitDuesLine::EARNING, 'Other amounts owed to them', false],
         'leave_advance' => [ExitDuesLine::DEDUCTION, 'Leave taken in advance', true],
         'notice_owed' => [ExitDuesLine::DEDUCTION, 'Notice not served', true],
@@ -231,7 +231,7 @@ class FinalDues
         // Gratuity: from the contract's own terms. Without any, HR can still fill it in by hand.
         $gratuity = $this->gratuity->forStaff((int) $exit->staff_id, $last ?? CarbonImmutable::today());
         if ($gratuity->isEmpty()) {
-            $lines['gratuity']['basis'] = 'The system has no figure: no contract has gratuity terms. Enter one if a gratuity is owed, with a description.';
+            $lines['gratuity']['basis'] = 'The system has no figure: no contract has gratuity/service pay terms. Enter one if gratuity/service pay is owed, with a description.';
         } else {
             $lines['gratuity'] = ['amount' => round((float) $gratuity->sum('owed'), 2), 'system' => true, 'basis' => $gratuity->pluck('text')->implode(' ') . ' It is paid with these dues; change the figure, with a reason, if it should be different.'];
         }

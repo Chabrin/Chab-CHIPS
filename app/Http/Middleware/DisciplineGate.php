@@ -13,7 +13,8 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Crypt;
 
 /**
- * One gate in front of every disciplinary action: may this person do it, and may it be done now. An action that is not listed here is refused,
+ * One gate in front of every disciplinary action: may this person do it (the head of department, HR, the investigator, the committee or the
+ * employee, depending on who handles the case), and may it be done now. An action that is not listed here is refused,
  * so a new one cannot be added without deciding who may use it.
  */
 class DisciplineGate
@@ -23,7 +24,7 @@ class DisciplineGate
         'index' => ['open', null], 'casesList' => ['open', null], 'createIncident' => ['open', null], 'storeIncident' => ['open', null],
         'show' => ['view', null], 'getTimeline' => ['view', null],
         'registerCase' => ['run', 'register'], 'assignInvestigator' => ['run', 'assign_investigator'],
-        'suspendPendingInvestigation' => ['run', 'suspend'], 'liftSuspension' => ['run', null],
+        'suspendPendingInvestigation' => ['hr_run', 'suspend'], 'liftSuspension' => ['hr_run', null],
         'uploadEvidence' => ['investigate', 'evidence'], 'addWitnessStatement' => ['investigate', 'witness'], 'addInvestigationNote' => ['investigate', 'note'],
         'saveInvestigationReport' => ['investigate', 'findings'],
         'issueShowCause' => ['run', 'show_cause'], 'requestDeadlineExtension' => ['accused', 'extension'], 'extendResponseDeadline' => ['run', 'extend'],
@@ -31,8 +32,9 @@ class DisciplineGate
         'submitEmployeeResponse' => ['respond', 'response'], 'recordNoResponse' => ['run', 'no_response'],
         'scheduleHearing' => ['run', 'schedule_hearing'], 'recordHearingMinutes' => ['hear', 'minutes'], 'approveHearingMinutes' => ['hear', 'approve_minutes'],
         'saveFinalOutcome' => ['run', 'outcome'], 'fileAppeal' => ['accused', 'appeal'], 'appealsIndex' => ['list_appeals', null], 'decideAppeal' => ['decide_appeal', 'decide_appeal'],
-        'startExit' => ['run', 'start_exit'], 'assignTraining' => ['run', 'training'], 'updateDisciplinaryHistory' => ['run', 'history'],
-        'closeCase' => ['run', 'close'], 'skipStep' => ['run', 'skip'],
+        'startExit' => ['hr_run', 'start_exit'], 'assignTraining' => ['run', 'training'], 'updateDisciplinaryHistory' => ['checker', 'history'],
+        'closeCase' => ['close', 'close'], 'skipStep' => ['run', 'skip'],
+        'escalateCase' => ['escalate', 'escalate'], 'takeOverCase' => ['take_over', 'take_over'],
         'showCauseLetter' => ['letters', null], 'hearingNotice' => ['letters', null], 'generateDecisionLetter' => ['letters', null], 'implementationLetter' => ['letters', null],
         'downloadDocument' => ['open', null], // the file decides which case it belongs to; checked in the action
     ];

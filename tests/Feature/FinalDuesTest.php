@@ -509,7 +509,7 @@ class FinalDuesTest extends TestCase
         $line = $this->line($dues, 'gratuity');
         $this->assertTrue($line->isManual());
         $this->assertNull($line->system_amount);
-        $this->assertStringContainsString('no contract has gratuity terms', $line->basis);
+        $this->assertStringContainsString('no contract has gratuity/service pay terms', $line->basis);
         // HR types the figure and says what it is
         $saved = $this->service()->saveLines($dues, $this->typed($dues, ['gratuity' => ['amount' => '25,000', 'note' => 'Agreed in the offer letter']]), self::HR);
         $this->assertEquals([25000.0, 'Agreed in the offer letter'], [(float) $this->line($saved, 'gratuity')->amount, $this->line($saved, 'gratuity')->note]);

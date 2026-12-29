@@ -1,7 +1,7 @@
 @extends('layouts.main')
 
 @section('content')
-@php use App\Models\BonusRequest; @endphp
+@php use App\Models\BonusRequest; use App\Models\BonusWay; @endphp
 <div class="page-body" style="padding-top:10px;">
     <div class="container-fluid">
 
@@ -27,7 +27,7 @@
                     <div class="card-body">
                         <ul class="nav nav-tabs mb-3">
                             <li class="nav-item"><a class="nav-link {{ $tab === 'requests' ? 'active' : '' }}" href="{{ route('bonus-requests.index') }}">Requests</a></li>
-                            <li class="nav-item"><a class="nav-link {{ $tab === 'gratuity' ? 'active' : '' }}" href="{{ route('bonus-requests.index', ['tab' => 'gratuity']) }}">Gratuity</a></li>
+                            <li class="nav-item"><a class="nav-link {{ $tab === 'gratuity' ? 'active' : '' }}" href="{{ route('bonus-requests.index', ['tab' => 'gratuity']) }}">Gratuity/service pay</a></li>
                             <li class="nav-item"><a class="nav-link {{ $tab === 'settings' ? 'active' : '' }}" href="{{ route('bonus-requests.index', ['tab' => 'settings']) }}">Settings</a></li>
                         </ul>
 
@@ -63,7 +63,7 @@
                                             <td>{{ $row->created_at?->format('d M Y') }}</td>
                                             <td>{{ $row->staff?->full_names }}<div class="small text-muted">{{ $row->staff?->staff_number }}</div></td>
                                             <td>{{ $row->payroll_month?->format('M Y') }}<div class="small text-muted">{{ $row->element?->element_name }}</div></td>
-                                            <td>{{ $row->basis_label }}@if($row->basis !== BonusRequest::BASIS_FIXED)<div class="small text-muted">{{ rtrim(rtrim(number_format((float) $row->percent, 2, '.', ''), '0'), '.') }}% of basic</div>@endif</td>
+                                            <td>{{ $row->basis_label }}@if($row->basis_detail)<div class="small text-muted">{{ $row->basis_detail }}</div>@endif</td>
                                             <td class="text-end">{{ number_format((float) $row->amount, 2) }}</td>
                                             <td><span class="badge bg-{{ $row->status_colour }}">{{ $row->status_label }}</span></td>
                                             <td class="text-end"><a class="btn btn-outline-primary btn-sm" href="{{ route('bonus-requests.show', $row->token) }}">Open</a></td>
@@ -75,7 +75,7 @@
                             @endif
 
                         @elseif($tab === 'gratuity')
-                            <p class="text-muted small">Gratuity is a term of the contract: switch it on, and set the rate, on the contract form. It is earned as the contract runs. It is paid at the end of the contract by asking for it as a bonus ("Gratuity owed on the contract"), or it is filled in on the final dues when the person leaves. What has already been asked for or paid is never counted twice.</p>
+                            <p class="text-muted small">Gratuity/service pay is a term of the contract: switch it on, and set the rate, on the contract form. It is earned as the contract runs. It is paid at the end of the contract by asking for it as a bonus ("Gratuity/service pay owed on the contract"), or it is filled in on the final dues when the person leaves. What has already been asked for or paid is never counted twice.</p>
 
                             <form method="POST" action="{{ route('bonus-requests.gratuity-defaults') }}" id="gratuityDefaultsForm" class="mb-4" style="max-width:640px;">
                                 @csrf
@@ -101,9 +101,9 @@
                                 @unless($canManage)<small class="text-muted d-block mt-2">You can see these but not change them.</small>@endunless
                             </form>
 
-                            <h6>Staff who earn gratuity on a current contract</h6>
+                            <h6>Staff who earn gratuity/service pay on a current contract</h6>
                             @if($gratuityRows->isEmpty())
-                                <p class="text-muted mb-0" id="noGratuity">No current contract has gratuity yet. Switch it on in the contract form.</p>
+                                <p class="text-muted mb-0" id="noGratuity">No current contract has gratuity/service pay yet. Switch it on in the contract form.</p>
                             @else
                             <div class="table-responsive">
                                 <table class="table table-sm align-middle" id="gratuityTable">
@@ -126,6 +126,104 @@
                             @endif
 
                         @else
+                            {{-- The ways to set the amount: the choices under "How is the amount set?" on the bonus form --}}
+                            <div id="waysSection" class="mb-4">
+                                <h6>Ways to set the amount</h6>
+                                <p class="text-muted small">These are the choices under "How is the amount set?" when a bonus is asked for. Rename them, hide the ones you do not use, put them in the order you want, or add your own. A way you add has its figure set here once (an amount, a share of basic pay or a number of days of basic pay), so whoever asks for the bonus only picks it. The built-in ways can be renamed and hidden but not deleted, and the performance level shares and the limit below still apply to them.</p>
+                                @if(!$waysReady)
+                                    <div class="alert alert-warning py-2" id="waysNotReady">The list of ways is not available yet: the latest database update has not been run on this system.</div>
+                                @else
+                                    <form method="POST" action="{{ route('bonus-requests.ways.save') }}" id="waysForm">
+                                        @csrf
+                                        {{-- Pressing Enter in a box saves the list, never deletes a way --}}
+                                        <button type="submit" class="visually-hidden" tabindex="-1" aria-hidden="true">Save</button>
+                                        <fieldset {{ $canManage ? '' : 'disabled' }}>
+                                            <div class="table-responsive">
+                                                <table class="table table-sm align-middle" id="waysTable">
+                                                    <thead><tr><th style="width:70px" class="text-center" title="The place in the list">Order</th><th style="min-width:210px">Name</th><th style="min-width:170px">How the amount is worked out</th><th style="min-width:170px">Figure</th><th style="min-width:180px">Hint on the form</th><th class="text-center">In use</th><th></th></tr></thead>
+                                                    <tbody>
+                                                    @foreach($ways as $way)
+                                                        <tr data-way="{{ $way->key }}">
+                                                            <td class="text-center fw-semibold">{{ min(9, (int) $way->sort_order) }}</td>
+                                                            <td><input type="text" class="form-control form-control-sm" name="ways[{{ $way->id }}][label]" value="{{ old('ways.' . $way->id . '.label', $way->label) }}" maxlength="80" required></td>
+                                                            <td class="small">{{ BonusWay::METHOD_TEXT[$way->method] ?? $way->method }}@if($way->is_builtin) <span class="badge bg-light text-dark border">Built in</span>@endif</td>
+                                                            <td>
+                                                                @if($way->needsValue() && !$way->is_builtin)
+                                                                    <div class="input-group input-group-sm">
+                                                                        <input type="number" step="0.01" min="0.01" class="form-control" name="ways[{{ $way->id }}][value]" value="{{ old('ways.' . $way->id . '.value', $way->value !== null ? rtrim(rtrim(number_format((float) $way->value, 2, '.', ''), '0'), '.') : '') }}" required>
+                                                                        <span class="input-group-text">{{ BonusWay::VALUE_UNIT[$way->method] }}</span>
+                                                                    </div>
+                                                                @else
+                                                                    <span class="text-muted small">&ndash;</span>
+                                                                @endif
+                                                            </td>
+                                                            <td><input type="text" class="form-control form-control-sm" name="ways[{{ $way->id }}][help]" value="{{ old('ways.' . $way->id . '.help', $way->help) }}" maxlength="255" placeholder="Optional"></td>
+                                                            <td class="text-center">
+                                                                <input type="hidden" name="ways[{{ $way->id }}][active]" value="0">
+                                                                <input class="form-check-input" type="checkbox" name="ways[{{ $way->id }}][active]" value="1" {{ old('ways.' . $way->id . '.active', $way->active ? 1 : 0) ? 'checked' : '' }} title="Shown on the bonus form">
+                                                            </td>
+                                                            <td class="text-end">
+                                                                @unless($way->is_builtin)
+                                                                    <button type="submit" class="btn btn-outline-danger btn-sm" formaction="{{ route('bonus-requests.ways.delete', $way->id) }}" formnovalidate onclick="return confirm('Delete this way?');">Delete</button>
+                                                                @endunless
+                                                            </td>
+                                                        </tr>
+                                                    @endforeach
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                            <small class="text-muted d-block mb-2">The order is the place of the way on the bonus form: the ones you add follow the ones before them. A way that was used for a request can be hidden but not deleted. Hiding a way does not change the requests already made with it.</small>
+                                            @if($canManage)<button type="submit" class="btn btn-primary btn-sm" id="saveWaysButton">Save the ways</button>@endif
+                                        </fieldset>
+                                    </form>
+
+                                    @if($canManage)
+                                        <h6 class="mt-4">Add a way</h6>
+                                        <form method="POST" action="{{ route('bonus-requests.ways.store') }}" id="addWayForm" class="row g-2 align-items-end" style="max-width:860px;">
+                                            @csrf
+                                            <div class="col-md-4">
+                                                <label class="form-label small mb-0" for="newWayLabel">Name</label>
+                                                <input type="text" class="form-control form-control-sm" name="label" id="newWayLabel" maxlength="80" placeholder="For example: Christmas bonus" required>
+                                            </div>
+                                            <div class="col-md-4">
+                                                <label class="form-label small mb-0" for="newWayMethod">How the amount is worked out</label>
+                                                <select class="form-select form-select-sm" name="method" id="newWayMethod">
+                                                    @foreach($wayMethods as $key => $label)<option value="{{ $key }}">{{ $label }}</option>@endforeach
+                                                </select>
+                                            </div>
+                                            <div class="col-md-4" id="newWayValueBox">
+                                                <label class="form-label small mb-0" for="newWayValue" id="newWayValueLabel">Amount (KES)</label>
+                                                <input type="number" step="0.01" min="0.01" class="form-control form-control-sm" name="value" id="newWayValue">
+                                            </div>
+                                            <div class="col-12">
+                                                <label class="form-label small mb-0" for="newWayHelp">Hint on the form (optional)</label>
+                                                <input type="text" class="form-control form-control-sm" name="help" id="newWayHelp" maxlength="255" placeholder="Shown under the choices when this way is picked, so whoever asks knows when to use it">
+                                            </div>
+                                            <div class="col-12"><button type="submit" class="btn btn-outline-primary btn-sm">Add this way</button></div>
+                                        </form>
+                                        <script>
+                                        (function () {
+                                            var method = document.getElementById("newWayMethod");
+                                            var box = document.getElementById("newWayValueBox");
+                                            var label = document.getElementById("newWayValueLabel");
+                                            var value = document.getElementById("newWayValue");
+                                            var labels = { set_amount: "Amount (KES)", set_percent: "Share of basic pay (%)", set_days: "Days of basic pay" };
+                                            function sync() {
+                                                var needs = Object.prototype.hasOwnProperty.call(labels, method.value);
+                                                box.style.display = needs ? "" : "none";
+                                                value.required = needs;
+                                                value.disabled = !needs;
+                                                if (needs) { label.textContent = labels[method.value]; }
+                                            }
+                                            method.addEventListener("change", sync);
+                                            sync();
+                                        })();
+                                        </script>
+                                    @endif
+                                @endif
+                            </div>
+                            <hr>
+
                             <form method="POST" action="{{ route('bonus-requests.settings') }}" id="settingsForm" style="max-width:560px;">
                                 @csrf
                                 <fieldset {{ $canManage ? '' : 'disabled' }}>
@@ -202,15 +300,20 @@
                 </div>
 
                 <label class="form-label mt-3 d-block">How is the amount set? <span class="text-danger">*</span></label>
-                @php $oldBasis = old('basis', 'fixed'); @endphp
-                <div class="d-flex flex-wrap gap-3">
-                    @foreach(BonusRequest::BASIS_LABELS as $key => $label)
+                @php $oldBasis = old('basis', $formWays->first()?->key); @endphp
+                @if($formWays->isEmpty())
+                    <div class="alert alert-warning py-2" id="noWays">No way of setting the amount is in use. Turn one on under Settings, Ways to set the amount.</div>
+                @endif
+                <div class="d-flex flex-wrap gap-3" id="basisChoices">
+                    @foreach($formWays as $way)
                         <div class="form-check">
-                            <input class="form-check-input" type="radio" name="basis" id="basis_{{ $key }}" value="{{ $key }}" {{ $oldBasis === $key ? 'checked' : '' }}>
-                            <label class="form-check-label" for="basis_{{ $key }}">{{ $label }}</label>
+                            <input class="form-check-input" type="radio" name="basis" id="basis_{{ $way->key }}" value="{{ $way->key }}" data-method="{{ $way->method }}"
+                                   data-hint="{{ trim(($way->valueText() && $way->needsValue() ? ucfirst($way->valueText()) . '. ' : '') . ($way->help ?? '')) }}" {{ $oldBasis === $way->key ? 'checked' : '' }}>
+                            <label class="form-check-label" for="basis_{{ $way->key }}">{{ $way->label }}</label>
                         </div>
                     @endforeach
                 </div>
+                <div class="small text-muted mt-1" id="wayHint"></div>
 
                 <div class="mt-3" id="fixedBox">
                     <label class="form-label" for="amount">Amount (KES)</label>
@@ -274,12 +377,19 @@ jQuery(function () {
         var checked = form.querySelector("input[name=basis]:checked");
         return checked ? checked.value : "fixed";
     }
+    // What the chosen way needs typed in: the ways HR adds have their figure set already and ask for nothing
+    function method() {
+        var checked = form.querySelector("input[name=basis]:checked");
+        return checked ? checked.getAttribute("data-method") : "";
+    }
     function showFields() {
-        var chosen = basis();
-        document.getElementById("fixedBox").style.display = chosen === "fixed" ? "" : "none";
-        document.getElementById("percentBox").style.display = chosen === "percent" ? "" : "none";
+        var chosen = method();
+        var checked = form.querySelector("input[name=basis]:checked");
+        document.getElementById("fixedBox").style.display = chosen === "typed_amount" ? "" : "none";
+        document.getElementById("percentBox").style.display = chosen === "typed_percent" ? "" : "none";
         document.getElementById("reviewBox").style.display = chosen === "review" ? "" : "none";
         document.getElementById("gratuityBox").style.display = chosen === "gratuity" ? "" : "none";
+        document.getElementById("wayHint").textContent = checked ? (checked.getAttribute("data-hint") || "") : "";
     }
     function line(text, className) {
         var div = document.createElement("div");
@@ -309,7 +419,7 @@ jQuery(function () {
         contractSelect.innerHTML = "";
         var first = document.createElement("option");
         first.value = "";
-        first.textContent = form.elements.staff_id.value ? (contracts.length ? "Choose a contract" : "This staff member has no gratuity on a contract") : "Choose a staff member first";
+        first.textContent = form.elements.staff_id.value ? (contracts.length ? "Choose a contract" : "This staff member has no gratuity/service pay on a contract") : "Choose a staff member first";
         contractSelect.appendChild(first);
         contracts.forEach(function (row) {
             var option = document.createElement("option");

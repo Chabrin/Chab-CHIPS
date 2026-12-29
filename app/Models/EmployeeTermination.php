@@ -19,8 +19,13 @@ class EmployeeTermination extends Model
     public const COMPLETED = 'completed';
     public const CANCELLED = 'cancelled';
 
-    public const ASSETS = ['returned' => 'Returned', 'none' => 'Nothing to return'];
-    public const HANDOVER = ['done' => 'Handed over', 'not_needed' => 'Not needed'];
+    /**
+     * The answers to the two clearance questions. The last of each ("Not returned", "Not done") is only for a person who was given the notice to
+     * clear and did not clear in time: it can be recorded once the notice's days are over (see App\Services\Exits\ExitClearanceNotice).
+     */
+    public const ASSETS = ['returned' => 'Returned', 'none' => 'Nothing to return', 'not_returned' => 'Not returned'];
+    public const HANDOVER = ['done' => 'Handed over', 'not_needed' => 'Not needed', 'not_done' => 'Not done'];
+    public const NOT_CLEARED = ['assets_status' => 'not_returned', 'handover_status' => 'not_done'];
 
     protected static function boot()
     {
@@ -49,6 +54,8 @@ class EmployeeTermination extends Model
         'assets_status', 'assets_notes', 'handover_status', 'handover_staff_id', 'handover_notes', 'clearance_done_at', 'clearance_done_by',
         'interview_skipped_reason', 'interview_skipped_at', 'interview_skipped_by', 'login_blocked_at', 'blocked_user_ids', 'ready_notified_at',
         'completed_at', 'completed_by', 'staff_status_before', 'cancelled_at', 'cancelled_by', 'cancel_reason', 'past_record',
+        'clearance_notice_via', 'clearance_notice_status', 'clearance_notice_to', 'clearance_notice_note', 'clearance_notice_sent_at', 'clearance_notice_due',
+        'clearance_notice_by', 'clearance_notice_reminded_at', 'clearance_notice_lapsed_at',
     ];
 
     protected $casts = [
@@ -64,6 +71,12 @@ class EmployeeTermination extends Model
         'ready_notified_at' => 'datetime',
         'completed_at' => 'datetime',
         'cancelled_at' => 'datetime',
+        // The notice to clear: the addresses it went to, when it went out, and the last day the person has to clear
+        'clearance_notice_to' => 'array',
+        'clearance_notice_sent_at' => 'datetime',
+        'clearance_notice_due' => 'date',
+        'clearance_notice_reminded_at' => 'datetime',
+        'clearance_notice_lapsed_at' => 'datetime',
         // Recorded after the person had already left (before the exit process existed): saved as completed straight away
         'past_record' => 'boolean',
     ];

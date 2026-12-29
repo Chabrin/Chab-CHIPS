@@ -13,4 +13,8 @@ return [
 
     // The smallest disciplinary committee, the chairperson included
     'min_committee' => (int) env('DISCIPLINE_MIN_COMMITTEE', 3),
+
+    // Working days a case at a department may go without moving before it goes to HR by itself. Time spent waiting for the employee's answer,
+    // for the hearing date or for the appeal window to close does not count.
+    'head_idle_working_days' => (int) env('DISCIPLINE_HEAD_IDLE_DAYS', 7),
 ];

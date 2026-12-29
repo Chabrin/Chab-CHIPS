@@ -20,6 +20,9 @@ class EmployeeTerminationEvent extends Model
     public const REOPENED = 'reopened';
     public const CANCELLED = 'cancelled';
     public const RECORDED_PAST = 'recorded_past';
+    public const NOTICE_SENT = 'notice_sent';
+    public const NOTICE_GIVEN = 'notice_given';
+    public const NOTICE_FAILED = 'notice_failed';
     public const DUES_PREPARED = 'dues_prepared';
     public const DUES_CHANGED = 'dues_changed';
     public const DUES_SUBMITTED = 'dues_submitted';

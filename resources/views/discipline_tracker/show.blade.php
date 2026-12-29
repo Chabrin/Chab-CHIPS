@@ -1,7 +1,11 @@
 @extends('layouts.main')
 @section('content')
 <div class="page-body" style="padding-top:10px;">
-    <div class="container-fluid">
+    <div class="container-fluid {{ ($handling['readOnly'] ?? false) ? 'case-read-only' : '' }}">
+        <style>
+            /* Someone who can only read the case (HR on a department's case, the head once it is with HR) gets no forms or buttons to press */
+            .case-read-only .tab-content form, .case-read-only .tab-content button, .case-read-only .tab-content input[type=submit] { display: none !important; }
+        </style>
         <!-- Case Header -->
         <div class="row mb-3">
             <div class="col-sm-12">
@@ -51,6 +55,57 @@
                             </div>
                         </div>
 
+                        @php
+                            $escalatedByName = $case->escalated_by ? (\App\Models\User::find($case->escalated_by)->name ?? '-') : 'the system';
+                            $escalationKinds = \App\Services\Discipline\DisciplineHandling::KINDS;
+                        @endphp
+                        <div class="row mt-3">
+                            <div class="col-12">
+                                @if($handling['atDepartment'])
+                                    <div class="alert alert-info mb-2" id="handlingBanner">
+                                        <span class="material-symbols-outlined" style="vertical-align:middle;">account_tree</span>
+                                        <strong>Handled at the department</strong> by {{ $case->head->full_names ?? 'the head of department' }}, head of {{ $case->department->department_name ?? 'the department' }}.
+                                        HR can read the case and runs steps 13 and 14 as the checker.
+                                        @if($handling['readOnly'])<br><strong>You can read this case but not act on it.</strong>@endif
+                                        @if($handling['canEscalate'])
+                                            <div class="mt-2"><button type="button" class="btn btn-sm btn-outline-warning" id="showEscalateBtn">Escalate to HR</button></div>
+                                        @endif
+                                        @if($handling['canTakeOver'])
+                                            <div class="mt-2"><button type="button" class="btn btn-sm btn-outline-warning" id="showEscalateBtn">Take over this case</button></div>
+                                        @endif
+                                        @if($handling['canEscalate'] || $handling['canTakeOver'])
+                                            <form id="escalateForm" class="mt-2 d-none">
+                                                @csrf
+                                                <div class="row g-2">
+                                                    <div class="col-md-8"><textarea class="form-control" name="reason" rows="2" placeholder="{{ $handling['canTakeOver'] ? 'Why is HR taking this case over?' : 'Why is this case going to HR?' }}" required minlength="10"></textarea></div>
+                                                    <div class="col-md-4"><button type="submit" class="btn btn-warning w-100">{{ $handling['canTakeOver'] ? 'Confirm: take over' : 'Confirm: escalate to HR' }}</button></div>
+                                                </div>
+                                                <small class="text-muted">From then on HR handles the case and the head can only read it. It does not go back.</small>
+                                            </form>
+                                        @endif
+                                    </div>
+                                @else
+                                    <div class="alert alert-secondary mb-2" id="handlingBanner">
+                                        <span class="material-symbols-outlined" style="vertical-align:middle;">support_agent</span>
+                                        <strong>Handled by HR.</strong>
+                                        @if($case->escalated_at)
+                                            Passed to HR on {{ $case->escalated_at->format('d M Y, h:i A') }}: {{ $escalationKinds[$case->escalation_kind] ?? 'Escalated' }} (by {{ $escalatedByName }}).
+                                            @if($case->escalation_reason)<br>Reason: {{ $case->escalation_reason }}@endif
+                                            @if($case->head)<br>The head of department, {{ $case->head->full_names }}, can still read the case.@endif
+                                        @elseif($case->routed_reason)
+                                            Sent to HR from the start: {{ $case->routed_reason }}
+                                        @endif
+                                    </div>
+                                @endif
+                                @if($case->recommended_decision && !$case->outcome)
+                                    <div class="alert alert-warning mb-2">
+                                        <strong>The head of department recommends: {{ $case->recommended_decision }}.</strong> Only HR can decide this sanction.
+                                        <div class="mt-1" style="white-space:pre-line;">{{ $case->recommendation_notes }}</div>
+                                    </div>
+                                @endif
+                            </div>
+                        </div>
+
                         @php $activeSuspension = $case->suspensions->whereNull('lifted_at')->sortByDesc('suspended_at')->first(); @endphp
                         <div class="row mt-3">
                             <div class="col-12">
@@ -61,9 +116,9 @@
                                             <strong>Employee suspended pending investigation</strong> ({{ $activeSuspension->pay_status }}) —
                                             since {{ $activeSuspension->suspended_at->format('d M Y, h:i A') }}. Reason: {{ $activeSuspension->reason }}
                                         </div>
-                                        <button type="button" class="btn btn-sm btn-light" id="liftSuspensionBtn">Lift Suspension</button>
+                                        @if($handling['canHrRun'])<button type="button" class="btn btn-sm btn-light" id="liftSuspensionBtn">Lift Suspension</button>@endif
                                     </div>
-                                @elseif($case->investigators->isNotEmpty() && $case->current_step < 11 && !$case->closure)
+                                @elseif($handling['canHrRun'] && $case->investigators->isNotEmpty() && $case->current_step < 11 && !$case->closure)
                                     <button type="button" class="btn btn-outline-danger btn-sm" id="showSuspendFormBtn">
                                         <span class="material-symbols-outlined" style="font-size:16px; vertical-align:middle;">block</span>
                                         Suspend Employee Pending Investigation (Full Pay)
@@ -89,6 +144,30 @@
 
         <script>
         $(document).ready(function() {
+            $('#showEscalateBtn').on('click', function() {
+                $('#escalateForm').toggleClass('d-none');
+            });
+
+            $('#escalateForm').on('submit', function(e) {
+                e.preventDefault();
+                let takeOver = {{ $handling['canTakeOver'] ? 'true' : 'false' }};
+                if (!confirm(takeOver ? 'Take this case over from the head of department?' : 'Send this case to HR? You will only be able to read it afterwards.')) return false;
+                $.ajax({
+                    url: takeOver ? "{{ route('discipline.tracker.take.over', $case->id) }}" : "{{ route('discipline.tracker.escalate', $case->id) }}",
+                    type: 'POST',
+                    data: $(this).serialize(),
+                    success: function(response) {
+                        if (response.success) {
+                            toastr.success(response.message);
+                            window.location.reload();
+                        }
+                    },
+                    error: function(xhr) {
+                        toastr.error(xhr.responseJSON?.error || 'Failed to move the case');
+                    }
+                });
+            });
+
             $('#showSuspendFormBtn').on('click', function() {
                 $('#suspendPendingForm').toggleClass('d-none');
             });

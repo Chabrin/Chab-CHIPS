@@ -16,6 +16,7 @@ use Illuminate\Http\Request;
 use App\Models\Communication;
 use App\Models\PublicHoliday;
 use App\Models\PayrollElement;
+use App\Services\Discipline\DepartmentHeads;
 use App\Services\ErrorDispatcher;
 use App\Services\NssfCalculator;
 use App\Models\ZoneAssignmentType;
@@ -36,12 +37,21 @@ class HrSettingsController extends Controller
         return view('settings.hr.departments');
     }
 
-    public function departmentList()
+    public function departmentList(DepartmentHeads $heads)
     {
         try {
-            $departments = Department::all()->map(function ($department) {
-                $department->can_update = Auth::user()->isAbleTo('update_departments');
-                $department->can_delete = Auth::user()->isAbleTo('delete_departments');
+            $canUpdate = Auth::user()->isAbleTo('update_departments');
+            $canDelete = Auth::user()->isAbleTo('delete_departments');
+            // Who can be chosen as head is only sent to people who can choose
+            $options = $canUpdate ? $heads->options() : collect();
+            $departments = Department::all()->map(function ($department) use ($heads, $canUpdate, $canDelete, $options) {
+                $department->can_update = $canUpdate;
+                $department->can_delete = $canDelete;
+                $head = $heads->headOf($department);
+                $department->head_name = $head?->full_names;
+                $department->alternate_name = $heads->alternateOf($department)?->full_names;
+                $department->head_problem = $heads->problem($department, $head);
+                $department->staff_options = $options->get($department->id, collect())->values();
                 return $department;
             });
             return response()->json(['departments' => $departments]);
@@ -85,12 +95,21 @@ class HrSettingsController extends Controller
         }
     }
 
-    public function departmentUpdate(Request $request, $id)
+    public function departmentUpdate(Request $request, $id, DepartmentHeads $heads)
     {
         try {
-            $validated = $request->validate([
-                'department_name' => 'required|string|max:255',
-            ]);
+            // The head and the alternate are only changed when the form sends them
+            $choosesHeads = $request->has('head_staff_id') || $request->has('alternate_staff_id');
+            if ($choosesHeads && !Auth::user()->isAbleTo('update_departments')) {
+                return response()->json(['success' => false, 'error' => 'You do not have permission to choose the head of a department.'], 403);
+            }
+
+            $rules = ['department_name' => 'required|string|max:255'];
+            if ($choosesHeads) {
+                $rules['head_staff_id'] = 'nullable|integer';
+                $rules['alternate_staff_id'] = 'nullable|integer';
+            }
+            $validated = $request->validate($rules);
 
             $department = Department::findOrFail($id);
 
@@ -99,6 +118,14 @@ class HrSettingsController extends Controller
                 ->exists();
             if ($exists) {
                 return response()->json(['success' => false, 'error' => 'A department with that name already exists.'], 422);
+            }
+
+            if ($choosesHeads) {
+                $head = ($validated['head_staff_id'] ?? null) ? (int) $validated['head_staff_id'] : null;
+                $alternate = ($validated['alternate_staff_id'] ?? null) ? (int) $validated['alternate_staff_id'] : null;
+                $this->checkDepartmentHeads($department, $head, $alternate, $heads);
+                $department->head_staff_id = $head;
+                $department->alternate_staff_id = $alternate;
             }
 
             $department->department_name = $validated['department_name'];
@@ -117,6 +144,23 @@ class HrSettingsController extends Controller
                 Log::error('Failed dispatching error via ErrorDispatcher: ' . $ex->getMessage());
             }
             return response()->json(['success' => false, 'error' => 'Failed to update department'], 500);
+        }
+    }
+
+    /** The head and the alternate must be two different people who are still employed in this department, and an alternate needs a head. */
+    private function checkDepartmentHeads(Department $department, ?int $head, ?int $alternate, DepartmentHeads $heads): void
+    {
+        if ($alternate && !$head) {
+            throw ValidationException::withMessages(['head_staff_id' => ['Choose a head of department before choosing an alternate.']]);
+        }
+        if ($head && $head === $alternate) {
+            throw ValidationException::withMessages(['alternate_staff_id' => ['The head and the alternate must be two different people.']]);
+        }
+        foreach (['head_staff_id' => $head, 'alternate_staff_id' => $alternate] as $field => $staffId) {
+            if ($staffId && !$heads->isEligible((int) $department->id, $staffId)) {
+                $name = Staff::whereKey($staffId)->value('full_names') ?: 'That person';
+                throw ValidationException::withMessages([$field => ["{$name} is not an active member of {$department->department_name}."]]);
+            }
         }
     }
 

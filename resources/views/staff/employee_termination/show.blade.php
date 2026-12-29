@@ -47,6 +47,10 @@
     $leave = $facts['leave'] ?? null;
 
     $clearanceFormOpen = $change && (!$exit->clearanceDone() || $pane === 'clearance');
+    // The notice to clear (Absconded and any way HR set to send one): null for every other way of leaving
+    $notice = $notice ?? null;
+    $noticeOver = $notice !== null && $notice['lapsed'];
+    $noticeFormOpen = $change && $pane === 'notice' && ($errors->has('given_on') || $errors->has('how'));
     $interviewFormOpen = $change && (($interview === null && !$skipped) || $pane === 'interview');
     $assets = old('assets_status', $exit->assets_status);
     $handover = old('handover_status', $exit->handover_status);
@@ -66,6 +70,11 @@
     .exit-page .exit-step-sub { font-size: 11.5px; color: #8a97a8; }
     .exit-page .exit-next { display: flex; align-items: center; gap: 10px; border-radius: 8px; padding: 10px 14px; background: #eef4ff; border: 1px solid #cddcfb; }
     .exit-page .exit-next.ready { background: #eaf7ef; border-color: #bfe5cd; }
+    .exit-page .exit-notice { border: 1px solid #cddcfb; border-left: 4px solid #2f6fe4; border-radius: 8px; padding: 12px 14px; background: #f7faff; }
+    .exit-page .exit-notice.is-todo { border-color: #f0d9a4; border-left-color: #e0a100; background: #fffaf0; }
+    .exit-page .exit-notice.is-given { border-color: #bfe5cd; border-left-color: #2e9d5b; background: #f4fbf7; }
+    .exit-page .exit-notice.is-over { border-color: #f1c4c4; border-left-color: #d64545; background: #fff6f6; }
+    .exit-page .exit-notice .n-title { font-weight: 700; color: #24352c; }
     .exit-page .exit-tile { border: 1px solid #e3e8ef; border-radius: 8px; padding: 10px 12px; height: 100%; background: #fff; }
     .exit-page .exit-tile.attention { border-color: #f0c36d; background: #fffaf0; }
     .exit-page .exit-tile .t-label { font-size: 11px; text-transform: uppercase; letter-spacing: .03em; color: #8a97a8; }
@@ -144,7 +153,7 @@
                     <div class="exit-next mb-2" id="nextStep">
                         <span class="material-symbols-outlined text-primary">arrow_forward</span>
                         <div class="flex-grow-1"><strong>Next:</strong> {{ $state['next'] }}</div>
-                        @if($change && $nextTarget && $nextTarget !== '#completeCard')<a href="{{ $nextTarget }}" class="btn btn-primary btn-sm">Go to it</a>@endif
+                        @if($change && $nextTarget && $nextTarget !== '#completeCard')<a href="{{ $nextTarget }}" class="btn btn-primary btn-sm flex-shrink-0 text-nowrap">Go to it</a>@endif
                     </div>
                 @endif
 
@@ -203,6 +212,81 @@
                         @endif
                     </div>
                     <div class="card-body">
+                        @if($notice)
+                            @php
+                                $nTo = implode(', ', $notice['to']);
+                                $nLeft = $notice['days_left'];
+                                $nTone = $noticeOver ? 'is-over' : ($notice['status'] === 'sent' ? 'is-given' : ($notice['status'] === 'sending' ? '' : 'is-todo'));
+                            @endphp
+                            <div class="exit-notice {{ $nTone }} mb-3" id="clearanceNotice" data-status="{{ $notice['status'] }}">
+                                <div class="d-flex align-items-start gap-3 flex-wrap">
+                                    <div class="flex-grow-1" style="min-width:240px;">
+                                        <div class="n-title">Notice to clear
+                                            @if($notice['status'] === 'sent')
+                                                <span class="badge bg-{{ $noticeOver ? 'danger' : 'success' }} ms-1 align-middle" id="noticeBadge">{{ $noticeOver ? 'Days are over' : 'Given' }}</span>
+                                            @elseif($notice['status'] === 'sending')
+                                                <span class="badge bg-info ms-1 align-middle" id="noticeBadge">Sending</span>
+                                            @elseif($notice['status'] === 'failed')
+                                                <span class="badge bg-danger ms-1 align-middle" id="noticeBadge">Not sent</span>
+                                            @else
+                                                <span class="badge bg-warning text-dark ms-1 align-middle" id="noticeBadge">Not given yet</span>
+                                            @endif
+                                        </div>
+                                        <div class="small" id="noticeText">
+                                            @if($notice['status'] === 'none')
+                                                {{ $name }} has not been given the notice. They have {{ $notice['days'] }} days from the day it is given to come and clear with the company.
+                                                @if($notice['addresses'])It will be emailed to {{ implode(', ', $notice['addresses']) }}.@else<strong>There is no email address on their staff record</strong>, so give it another way (a call, a visit, a message) and record it here.@endif
+                                            @elseif($notice['status'] === 'sending')
+                                                The notice is being emailed to {{ $nTo }}. The {{ $notice['days'] }} days to clear start when it goes out.
+                                            @elseif($notice['status'] === 'failed')
+                                                The email to {{ $nTo }} could not be sent. Check the address and send it again, or record that it was given another way.
+                                            @else
+                                                @if($notice['via'] === 'email')Emailed to {{ $nTo }} on {{ $notice['sent_on']?->format('d M Y') }}.@else Given another way on {{ $notice['sent_on']?->format('d M Y') }}: {{ $notice['note'] }}@endif
+                                                @if($noticeOver)
+                                                    The {{ $notice['days'] }} days ended on <strong>{{ $notice['due']->format('d M Y') }}</strong>. If {{ $name }} has not cleared, record the company assets as Not returned and the handover as Not done below.
+                                                @else
+                                                    {{ $name }} has until <strong>{{ $notice['due']->format('d M Y') }}</strong> to clear ({{ $nLeft === 0 ? 'today is the last day' : $nLeft . ($nLeft === 1 ? ' day' : ' days') . ' left' }}).
+                                                @endif
+                                            @endif
+                                        </div>
+                                    </div>
+                                    @if($change)
+                                        <div class="d-flex flex-wrap gap-2 align-items-start">
+                                            @if($notice['can_email'])
+                                                <form method="POST" action="{{ route('employee.termination.notice', $exit->id) }}" id="noticeEmailForm">
+                                                    @csrf
+                                                    <button type="submit" class="btn btn-sm {{ $notice['status'] === 'none' || $notice['status'] === 'failed' ? 'btn-primary' : 'btn-outline-secondary' }}" id="sendNotice">{{ in_array($notice['status'], ['none', 'failed'], true) ? 'Send the notice by email' : 'Send the email again' }}</button>
+                                                </form>
+                                            @endif
+                                            <a class="btn btn-sm btn-outline-secondary" data-bs-toggle="collapse" href="#noticeGivenWrap" id="noticeGivenToggle">{{ $notice['status'] === 'sent' ? 'Record a new notice' : 'Record that it was given another way' }}</a>
+                                        </div>
+                                    @endif
+                                </div>
+                                @if($errors->has('notice'))<div class="text-danger small mt-2" id="noticeError">{{ $errors->first('notice') }}</div>@endif
+                                @if($change)
+                                    <div class="collapse {{ $noticeFormOpen ? 'show' : '' }}" id="noticeGivenWrap">
+                                        <form method="POST" action="{{ route('employee.termination.notice.given', $exit->id) }}" id="noticeGivenForm" class="row g-2 mt-1">
+                                            @csrf
+                                            <div class="col-md-3">
+                                                <label class="form-label small mb-1" for="noticeGivenOn">Day it was given <span class="text-danger">*</span></label>
+                                                <input type="date" class="form-control form-control-sm" name="given_on" id="noticeGivenOn" max="{{ $today->toDateString() }}" value="{{ old('given_on', $today->toDateString()) }}" required>
+                                                @if($fieldError('given_on'))<div class="text-danger small mt-1">{{ $fieldError('given_on') }}</div>@endif
+                                            </div>
+                                            <div class="col-md-9">
+                                                <label class="form-label small mb-1" for="noticeHow">How it was given <span class="text-danger">*</span></label>
+                                                <textarea class="form-control form-control-sm" name="how" id="noticeHow" rows="2" maxlength="1000" required placeholder="For example: Phoned on his personal number and told his brother, who promised to pass it on.">{{ old('how') }}</textarea>
+                                                @if($fieldError('how'))<div class="text-danger small mt-1">{{ $fieldError('how') }}</div>@endif
+                                            </div>
+                                            <div class="col-12">
+                                                <button type="submit" class="btn btn-primary btn-sm" id="saveNoticeGiven">Save the notice</button>
+                                                <span class="small text-muted ms-2">The {{ $notice['days'] }} days to clear count from this day.@if($notice['status'] === 'sent') It replaces the notice above.@endif</span>
+                                            </div>
+                                        </form>
+                                    </div>
+                                @endif
+                            </div>
+                        @endif
+
                         @if($facts)
                             <div class="row g-2 mb-3" id="clearanceFacts">
                                 <div class="col-6 col-md-3">
@@ -246,8 +330,8 @@
 
                         @if($exit->assets_status || $exit->handover_status || !$change)
                             <div class="row g-2 small {{ $clearanceFormOpen ? 'd-none' : '' }}" id="clearanceSummary">
-                                <div class="col-md-6"><span class="text-muted">Company assets:</span> <strong>{{ $exit->assets_status ? EmployeeTermination::ASSETS[$exit->assets_status] : 'Not recorded' }}</strong>{{ $exit->assets_notes ? ' (' . $exit->assets_notes . ')' : '' }}</div>
-                                <div class="col-md-6"><span class="text-muted">Handover:</span> <strong>{{ $exit->handover_status ? EmployeeTermination::HANDOVER[$exit->handover_status] : 'Not recorded' }}</strong>{{ $exit->handoverStaff ? ' to ' . $exit->handoverStaff->full_names : '' }}{{ $exit->handover_notes ? ' (' . $exit->handover_notes . ')' : '' }}</div>
+                                <div class="col-md-6"><span class="text-muted">Company assets:</span> <strong class="{{ $exit->assets_status === 'not_returned' ? 'text-danger' : '' }}">{{ $exit->assets_status ? (EmployeeTermination::ASSETS[$exit->assets_status] ?? $exit->assets_status) : 'Not recorded' }}</strong>{{ $exit->assets_notes ? ' (' . $exit->assets_notes . ')' : '' }}</div>
+                                <div class="col-md-6"><span class="text-muted">Handover:</span> <strong class="{{ $exit->handover_status === 'not_done' ? 'text-danger' : '' }}">{{ $exit->handover_status ? (EmployeeTermination::HANDOVER[$exit->handover_status] ?? $exit->handover_status) : 'Not recorded' }}</strong>{{ $exit->handoverStaff ? ' to ' . $exit->handoverStaff->full_names : '' }}{{ $exit->handover_notes ? ' (' . $exit->handover_notes . ')' : '' }}</div>
                             </div>
                         @endif
 
@@ -265,7 +349,12 @@
                                                     <label class="btn btn-outline-success btn-sm" for="assets_returned">Returned</label>
                                                     <input type="radio" class="btn-check" name="assets_status" id="assets_none" value="none" autocomplete="off" @checked($assets === 'none')>
                                                     <label class="btn btn-outline-secondary btn-sm" for="assets_none">Nothing to return</label>
+                                                    @if($noticeOver || $assets === 'not_returned')
+                                                        <input type="radio" class="btn-check" name="assets_status" id="assets_not_returned" value="not_returned" autocomplete="off" @checked($assets === 'not_returned')>
+                                                        <label class="btn btn-outline-danger btn-sm" for="assets_not_returned">Not returned</label>
+                                                    @endif
                                                 </div>
+                                                @if($notice && !$noticeOver && $assets !== 'not_returned')<div class="small text-muted mt-1" id="assetsNoticeHint">"Not returned" can be recorded after the days to clear end{{ $notice['due'] ? ' on ' . $notice['due']->format('d M Y') : ', once the notice has been given' }}.</div>@endif
                                                 @if($fieldError('assets_status'))<div class="text-danger small mt-1">{{ $fieldError('assets_status') }}</div>@endif
                                                 <input type="text" class="form-control form-control-sm mt-2" name="assets_notes" maxlength="2000" value="{{ old('assets_notes', $exit->assets_notes) }}" placeholder="Note, for example what is still out (optional)">
                                             </div>
@@ -279,7 +368,12 @@
                                                     <label class="btn btn-outline-success btn-sm" for="handover_done">Handed over</label>
                                                     <input type="radio" class="btn-check" name="handover_status" id="handover_not_needed" value="not_needed" autocomplete="off" @checked($handover === 'not_needed')>
                                                     <label class="btn btn-outline-secondary btn-sm" for="handover_not_needed">Not needed</label>
+                                                    @if($noticeOver || $handover === 'not_done')
+                                                        <input type="radio" class="btn-check" name="handover_status" id="handover_not_done" value="not_done" autocomplete="off" @checked($handover === 'not_done')>
+                                                        <label class="btn btn-outline-danger btn-sm" for="handover_not_done">Not done</label>
+                                                    @endif
                                                 </div>
+                                                @if($notice && !$noticeOver && $handover !== 'not_done')<div class="small text-muted mt-1" id="handoverNoticeHint">"Not done" can be recorded after the days to clear end{{ $notice['due'] ? ' on ' . $notice['due']->format('d M Y') : ', once the notice has been given' }}.</div>@endif
                                                 @if($fieldError('handover_status'))<div class="text-danger small mt-1">{{ $fieldError('handover_status') }}</div>@endif
                                                 <div class="mt-2" id="handoverTo" @if($handover !== 'done') style="display:none" @endif>
                                                     <select class="form-select form-select-sm" name="handover_staff_id" id="handover_staff_id">

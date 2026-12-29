@@ -13,12 +13,12 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * Human Resource > Employee Termination > Ways of leaving: the list HR picks from under "How they are leaving". HR adds its own ways, renames
- * them, says whether notice is expected and whether supporting documents are compulsory, and switches them on or off. Policy, so only the people
+ * them, says whether notice is expected, whether supporting documents are compulsory and whether the person is sent a notice to clear, and switches them on or off. Policy, so only the people
  * in config('exits.hr_roles') (the HR manager and the directors) can open it. The rules are in App\Services\Exits\ExitWays.
  */
 class ExitWaysController extends Controller implements HasMiddleware
 {
-    private const FIELDS = ['name', 'hint', 'expects_notice', 'requires_documents', 'is_active', 'sort_order'];
+    private const FIELDS = ['name', 'hint', 'expects_notice', 'requires_documents', 'sends_clearance_notice', 'is_active', 'sort_order'];
 
     public static function middleware(): array
     {

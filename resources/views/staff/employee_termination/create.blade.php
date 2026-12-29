@@ -122,6 +122,15 @@
                                         </ul>
                                     @endif
                                 </div>
+
+                                {{-- A way of leaving that sends a notice to clear: say so before it is sent, and where it will go --}}
+                                @if(!$past && !($noticeSent ?? false) && !empty($noticeWays))
+                                    <div class="col-12" id="noticeToClearNote" style="display:none">
+                                        <div class="alert alert-warning py-2 mb-0">
+                                            <strong>This sends a notice to clear.</strong> <span id="noticeToClearText"></span>
+                                        </div>
+                                    </div>
+                                @endif
                             </div>
 
                             @include('partials.form-actions', ['form' => 'terminationForm', 'buttonId' => 'createButton', 'saveLabel' => $editing ? 'Save the changes' : ($past ? 'Record the past exit' : 'Start the exit'), 'cancelUrl' => $backUrl])
@@ -139,6 +148,10 @@ $(document).ready(function () {
     const withNotice = @json($past ? [] : $withNotice);
     const withDocuments = @json($withDocuments);
     const wayNames = @json($types);
+    const noticeWays = @json(($past || ($noticeSent ?? false)) ? [] : ($noticeWays ?? []));
+    const noticeEmails = @json($noticeEmails ?? (object) []);
+    const noticeDays = @json($noticeDays ?? 14);
+    const fixedStaff = @json($editing ? (int) $exit->staff_id : null);
 
     if ($('#staff_id').length) {
         $('#staff_id').select2({ placeholder: 'Search for the staff member', allowClear: true, width: '100%' });
@@ -161,8 +174,30 @@ $(document).ready(function () {
         $('#documentsWay').text(wayNames[way] || 'this way of leaving');
         $('#documents').prop('required', needs && $('#existingDocuments li').length === 0);
     }
-    $('#way').on('change', showWay);
+    // A way that sends a notice to clear: say it before the exit is started, and where the email will go
+    function showNotice() {
+        const way = parseInt($('#way').val(), 10) || 0;
+        const applies = noticeWays.indexOf(way) !== -1;
+        $('#noticeToClearNote').toggle(applies);
+        if (!applies) {
+            return;
+        }
+        const staffId = fixedStaff || parseInt($('#staff_id').val(), 10) || 0;
+        const addresses = staffId ? (noticeEmails[staffId] || []) : null;
+        let text = 'Saving it emails the person a notice to come and clear with the company within ' + noticeDays + ' days of the day it goes out.';
+        if (addresses === null) {
+            text += ' Choose who is leaving to see where it will go.';
+        } else if (addresses.length) {
+            text += ' It will be emailed to ' + addresses.join(' and ') + '.';
+        } else {
+            text += ' This person has no email address on their staff record, so nothing will be emailed: after saving, record how the notice was given.';
+        }
+        $('#noticeToClearText').text(text);
+    }
+    $('#way').on('change', function () { showWay(); showNotice(); });
+    $('#staff_id').on('change', showNotice);
     showWay();
+    showNotice();
 
     $('.delete-document').on('click', function () {
         const id = $(this).data('id');

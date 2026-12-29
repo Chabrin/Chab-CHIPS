@@ -7,6 +7,7 @@ use App\Models\Contract;
 use App\Models\EmployeeTermination;
 use App\Models\EmployeeTerminationDocumentTracker;
 use App\Models\Staff;
+use App\Services\Exits\ExitClearanceNotice;
 use App\Services\Exits\ExitTypes;
 use App\Services\Exits\StaffExits;
 use Barryvdh\DomPDF\Facade\Pdf;
@@ -37,7 +38,7 @@ class StaffExitsController extends Controller implements HasMiddleware
     private const OPEN_STAGES = [StaffExits::STAGE_DETAILS, StaffExits::STAGE_NOTICE, StaffExits::STAGE_CLEARANCE, StaffExits::STAGE_INTERVIEW,
         StaffExits::STAGE_PAYROLL, StaffExits::STAGE_READY];
 
-    public function __construct(private StaffExits $exits)
+    public function __construct(private StaffExits $exits, private ExitClearanceNotice $notices)
     {
     }
 
@@ -47,7 +48,7 @@ class StaffExitsController extends Controller implements HasMiddleware
             new Middleware(RequiresPermission::make('read_employee_terminations'), only: ['index', 'list', 'show', 'certificate']),
             new Middleware(RequiresPermission::make('create_employee_terminations'), only: ['create', 'store']),
             new Middleware(RequiresPermission::make('update_employee_terminations'),
-                only: ['edit', 'update', 'documentDelete', 'clearance', 'interview', 'skipInterview', 'complete', 'cancel', 'reopen', 'removePast']),
+                only: ['edit', 'update', 'documentDelete', 'clearance', 'notice', 'noticeGiven', 'interview', 'skipInterview', 'complete', 'cancel', 'reopen', 'removePast']),
             // The salary and items of a contract, offered on the termination form before the exit process
             new Middleware(RequiresPermission::make(['create_employee_terminations', 'update_employee_terminations']), only: ['contractList']),
         ];
@@ -149,7 +150,8 @@ class StaffExitsController extends Controller implements HasMiddleware
         }
 
         return redirect()->route('employee.termination.show', Crypt::encrypt($exit->id))
-            ->with('success', 'The exit was started. ' . ($exit->staff?->full_names ?? 'Their') . "'s contract now ends on " . $exit->last_working_day->format('d M Y') . '.');
+            ->with('success', 'The exit was started. ' . ($exit->staff?->full_names ?? 'Their') . "'s contract now ends on " . $exit->last_working_day->format('d M Y') . '.'
+                . $this->notices->startedNote($exit));
     }
 
     public function show(string $encryptedTerminationID)
@@ -171,6 +173,7 @@ class StaffExitsController extends Controller implements HasMiddleware
             'facts' => $exit->staff ? $this->exits->facts($exit) : null,
             'warnings' => $exit->staff ? $this->exits->warnings($exit) : [],
             'handoverOptions' => $handoverOptions,
+            'notice' => $this->notices->summary($exit),
             'start' => $exit->staff ? $this->exits->employmentStart($exit->staff) : null,
             'today' => CarbonImmutable::today(),
         ]);
@@ -193,13 +196,16 @@ class StaffExitsController extends Controller implements HasMiddleware
     {
         $exit = EmployeeTermination::with('staff')->findOrFail($id);
         $request->validate(['documents' => 'nullable|array', 'documents.*' => self::FILE_RULE], $this->fileMessages());
+        $hadNotice = $exit->clearance_notice_status !== null;
         try {
-            $this->exits->updateDetails($exit, $request->only(['way', 'notice_date', 'last_working_day', 'reason']), $request->file('documents', []), Auth::id());
+            $saved = $this->exits->updateDetails($exit, $request->only(['way', 'notice_date', 'last_working_day', 'reason']), $request->file('documents', []), Auth::id());
         } catch (ValidationException $e) {
             return back()->withErrors($e->errors())->withInput();
         }
 
-        return redirect()->route('employee.termination.show', Crypt::encrypt($exit->id))->with('success', 'The exit details were saved.');
+        // Changed to a way that sends a notice to clear: say what happened about it (not again for an exit that already had one)
+        return redirect()->route('employee.termination.show', Crypt::encrypt($exit->id))
+            ->with('success', 'The exit details were saved.' . ($hadNotice ? '' : $this->notices->startedNote($saved)));
     }
 
     public function documentDelete($id)
@@ -260,6 +266,19 @@ class StaffExitsController extends Controller implements HasMiddleware
     {
         return $this->step($id, 'clearance', 'Clearance was saved.', fn (EmployeeTermination $exit) => $this->exits->saveClearance($exit,
             $request->only(['assets_status', 'assets_notes', 'handover_status', 'handover_staff_id', 'handover_notes']), Auth::id()));
+    }
+
+    /** Email the notice to clear (or send it again to the same addresses). */
+    public function notice($id)
+    {
+        return $this->step($id, 'notice', 'The notice to clear is being emailed. The days to clear start when it goes out.', fn (EmployeeTermination $exit) => $this->notices->send($exit, Auth::id()));
+    }
+
+    /** Record that the notice to clear was given another way (a call, a visit, a message). */
+    public function noticeGiven(Request $request, $id)
+    {
+        return $this->step($id, 'notice', 'The notice to clear was recorded. The days to clear count from the day it was given.',
+            fn (EmployeeTermination $exit) => $this->notices->recordGiven($exit, $request->only(['given_on', 'how']), Auth::id()));
     }
 
     public function interview(Request $request, $id)
@@ -384,10 +403,28 @@ class StaffExitsController extends Controller implements HasMiddleware
             'hints' => ExitTypes::hints(),
             'withNotice' => ExitTypes::withNotice(),
             'withDocuments' => ExitTypes::withDocuments(),
+            'noticeWays' => ExitTypes::withClearanceNotice(),
+            'noticeDays' => $this->notices->days(),
+            'noticeEmails' => $this->noticeEmails($exit),
+            'noticeSent' => $exit?->clearance_notice_status !== null,
             'noticeMonths' => (int) config('exits.notice_months', 1),
             'probationDays' => (int) config('exits.probation_notice_days', 7),
             'today' => CarbonImmutable::today(),
         ];
+    }
+
+    /**
+     * The addresses a notice to clear would go to, by staff member, for the start form to say where it will be emailed. Only worked out when some
+     * way of leaving sends a notice. @return array<int, string[]>
+     */
+    private function noticeEmails(?EmployeeTermination $exit): array
+    {
+        if (ExitTypes::withClearanceNotice() === []) {
+            return [];
+        }
+        $people = $exit ? Staff::whereKey($exit->staff_id)->get() : Staff::whereIn('current_status_id', StaffExits::EMPLOYED)->get();
+
+        return $people->mapWithKeys(fn (Staff $staff) => [(int) $staff->id => $this->notices->addresses($staff)])->all();
     }
 
     private function fileMessages(): array

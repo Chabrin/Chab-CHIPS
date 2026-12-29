@@ -21,6 +21,12 @@ class DisciplineStage
 
     public const CLOSED_STATUS = 42;
 
+    public const STEP_NAMES = [
+        1 => 'Create Incident Report', 2 => 'Register Case & Notify HR', 3 => 'Assign Investigator', 4 => 'Upload Evidence', 5 => 'Add Witness Statements',
+        6 => 'Record Investigation Notes', 7 => 'Issue Show Cause Notice', 8 => 'Employee Submits Response', 9 => 'Schedule Hearing', 10 => 'Record Hearing Minutes',
+        11 => 'Save Final Outcome', 12 => 'Assign Training (Optional)', 13 => 'Update Employee Disciplinary History', 14 => 'Close Case',
+    ];
+
     public function isClosed(DisciplineCase $case): bool
     {
         return (int) $case->current_status_id === self::CLOSED_STATUS || $case->closure()->exists();
@@ -70,6 +76,9 @@ class DisciplineStage
             'outcome' => $notDecided ?? (!$minutes ? 'Hold the hearing and record its minutes before the decision.' : (!$minutes->approved_at ? 'The hearing minutes must be signed before the decision.' : null)),
             'training' => $step !== 12 ? 'Training is assigned at step 12, after the decision.' : null,
             'history' => !$outcome ? 'There is no decision to put on the record yet.' : ($step !== 13 ? 'The record is updated at step 13.' : null),
+            'escalate' => !app(DisciplineHandling::class)->atDepartment($case) ? 'This case is already with HR.' : ($outcome ? 'The decision is recorded. HR completes the case from here.' : null),
+            'take_over' => !app(DisciplineHandling::class)->atDepartment($case) ? 'This case is already with HR.' : ($step >= 13 ? 'HR completes the case from step 13 as the checker; there is nothing to take over.' : null),
+            'confirm' => $step !== 2 || $case->registration()->exists() || (int) $case->current_status_id !== 1 ? 'This case is not waiting to be confirmed.' : null,
             'skip' => $this->skipRefusal($step, (int) $request?->input('step_number')),
             'close' => $this->closeRefusal($case, $step, (string) $request?->input('closure_reason'), (string) $request?->input('closure_notes')),
             default => null,

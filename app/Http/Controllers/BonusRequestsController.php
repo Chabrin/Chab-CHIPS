@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\BonusRequest;
 use App\Models\BonusSetting;
+use App\Models\BonusWay;
 use App\Models\PayrollPeriod;
 use App\Models\Staff;
 use App\Services\Bonuses\BonusRequests;
@@ -13,6 +14,9 @@ use App\Services\Performance\PerformanceAnalysis;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Bonus Requests under Payroll: HR (or the Directors) asks for a bonus for a staff member and a payroll month, a second person approves it,
@@ -76,6 +80,11 @@ class BonusRequestsController extends Controller
             'gratuityRows' => $request->query('tab') === 'gratuity' ? app(Gratuity::class)->overview() : collect(),
             'gratuityDefaults' => BonusSetting::gratuityDefaults(),
             'gratuityBases' => Gratuity::BASES,
+            // The ways to set an amount: the ones in use for the form, and all of them for the Settings tab
+            'formWays' => $canCreate ? BonusWay::active() : collect(),
+            'ways' => $request->query('tab') === 'settings' ? BonusWay::catalog() : collect(),
+            'waysReady' => BonusWay::tableExists(),
+            'wayMethods' => BonusWay::ADDABLE,
         ]);
     }
 
@@ -110,7 +119,7 @@ class BonusRequestsController extends Controller
             'staff_id' => 'required|integer|exists:sys_staff,id',
             'period_id' => 'required|integer',
             'element_id' => 'required|integer',
-            'basis' => 'required|in:fixed,percent,review,gratuity',
+            'basis' => 'required|string|max:40',
             'contract_id' => 'nullable|integer',
             'amount' => 'nullable|numeric',
             'percent' => 'nullable|numeric',
@@ -176,7 +185,137 @@ class BonusRequestsController extends Controller
         BonusSetting::put(BonusSetting::GRATUITY_BASIS, $data['gratuity_basis']);
         BonusSetting::put(BonusSetting::GRATUITY_RATE, $data['gratuity_rate']);
 
-        return redirect()->route('bonus-requests.index', ['tab' => 'gratuity'])->with('success', 'The gratuity defaults were saved. They fill in new contracts; contracts already saved keep their own terms.');
+        return redirect()->route('bonus-requests.index', ['tab' => 'gratuity'])->with('success', 'The gratuity/service pay defaults were saved. They fill in new contracts; contracts already saved keep their own terms.');
+    }
+
+    /* ---------------------------------------------------- the ways to set an amount (Settings tab) */
+
+    private function waysReady(): void
+    {
+        abort_unless(BonusWay::tableExists(), 409, 'The ways to set an amount are not available yet: the latest migration has not been run.');
+    }
+
+    private function backToWays(string $message, string $kind = 'success')
+    {
+        return redirect()->route('bonus-requests.index', ['tab' => 'settings'])->with($kind, $message);
+    }
+
+    /** A name nobody else uses (any case), so two options on the form never look the same. */
+    private function checkWayLabel(string $label, string $field, ?int $exceptId = null): string
+    {
+        $label = trim(preg_replace('/\s+/', ' ', $label));
+        if ($label === '') {
+            throw ValidationException::withMessages([$field => ['Give the way a name.']]);
+        }
+        $taken = BonusWay::catalog()->first(fn (BonusWay $way) => (int) $way->id !== (int) $exceptId && mb_strtolower($way->label) === mb_strtolower($label));
+        if ($taken) {
+            throw ValidationException::withMessages([$field => ["There is already a way called \"{$taken->label}\". Use a different name."]]);
+        }
+
+        return $label;
+    }
+
+    /** The figure of a way that has one: more than zero, and not more than the form could ever accept. Null for a way without one. */
+    private function checkWayValue(string $method, mixed $value, string $field): ?float
+    {
+        if (!isset(BonusWay::VALUE_UNIT[$method])) {
+            return null;
+        }
+        $limit = $method === BonusWay::SET_AMOUNT ? 99999999 : ($method === BonusWay::SET_PERCENT ? 500 : 365);
+        $unit = BonusWay::VALUE_UNIT[$method];
+        if ($value === null || $value === '' || !is_numeric($value) || (float) $value <= 0 || (float) $value > $limit) {
+            throw ValidationException::withMessages([$field => ["Enter the figure ({$unit}): more than 0 and at most " . number_format($limit) . '.']]);
+        }
+
+        return round((float) $value, 2);
+    }
+
+    /** Add a way to set the amount. */
+    public function storeWay(Request $request)
+    {
+        $this->allow('manage_bonus_settings');
+        $this->waysReady();
+        $data = $request->validate([
+            'label' => 'required|string|max:80',
+            'method' => ['required', Rule::in(array_keys(BonusWay::ADDABLE))],
+            'value' => 'nullable|numeric',
+            'help' => 'nullable|string|max:255',
+        ]);
+        $label = $this->checkWayLabel($data['label'], 'label');
+        $value = $this->checkWayValue($data['method'], $data['value'] ?? null, 'value');
+
+        DB::transaction(function () use ($data, $label, $value) {
+            $way = BonusWay::create([
+                'key' => 'new' . uniqid(), 'label' => $label, 'method' => $data['method'], 'value' => $value, 'help' => trim((string) ($data['help'] ?? '')) ?: null,
+                'is_builtin' => false, 'active' => true, 'sort_order' => min(BonusWay::ORDER_MAX, (int) BonusWay::query()->max('sort_order') + 1),
+            ]);
+            $way->update(['key' => 'way_' . $way->id]);
+        });
+
+        return $this->backToWays("\"{$label}\" was added. It is on the bonus form now.");
+    }
+
+    /** Save the names, figures, hints and whether each way is in use. The way itself (its method) and its place in the list are not changed here. */
+    public function saveWays(Request $request)
+    {
+        $this->allow('manage_bonus_settings');
+        $this->waysReady();
+        $request->validate([
+            'ways' => 'required|array',
+            'ways.*.label' => 'required|string|max:80',
+            'ways.*.value' => 'nullable|numeric',
+            'ways.*.help' => 'nullable|string|max:255',
+        ]);
+        $ways = BonusWay::catalog()->keyBy('id');
+        $changes = [];
+        foreach ((array) $request->input('ways') as $id => $row) {
+            if (!$way = $ways->get((int) $id)) {
+                continue;
+            }
+            $changes[$way->id] = [
+                'label' => $this->checkWayLabel((string) ($row['label'] ?? ''), "ways.{$id}.label", $way->id),
+                'value' => $way->is_builtin ? $way->value : $this->checkWayValue($way->method, $row['value'] ?? null, "ways.{$id}.value"),
+                'help' => trim((string) ($row['help'] ?? '')) ?: null,
+                'active' => !empty($row['active']),
+            ];
+        }
+        // Two ways renamed to the same name in one go
+        $names = collect($changes)->pluck('label')->map(fn ($label) => mb_strtolower($label));
+        if ($names->count() !== $names->unique()->count()) {
+            throw ValidationException::withMessages(['ways' => ['Two ways have the same name. Give each its own.']]);
+        }
+        $stillActive = $ways->map(fn (BonusWay $way) => $changes[$way->id]['active'] ?? $way->active)->filter()->count();
+        if ($stillActive === 0) {
+            throw ValidationException::withMessages(['ways' => ['At least one way has to stay in use, or no bonus can be asked for.']]);
+        }
+        DB::transaction(function () use ($changes, $ways) {
+            foreach ($changes as $id => $change) {
+                $ways[$id]->update($change);
+            }
+        });
+
+        return $this->backToWays('The ways were saved.');
+    }
+
+    /** Take a way out of the list. Only one HR added, and only if no request was ever asked with it (hide it instead). */
+    public function deleteWay(int $id)
+    {
+        $this->allow('manage_bonus_settings');
+        $this->waysReady();
+        $way = BonusWay::findOrFail($id);
+        if ($way->is_builtin) {
+            return $this->backToWays("\"{$way->label}\" is built in. It can be hidden but not deleted.", 'error');
+        }
+        if ($way->isUsed()) {
+            return $this->backToWays("\"{$way->label}\" was used for bonus requests, so it stays on record. Hide it instead.", 'error');
+        }
+        $way->delete();
+        // Close the gap, so the numbers stay 1, 2, 3... (never past 9)
+        foreach (BonusWay::catalog()->values() as $position => $remaining) {
+            $remaining->update(['sort_order' => min(BonusWay::ORDER_MAX, $position + 1)]);
+        }
+
+        return $this->backToWays("\"{$way->label}\" was deleted.");
     }
 
     public function saveSettings(Request $request)

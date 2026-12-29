@@ -34,7 +34,7 @@
                     <div class="card-header card-no-border d-flex align-items-center flex-wrap gap-2">
                         <div>
                             <h5 class="mb-0">Ways of leaving</h5>
-                            <small class="text-muted">The list HR picks from under "How they are leaving" when an exit is started. Add your own, and decide which need notice or supporting documents.</small>
+                            <small class="text-muted">The list HR picks from under "How they are leaving" when an exit is started. Add your own, and decide which need notice, supporting documents or a notice to clear.</small>
                         </div>
                         <div class="ms-auto d-flex gap-2">
                             <a href="{{ route('employee.termination.index') }}" class="btn btn-light btn-sm">Back to the exits</a>
@@ -49,17 +49,17 @@
 
                         <div class="xw-note mb-3">
                             The built-in ways have rules behind them (the shorter notice for probation, the severance for redundancy, what is done when someone dies). You can rename them and change their settings, but not delete them,
-                            and two of them are used by other pages so they stay on. A way you add follows the plain rules: it asks for notice only if you say so. Exits already made keep the way they were saved with, whatever you change here.
+                            and two of them are used by other pages so they stay on. A way you add follows the plain rules: it asks for notice only if you say so, and sends no notice to clear unless you switch it on. Exits already made keep the way they were saved with, whatever you change here.
                         </div>
 
                         <div class="table-responsive">
                             <table class="table xw-table align-middle" id="waysTable">
-                                <thead><tr><th>Order</th><th>Way of leaving</th><th>Notice</th><th>Documents</th><th>Used by</th><th>Status</th><th></th></tr></thead>
+                                <thead><tr><th>Order</th><th>Way of leaving</th><th>Notice</th><th>Documents</th><th>Notice to clear</th><th>Used by</th><th>Status</th><th></th></tr></thead>
                                 <tbody>
                                     @foreach($ways as $way)
                                         @php $used = $usage[$way->id] ?? 0; @endphp
                                         <tr @class(['xw-off' => !$way->is_active]) data-way="{{ $way->id }}"
-                                            data-name="{{ $way->name }}" data-hint="{{ $way->hint }}" data-notice="{{ $way->expects_notice ? 1 : 0 }}" data-documents="{{ $way->requires_documents ? 1 : 0 }}"
+                                            data-name="{{ $way->name }}" data-hint="{{ $way->hint }}" data-notice="{{ $way->expects_notice ? 1 : 0 }}" data-documents="{{ $way->requires_documents ? 1 : 0 }}" data-clear="{{ $way->sends_clearance_notice ? 1 : 0 }}"
                                             data-active="{{ $way->is_active ? 1 : 0 }}" data-order="{{ $way->sort_order }}" data-core="{{ $way->is_core ? 1 : 0 }}" data-builtin="{{ $way->is_builtin ? 1 : 0 }}">
                                             <td class="text-muted">{{ $way->sort_order }}</td>
                                             <td>
@@ -68,6 +68,7 @@
                                             </td>
                                             <td>@if($way->expects_notice)<span class="xw-chip is-yes">Expected</span>@else<span class="xw-chip">Not expected</span>@endif</td>
                                             <td>@if($way->requires_documents)<span class="xw-chip is-docs">Compulsory</span>@else<span class="xw-chip">Optional</span>@endif</td>
+                                            <td>@if($way->sends_clearance_notice)<span class="xw-chip is-docs">Sent</span>@else<span class="xw-chip">Not sent</span>@endif</td>
                                             <td class="text-nowrap">{{ $used }} {{ $used === 1 ? 'exit' : 'exits' }}</td>
                                             <td>@if($way->is_active)<span class="xw-chip is-yes">On</span>@else<span class="xw-chip is-off">Switched off</span>@endif</td>
                                             <td class="text-end text-nowrap">
@@ -121,6 +122,11 @@
                     <span class="xw-track" aria-hidden="true"></span>
                     <span><span class="xw-switch-title">Supporting documents are compulsory</span><span class="xw-switch-help d-block">At least one document, such as the letter, must be attached before an exit with this way can be saved or completed.</span></span>
                 </label>
+                <label class="xw-switch" for="wayClear">
+                    <input type="hidden" name="sends_clearance_notice" value="0"><input type="checkbox" name="sends_clearance_notice" value="1" id="wayClear">
+                    <span class="xw-track" aria-hidden="true"></span>
+                    <span><span class="xw-switch-title">Send a notice to clear</span><span class="xw-switch-help d-block">When an exit with this way starts, the person is emailed to come and clear with the company within {{ (int) config('exits.clearance_notice_days', 14) }} days. Only after those days can their assets be recorded as not returned.</span></span>
+                </label>
                 <label class="xw-switch" for="wayActive">
                     <input type="hidden" name="is_active" id="wayActiveHidden" value="0"><input type="checkbox" name="is_active" value="1" id="wayActive">
                     <span class="xw-track" aria-hidden="true"></span>
@@ -157,6 +163,7 @@ $(document).ready(function () {
         $('#wayHint').val(values.hint || '');
         $('#wayNotice').prop('checked', String(values.notice) === '1');
         $('#wayDocuments').prop('checked', String(values.documents) === '1');
+        $('#wayClear').prop('checked', String(values.clear) === '1');
         $('#wayOrder').val(values.order === undefined || values.order === null ? '' : values.order);
         // The two ways other pages create exits with always stay on
         const on = values.active === undefined ? true : String(values.active) === '1';
@@ -166,11 +173,11 @@ $(document).ready(function () {
         modal.show();
     }
 
-    $('#addWay').on('click', function () { open('add', null, { notice: 0, documents: 0, active: 1 }, false); });
+    $('#addWay').on('click', function () { open('add', null, { notice: 0, documents: 0, clear: 0, active: 1 }, false); });
     $('#waysTable').on('click', '.edit-way', function () {
         const $row = $(this).closest('tr');
         open('edit', $row.data('way'), {
-            name: $row.attr('data-name'), hint: $row.attr('data-hint'), notice: $row.attr('data-notice'), documents: $row.attr('data-documents'),
+            name: $row.attr('data-name'), hint: $row.attr('data-hint'), notice: $row.attr('data-notice'), documents: $row.attr('data-documents'), clear: $row.attr('data-clear'),
             active: $row.attr('data-active'), order: $row.attr('data-order')
         }, $row.attr('data-core') === '1');
     });
@@ -179,7 +186,7 @@ $(document).ready(function () {
     if (failed) {
         const $row = failed.id ? $('#waysTable tr[data-way="' + failed.id + '"]') : $();
         open(failed.mode, failed.id, {
-            name: failed.values.name, hint: failed.values.hint, notice: failed.values.expects_notice, documents: failed.values.requires_documents,
+            name: failed.values.name, hint: failed.values.hint, notice: failed.values.expects_notice, documents: failed.values.requires_documents, clear: failed.values.sends_clearance_notice,
             active: failed.values.is_active, order: failed.values.sort_order
         }, $row.attr('data-core') === '1');
     }

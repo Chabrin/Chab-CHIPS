@@ -45,10 +45,19 @@ class DisciplineNotices
         $name = $case->staff?->full_names ?? 'an employee';
         $employee = fn () => $this->employee($case);
         $hr = fn () => $this->withoutEmployee($this->role('hr_manager'), $case);
+        // The head of department the case was sent to (it stays theirs to read after it moves to HR), and whoever runs it now
+        $head = fn () => $this->withoutEmployee($this->usersOfStaff([$case->head_staff_id]), $case);
+        $atDepartment = app(DisciplineHandling::class)->atDepartment($case);
+        $handlers = fn () => $atDepartment ? $head() : $hr();
+        $headName = $case->head?->full_names ?? 'the head of department';
+        $why = $case->escalation_reason ? " Reason: {$case->escalation_reason}" : '';
         $deadline = $case->showCauseNotice?->response_deadline?->format('d M Y, h:i A');
 
         return match ($type) {
-            'incident_reported' => [[$hr(), "A complaint about {$name} was filed and waits to be registered.", false]],
+            'incident_reported' => $atDepartment
+                ? [[$head(), "A complaint about {$name} was sent to you. Open case {$number} and register it.", false], [$hr(), "A complaint about {$name} (case {$number}) was sent to {$headName}, head of department.", false]]
+                : [[$hr(), "A complaint about {$name} was filed and waits to be registered.", false]],
+            'case_confirmed' => [[$this->reporter($case), "The complaint about {$name} was confirmed and the case is open ({$number}).", false]],
             'case_registered' => [[$this->reporter($case), "The complaint about {$name} was registered.", false]],
             'case_rejected' => [[$this->reporter($case), "The complaint about {$name} was not taken forward.", false]],
             'investigator_assigned' => [[$this->withoutEmployee($this->investigators($case), $case), "You are the investigator of case {$number} ({$name}).", false]],
@@ -56,18 +65,26 @@ class DisciplineNotices
             'investigation_suspension' => [[$employee(), 'You are suspended on full pay while the matter is investigated.', true], [$hr(), "{$name} was suspended pending investigation.", false]],
             'suspension_lifted' => [[$employee(), 'Your suspension has been lifted.', true], [$hr(), "The suspension of {$name} was lifted.", false]],
             'show_cause_issued' => [[$employee(), 'A show cause letter has been issued to you. Reply' . ($deadline ? " by {$deadline}" : '') . ' under My Disciplinary Cases.', true]],
-            'extension_requested' => [[$hr(), "{$name} asked for more time to answer the show cause letter.", false]],
+            'extension_requested' => [[$handlers(), "{$name} asked for more time to answer the show cause letter.", false]],
             'deadline_extended' => [[$employee(), 'The deadline for your response has changed' . ($deadline ? " to {$deadline}" : '') . '.', true]],
-            'employee_response_received' => [[$hr()->merge($this->withoutEmployee($this->investigators($case), $case))->unique('id'), "{$name} has answered the show cause letter.", false]],
+            'employee_response_received' => [[$handlers()->merge($this->withoutEmployee($this->investigators($case), $case))->unique('id'), "{$name} has answered the show cause letter.", false]],
             'hearing_scheduled' => [
                 [$employee(), 'A disciplinary hearing has been scheduled. Read the hearing notice under My Disciplinary Cases.', true],
                 [$this->withoutEmployee($this->committee($case), $case), "You are on the hearing committee of case {$number} ({$name}).", false],
             ],
-            'outcome_decided' => [[$employee(), 'A decision has been made. Read the decision letter under My Disciplinary Cases.', true]],
-            'appeal_filed' => [[$hr()->merge($this->withoutEmployee($this->role('directors'), $case))->unique('id'), "{$name} has appealed the decision in case {$number}.", false]],
-            'appeal_decided' => [[$employee(), 'Your appeal has been decided. See My Disciplinary Cases.', true], [$hr(), "The appeal of {$name} has been decided.", false]],
+            'outcome_decided' => array_merge(
+                [[$employee(), 'A decision has been made. Read the decision letter under My Disciplinary Cases.', true]],
+                $atDepartment ? [[$hr(), "A decision was recorded in case {$number} ({$name}) by {$headName}. HR checks the case at step 13.", false]] : []
+            ),
+            'appeal_filed' => [[$hr()->merge($head())->merge($this->withoutEmployee($this->role('directors'), $case))->unique('id'), "{$name} has appealed the decision in case {$number}.", false]],
+            'appeal_decided' => [[$employee(), 'Your appeal has been decided. See My Disciplinary Cases.', true], [$hr()->merge($head())->unique('id'), "The appeal of {$name} has been decided.", false]],
             'training_assigned' => [[$employee(), 'Training has been assigned to you after your disciplinary case.', true]],
-            'case_closed' => [[$employee(), "Case {$number} has been closed.", true], [$hr(), "Case {$number} ({$name}) has been closed.", false]],
+            'case_closed' => [[$employee(), "Case {$number} has been closed.", true], [$hr()->merge($head())->unique('id'), "Case {$number} ({$name}) has been closed.", false]],
+            'case_escalated' => [
+                [$hr(), "Case {$number} ({$name}) was passed to HR and needs you." . $why, false],
+                [$head(), "Case {$number} ({$name}) is with HR now. You can still read it." . $why, false],
+            ],
+            'case_taken_over' => [[$head(), "HR has taken over case {$number} ({$name}). You can still read it." . $why, false]],
             default => [],
         };
     }

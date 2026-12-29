@@ -8,6 +8,7 @@ use App\Services\Discipline\DisciplineAccess;
 use App\Services\Discipline\DisciplineCalendar;
 use App\Services\Discipline\DisciplineDocuments;
 use App\Services\Discipline\DisciplineFile;
+use App\Services\Discipline\DisciplineHandling;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
@@ -82,13 +83,15 @@ class DisciplineTrackerController extends Controller implements HasMiddleware
             $cases = DisciplineCase::with([
                 'staff:id,full_names,staff_number',
                 'position:id,position_name',
-                'createdBy:id,name'
+                'createdBy:id,name',
+                'head:id,full_names'
             ])
             ->orderBy('date_time', 'desc')
             ->get()
             ->filter(fn ($case) => app(DisciplineAccess::class)->canView(Auth::user(), $case))
             ->values()
             ->map(function ($case) {
+                $atDepartment = app(DisciplineHandling::class)->atDepartment($case);
                 return [
                     'id' => $case->id,
                     'case_number' => $case->case_number,
@@ -108,6 +111,9 @@ class DisciplineTrackerController extends Controller implements HasMiddleware
                     'encrypted_case_id' => Crypt::encrypt($case->id),
                     'can_view' => true,
                     'can_update' => app(DisciplineAccess::class)->runs(Auth::user(), $case),
+                    'handled_by' => $atDepartment ? 'Head of department' : 'HR',
+                    'handler' => $atDepartment ? ($case->head->full_names ?? null) : null,
+                    'escalated' => $case->escalated_at !== null,
                 ];
             });
 
@@ -164,7 +170,22 @@ class DisciplineTrackerController extends Controller implements HasMiddleware
             // Get available steps based on current progress
             $availableSteps = $this->getAvailableSteps($case);
 
-            return view('discipline_tracker.show', compact('case', 'availableSteps'));
+            $access = app(DisciplineAccess::class);
+            $user = Auth::user();
+            $handling = [
+                'atDepartment' => app(DisciplineHandling::class)->atDepartment($case),
+                'canRun' => $access->runs($user, $case),
+                'canHrRun' => $access->runsAsHr($user, $case),
+                'canCheck' => $access->checks($user, $case),
+                'canEscalate' => $access->canEscalate($user, $case) && !$case->outcome,
+                'canTakeOver' => $access->canTakeOver($user, $case) && !$access->canEscalate($user, $case) && (int) $case->current_step < 13,
+                // Someone who can only read: HR on a department's case, the head once it is with HR
+                'readOnly' => !$access->runs($user, $case) && !$access->isInvestigator($user, $case) && !$access->isCommittee($user, $case)
+                    && !($access->checks($user, $case) && (int) $case->current_step >= 13),
+                'canExtend' => $access->runs($user, $case) && ($user->isAbleTo('extend_discipline_response_deadline') || $access->isHandler($user, $case)),
+            ];
+
+            return view('discipline_tracker.show', compact('case', 'availableSteps', 'handling'));
         } catch (\Exception $e) {
             try {
                 ErrorDispatcher::dispatch($e);
@@ -228,18 +249,27 @@ class DisciplineTrackerController extends Controller implements HasMiddleware
             }
             $caseNumber = "DSC-{$year}-{$newNumber}";
 
-            // Create main case
+            // The head of the employee's department handles it, unless it has to go to HR (see DisciplineHandling)
+            $routing = app(DisciplineHandling::class)->route(
+                Staff::find($validated['staff_id']), $validated['severity_level'], (bool) ($validated['police_involved'] ?? false), (int) $validated['reported_by'] ?: null
+            );
+            $summary = $routing['summary'];
+            unset($routing['summary']);
+            $atDepartment = $routing['handling_level'] === DisciplineHandling::DEPARTMENT;
+
+            // Create main case. One that goes to the head needs no confirmation first: the head's decision to register it (step 2) is the check.
+            // One that goes to HR waits to be confirmed on the Maker-Checker page, as before.
             $case = DisciplineCase::create([
                 'case_number' => $caseNumber,
                 'staff_id' => $validated['staff_id'],
                 'position_id' => $validated['position_id'],
                 'current_step' => 1,
-                'current_status_id' => 1, // Open
+                'current_status_id' => $atDepartment ? 5 : 1, // 5 Open, 1 Pending confirmation
                 'severity_level' => $validated['severity_level'],
                 'is_anonymous' => $validated['is_anonymous'] ?? false,
                 'created_by' => Auth::id(),
                 'date_time' => now(),
-            ]);
+            ] + $routing);
             Log::info('Created Discipline Case with ID: ' . $case->id);
 
             // Create incident report
@@ -275,7 +305,7 @@ class DisciplineTrackerController extends Controller implements HasMiddleware
 
             // Log activity
             Log::info('Logging activity for Case ID: ' . $case->id);
-            $activityLog = $this->logActivity($case->id, 1, 'Step Completed', 'Incident report created');
+            $activityLog = $this->logActivity($case->id, 1, 'Step Completed', 'Incident report created. ' . $summary);
             Log::info('Activity logged with ID: ' . $activityLog->id);
 
             // Send notifications (HR, relevant managers)
@@ -289,7 +319,7 @@ class DisciplineTrackerController extends Controller implements HasMiddleware
             Log::info('Incident report created successfully for Case ID: ' . $case->id);
 
             if (!$runs) {
-                return redirect()->route('self-service.my-disciplinary-cases')->with('success', "Your complaint was sent to HR ({$caseNumber}).");
+                return redirect()->route('self-service.my-disciplinary-cases')->with('success', 'Your complaint was sent to ' . ($atDepartment ? 'the head of department' : 'HR') . " ({$caseNumber}).");
             }
 
             return redirect()->route('discipline.tracker.index', Crypt::encrypt($case->id))
@@ -685,9 +715,12 @@ class DisciplineTrackerController extends Controller implements HasMiddleware
             // Log activity
             $this->logActivity($case->id, 5, 'Step Completed', 'Witness statement added');
 
+            // A head who is a witness cannot judge the case: it goes to HR
+            $passed = app(DisciplineHandling::class)->escalateOnConflict($case->fresh());
+
             DB::commit();
 
-            return response()->json(['success' => true, 'message' => 'Witness statement added successfully']);
+            return response()->json(['success' => true, 'message' => 'Witness statement added successfully' . ($passed ? '. The head of department is a witness, so the case was passed to HR.' : '')]);
 
         } catch (ValidationException $e) {
             DB::rollBack();
@@ -1504,6 +1537,15 @@ class DisciplineTrackerController extends Controller implements HasMiddleware
                 'documents.*' => 'nullable|file|max:10240',
             ]);
 
+            $handling = app(DisciplineHandling::class);
+            if ($handling->atDepartment($case) && !in_array($validated['decision'], DisciplineHandling::HEAD_MAY_DECIDE, true)) {
+                $notes = "Findings: {$validated['findings']}\n\nReasoning: {$validated['reasoning']}" . (!empty($validated['sanctions']) ? "\n\nSanctions: {$validated['sanctions']}" : '');
+                $handling->escalate($case, 'sanction', "The head recommends {$validated['decision']}, which only HR decides.", Auth::id(), ['decision' => $validated['decision'], 'notes' => $notes]);
+                DB::commit();
+
+                return response()->json(['success' => true, 'message' => "Your recommendation ({$validated['decision']}) was sent to HR, who will decide. The case is now with HR."]);
+            }
+
             $outcome = DisciplineOutcome::create([
                 'case_id' => $case->id,
                 'decision_date' => $validated['decision_date'],
@@ -1991,6 +2033,44 @@ class DisciplineTrackerController extends Controller implements HasMiddleware
         }
     }
 
+    /** The head hands the case to HR (step 11 at the latest). It does not come back: HR finishes it and the head reads it. */
+    public function escalateCase(Request $request, $caseId)
+    {
+        return $this->moveToHr($request, $caseId, 'head', 'Case escalated to HR.');
+    }
+
+    /** HR takes a case over from the head. */
+    public function takeOverCase(Request $request, $caseId)
+    {
+        return $this->moveToHr($request, $caseId, 'hr_takeover', 'HR has taken the case over.');
+    }
+
+    private function moveToHr(Request $request, $caseId, string $kind, string $done)
+    {
+        DB::beginTransaction();
+        try {
+            $case = DisciplineCase::findOrFail($caseId);
+            $validated = $request->validate(['reason' => 'required|string|min:10|max:2000'], ['reason.required' => 'Write why.', 'reason.min' => 'Write why, in a sentence at least.']);
+            app(DisciplineHandling::class)->escalate($case, $kind, $validated['reason'], Auth::id());
+            DB::commit();
+
+            return response()->json(['success' => true, 'message' => $done]);
+        } catch (ValidationException $e) {
+            DB::rollBack();
+
+            return $this->refused($e);
+        } catch (\Exception $e) {
+            DB::rollBack();
+            try {
+                ErrorDispatcher::dispatch($e);
+            } catch (\Exception $ex) {
+                Log::error('ErrorDispatcher failed: ' . $ex->getMessage());
+            }
+
+            return response()->json(['error' => 'Failed to move the case'], 500);
+        }
+    }
+
     /**
      * Get activity timeline for a case
      */
@@ -2027,24 +2107,7 @@ class DisciplineTrackerController extends Controller implements HasMiddleware
      */
     private function getStepName($stepNumber)
     {
-        $steps = [
-            1 => 'Create Incident Report',
-            2 => 'Register Case & Notify HR',
-            3 => 'Assign Investigator',
-            4 => 'Upload Evidence',
-            5 => 'Add Witness Statements',
-            6 => 'Record Investigation Notes',
-            7 => 'Issue Show Cause Notice',
-            8 => 'Employee Submits Response',
-            9 => 'Schedule Hearing',
-            10 => 'Record Hearing Minutes',
-            11 => 'Save Final Outcome',
-            12 => 'Assign Training (Optional)',
-            13 => 'Update Employee Disciplinary History',
-            14 => 'Close Case',
-        ];
-
-        return $steps[$stepNumber] ?? 'Unknown Step';
+        return \App\Services\Discipline\DisciplineStage::STEP_NAMES[(int) $stepNumber] ?? 'Unknown Step';
     }
 
     /**

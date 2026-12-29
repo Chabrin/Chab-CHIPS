@@ -104,7 +104,11 @@ class SelfServiceController extends Controller
                 'witnessStatements',
             ])->findOrFail($staffId);
     
-            return view('self-service.my-disciplinary-cases', compact('staff'));
+            // Cases sent to this person as head of department: they are not on the Discipline Tracker menu unless their role has it
+            $headCases = \App\Models\DisciplineCase::with('staff:id,full_names')->where('head_staff_id', $staffId)->where('staff_id', '!=', $staffId)
+                ->orderByDesc('date_time')->get();
+
+            return view('self-service.my-disciplinary-cases', compact('staff', 'headCases'));
     
         } catch (\Exception $e) {
             Log::error('Error loading self disciplinary page: ' . $e->getMessage());

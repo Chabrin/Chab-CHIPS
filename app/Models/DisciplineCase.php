@@ -21,6 +21,16 @@ class DisciplineCase extends Model
         'date_time',
         'closed_at',
         'closed_by',
+        'handling_level',
+        'department_id',
+        'head_staff_id',
+        'routed_reason',
+        'escalated_at',
+        'escalated_by',
+        'escalation_kind',
+        'escalation_reason',
+        'recommended_decision',
+        'recommendation_notes',
     ];
 
     protected $casts = [
@@ -28,9 +38,21 @@ class DisciplineCase extends Model
         'is_anonymous' => 'boolean',
         'date_time' => 'datetime',
         'closed_at' => 'datetime',
+        'escalated_at' => 'datetime',
     ];
 
     public $timestamps = false;
+
+    /** The head of department (or the alternate) the case went to when it was opened. */
+    public function head(): BelongsTo
+    {
+        return $this->belongsTo(Staff::class, 'head_staff_id');
+    }
+
+    public function department(): BelongsTo
+    {
+        return $this->belongsTo(Department::class, 'department_id');
+    }
 
     public function staff(): BelongsTo
     {

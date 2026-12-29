@@ -339,6 +339,8 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::get('/discipline/tracker/case/{caseId}/implementation-letter', [DisciplineTrackerController::class, 'implementationLetter'])->name('discipline.tracker.implementation.letter');
     Route::get('/discipline/tracker/document/{type}/{id}', [DisciplineTrackerController::class, 'downloadDocument'])->whereNumber('id')->name('discipline.tracker.document');
     Route::post('/discipline/tracker/case/{caseId}/skip-step', [DisciplineTrackerController::class, 'skipStep'])->name('discipline.tracker.skip.step');
+    Route::post('/discipline/tracker/case/{caseId}/escalate', [DisciplineTrackerController::class, 'escalateCase'])->name('discipline.tracker.escalate');
+    Route::post('/discipline/tracker/case/{caseId}/take-over', [DisciplineTrackerController::class, 'takeOverCase'])->name('discipline.tracker.take.over');
 
     // Employee Termination: the staff exit process (start, clearance, exit interview, complete, reopen, cancel) and the Certificate of Service.
     // The first addresses are the ones the termination pages always had, so the menu entry does not change.
@@ -357,6 +359,8 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::post('/hr/employee/termination/{id}', [App\Http\Controllers\StaffExitsController::class, 'update'])->name('employee.termination.update');
     Route::delete('/ajax/hr/employee/termination/document/{id}/delete', [App\Http\Controllers\StaffExitsController::class, 'documentDelete']);
     Route::post('/hr/employee/termination/{id}/clearance', [App\Http\Controllers\StaffExitsController::class, 'clearance'])->name('employee.termination.clearance');
+    Route::post('/hr/employee/termination/{id}/notice', [App\Http\Controllers\StaffExitsController::class, 'notice'])->name('employee.termination.notice');
+    Route::post('/hr/employee/termination/{id}/notice/given', [App\Http\Controllers\StaffExitsController::class, 'noticeGiven'])->name('employee.termination.notice.given');
     Route::post('/hr/employee/termination/{id}/interview', [App\Http\Controllers\StaffExitsController::class, 'interview'])->name('employee.termination.interview');
     Route::post('/hr/employee/termination/{id}/interview/skip', [App\Http\Controllers\StaffExitsController::class, 'skipInterview'])->name('employee.termination.interview.skip');
     Route::post('/hr/employee/termination/{id}/complete', [App\Http\Controllers\StaffExitsController::class, 'complete'])->name('employee.termination.complete');
@@ -542,6 +546,9 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::post('/payroll/bonus-requests', [App\Http\Controllers\BonusRequestsController::class, 'store'])->name('bonus-requests.store');
     Route::post('/payroll/bonus-requests/settings', [App\Http\Controllers\BonusRequestsController::class, 'saveSettings'])->name('bonus-requests.settings');
     Route::post('/payroll/bonus-requests/gratuity-defaults', [App\Http\Controllers\BonusRequestsController::class, 'saveGratuityDefaults'])->name('bonus-requests.gratuity-defaults');
+    Route::post('/payroll/bonus-requests/ways', [App\Http\Controllers\BonusRequestsController::class, 'storeWay'])->name('bonus-requests.ways.store');
+    Route::post('/payroll/bonus-requests/ways/save', [App\Http\Controllers\BonusRequestsController::class, 'saveWays'])->name('bonus-requests.ways.save');
+    Route::post('/payroll/bonus-requests/ways/{id}/delete', [App\Http\Controllers\BonusRequestsController::class, 'deleteWay'])->whereNumber('id')->name('bonus-requests.ways.delete');
     Route::get('/payroll/bonus-requests/{token}', [App\Http\Controllers\BonusRequestsController::class, 'show'])->name('bonus-requests.show');
     Route::post('/payroll/bonus-requests/{token}/approve', [App\Http\Controllers\BonusRequestsController::class, 'approve'])->name('bonus-requests.approve');
     Route::post('/payroll/bonus-requests/{token}/reject', [App\Http\Controllers\BonusRequestsController::class, 'reject'])->name('bonus-requests.reject');

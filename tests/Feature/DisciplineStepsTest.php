@@ -5,6 +5,8 @@ namespace Tests\Feature;
 use App\Http\Controllers\DisciplineTrackerController;
 use App\Http\Middleware\DisciplineGate;
 use App\Models\DisciplineCase;
+use App\Models\Staff;
+use App\Services\Discipline\DisciplineHandling;
 use App\Models\Notification;
 use App\Models\User;
 use App\Services\Discipline\DisciplineCalendar;
@@ -12,7 +14,11 @@ use Carbon\Carbon;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\View;
+use Illuminate\Support\ViewErrorBag;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
@@ -30,6 +36,11 @@ class DisciplineStepsTest extends TestCase
     private const DIRECTOR = ['read_discipline_records', 'decide_discipline_appeals'];
 
     private int $caseId;
+
+    /** Who runs the steps in toSignedMinutes(): HR, or the head of department once the case is at the department. */
+    private int $runnerStaff = 10;
+
+    private array $runnerPermissions = self::HR;
 
     protected function setUp(): void
     {
@@ -61,7 +72,7 @@ class DisciplineStepsTest extends TestCase
         }
         foreach (['2026_07_24_000002_add_source_refs_to_discipline_show_cause_documents', '2026_07_24_000004_add_recommendation_and_signature_to_discipline_hearing_minutes',
             '2026_07_24_000005_create_discipline_suspensions_table', '2026_07_24_000006_add_decision_to_discipline_case_registrations', '2026_07_24_000007_create_discipline_appeals_table',
-            '2026_12_16_100000_complete_the_disciplinary_process'] as $migration) {
+            '2026_12_16_100000_complete_the_disciplinary_process', '2026_12_29_140000_add_handling_to_discipline_cases'] as $migration) {
             (require database_path("migrations/{$migration}.php"))->up();
         }
         Schema::disableForeignKeyConstraints();
@@ -72,6 +83,14 @@ class DisciplineStepsTest extends TestCase
             }
             $t->integer('current_status_id')->default(1);
             $t->integer('position_id')->nullable();
+            $t->integer('department_id')->nullable();
+        });
+        Schema::create('sys_set_departments', function (Blueprint $t) {
+            $t->id(); $t->string('department_name')->nullable(); $t->integer('head_staff_id')->nullable(); $t->integer('alternate_staff_id')->nullable();
+        });
+        Schema::create('confirmation_logs', function (Blueprint $t) {
+            $t->id(); $t->string('section')->nullable(); $t->string('model')->nullable(); $t->string('action')->nullable(); $t->text('ids')->nullable(); $t->integer('confirmed_by')->nullable();
+            $t->dateTime('confirmed_at')->nullable(); $t->string('approval_stage')->nullable(); $t->text('metadata')->nullable(); $t->timestamps();
         });
         Schema::create('sys_set_staff_positions', function (Blueprint $t) { $t->id(); $t->string('position_name')->nullable(); });
         Schema::create('josya_users', function (Blueprint $t) { $t->id(); $t->string('name')->nullable(); $t->integer('block')->default(0); $t->integer('staff_id')->nullable(); });
@@ -113,6 +132,21 @@ class DisciplineStepsTest extends TestCase
     private function hr(): static
     {
         return $this->as(10, self::HR);
+    }
+
+    private function runner(): static
+    {
+        return $this->as($this->runnerStaff, $this->runnerPermissions);
+    }
+
+    /** The case belongs to Operations (department 1), whose head is Carl (3) with Mark (4) as alternate, and Carl handles it. */
+    private function atTheDepartment(): void
+    {
+        DB::table('sys_set_departments')->insert(['id' => 1, 'department_name' => 'Operations', 'head_staff_id' => 3, 'alternate_staff_id' => 4]);
+        DB::table('sys_staff')->whereIn('id', [1, 2, 3, 4, 5, 6, 12])->update(['department_id' => 1]);
+        DB::table('discipline_cases')->where('id', $this->caseId)->update(['handling_level' => 'department', 'department_id' => 1, 'head_staff_id' => 3, 'current_status_id' => 5]);
+        $this->runnerStaff = 3;
+        $this->runnerPermissions = [];
     }
 
     private function to(string $route, array $data = [], mixed $case = null)
@@ -180,15 +214,15 @@ class DisciplineStepsTest extends TestCase
     /** Take the case from registration to the signed minutes. */
     private function toSignedMinutes(): void
     {
-        $this->hr()->to('register.case', ['decision' => 'Proceed', 'priority' => 'High'], encrypt($this->caseId))->assertOk();
+        $this->runner()->to('register.case', ['decision' => 'Proceed', 'priority' => 'High'], encrypt($this->caseId))->assertOk();
         $this->to('assign.investigator', ['investigator_id' => 2])->assertOk();
         $this->as(2)->to('upload.evidence', ['evidence_type' => 'Document', 'evidence_source' => null, 'evidence_description' => 'Register', 'chain_of_custody' => null])->assertOk();
         $this->to('add.witness', ['witness_name' => 'Will', 'witness_staff_id' => 6, 'witness_contact' => null, 'witness_role' => null, 'statement_date' => now()->toDateString(), 'sworn_before' => null, 'statement_text' => 'Saw it.'])->assertOk();
         $this->to('add.note', ['note_type' => 'General', 'note_date' => now()->toDateString(), 'note_text' => 'Checked the gate log.'])->assertOk();
         $this->to('investigation.report', $this->findings())->assertOk();
-        $this->hr()->showCause()->assertOk();
+        $this->runner()->showCause()->assertOk();
         $this->as(1)->to('submit.response', $this->response())->assertOk();
-        $this->hr()->to('schedule.hearing', $this->hearing())->assertOk();
+        $this->runner()->to('schedule.hearing', $this->hearing())->assertOk();
         $this->as(3)->to('record.minutes', $this->minutes())->assertOk();
         $this->to('approve.minutes', ['signature_attestation' => 'Carl Chair'])->assertOk();
     }
@@ -390,6 +424,287 @@ class DisciplineStepsTest extends TestCase
         $this->get(route('discipline.tracker.implementation.letter', $this->caseId))->assertStatus(422);
         $this->travelTo('2026-12-24 09:00:00');
         $this->get(route('discipline.tracker.implementation.letter', $this->caseId))->assertOk();
+    }
+
+    // ── the hierarchy: the head of department first, HR when it is more than that ────
+
+    public function test_a_new_case_goes_to_the_head_of_the_department_and_opens_at_once(): void
+    {
+        $this->atTheDepartment();
+        $response = $this->as(12)->post(route('discipline.tracker.store.incident'), [
+            'staff_id' => 1, 'position_id' => 1, 'incident_date_time' => now()->subDay()->format('Y-m-d H:i'), 'incident_description' => 'Left the shift early.',
+            'severity_level' => 'Minor', 'reported_by' => 12,
+            'location' => '', 'incident_type_id' => '', 'immediate_action_taken' => '', // the form always sends them
+        ]);
+        $this->assertSame(route('self-service.my-disciplinary-cases'), $response->headers->get('Location'), json_encode([session('errors')?->all(), session('error')]));
+
+        $case = DisciplineCase::where('case_number', '!=', 'DSC-2026-001')->firstOrFail();
+        $this->assertSame(['department', 1, 3, 5, 2], [$case->handling_level, (int) $case->department_id, (int) $case->head_staff_id, (int) $case->current_status_id, (int) $case->current_step], 'with Carl, open, ready to register');
+        $this->assertStringContainsString('Sent to CARL CHAIR, head of Operations', DB::table('discipline_activity_log')->where('case_id', $case->id)->value('activity_description'));
+        $this->assertGreaterThan(0, $this->bells(3), 'the head is told');
+        $this->assertGreaterThan(0, $this->bells(10), 'HR is told it went to the head');
+    }
+
+    public function test_a_case_goes_to_hr_when_it_cannot_go_to_the_head(): void
+    {
+        $this->atTheDepartment();
+        DB::table('sys_set_departments')->insert(['id' => 2, 'department_name' => 'Admin']);
+        DB::table('sys_staff')->where('id', 10)->update(['department_id' => 2]);
+        $route = fn (int $accused, string $severity = 'Minor', bool $police = false, ?int $reporter = 12) => app(DisciplineHandling::class)->route(Staff::find($accused), $severity, $police, $reporter);
+
+        $this->assertSame([DisciplineHandling::DEPARTMENT, 3], [$route(1)['handling_level'], $route(1)['head_staff_id']]);
+        $this->assertStringContainsString('no department', $route(7)['routed_reason'], 'Sam has no department');
+        $this->assertStringContainsString('Serious', $route(1, 'Serious')['routed_reason']);
+        $this->assertStringContainsString('Gross Misconduct', $route(1, 'Gross Misconduct')['routed_reason']);
+        $this->assertStringContainsString('police', $route(1, 'Minor', true)['routed_reason']);
+        $this->assertStringContainsString('No head selected for Admin', $route(10)['routed_reason']);
+        $this->assertStringContainsString('is the employee the case is about', $route(3)['routed_reason'], 'the head is the accused: the alternate does not take it');
+
+        $viaAlternate = $route(1, 'Minor', false, 3); // the head reported it
+        $this->assertSame([DisciplineHandling::DEPARTMENT, 4], [$viaAlternate['handling_level'], $viaAlternate['head_staff_id']], 'the alternate takes it');
+        $this->assertSame(DisciplineHandling::HR, $route(4, 'Minor', false, 3)['handling_level'], 'the head reported it and the alternate is the accused');
+
+        DB::table('sys_staff')->where('id', 3)->update(['current_status_id' => 3]);
+        $this->assertStringContainsString('no longer an active member', $route(1)['routed_reason'], 'a head who left counts as no head');
+    }
+
+    public function test_the_head_runs_the_case_and_hr_can_only_read_it(): void
+    {
+        $this->atTheDepartment();
+        $register = ['decision' => 'Proceed', 'priority' => 'High'];
+
+        $this->hr()->to('register.case', $register, encrypt($this->caseId))->assertForbidden()->assertJsonFragment(['error' => 'This case is with the head of department (CARL CHAIR). HR can read it and can take it over from the case page.']);
+        $this->as(7)->to('register.case', $register, encrypt($this->caseId))->assertForbidden();
+        $this->as(4)->to('register.case', $register, encrypt($this->caseId))->assertForbidden(); // the alternate does not run it while Carl has it
+
+        $this->hr();
+        $this->getJson(route('discipline.tracker.timeline', $this->caseId))->assertOk();
+        $this->assertSame(1, count($this->getJson(route('discipline.tracker.cases.list'))->json('cases')), 'HR sees it in the list');
+        $this->assertSame(['Head of department', 'CARL CHAIR'], [$this->getJson(route('discipline.tracker.cases.list'))->json('cases.0.handled_by'), $this->getJson(route('discipline.tracker.cases.list'))->json('cases.0.handler')]);
+
+        $this->as(3)->to('register.case', $register, encrypt($this->caseId))->assertOk();
+        $this->assertSame(3, $this->step());
+        $this->as(3);
+        $this->assertSame(1, count($this->getJson(route('discipline.tracker.cases.list'))->json('cases')), 'the head sees the case sent to them');
+
+        $this->hr()->to('assign.investigator', ['investigator_id' => 2])->assertForbidden();
+        $this->as(3)->to('assign.investigator', ['investigator_id' => 2])->assertOk();
+        $this->to('suspend.pending', ['reason' => 'To protect the evidence.'])->assertForbidden()->assertJsonFragment(['error' => 'Suspension and the exit are done by HR. Escalate the case to HR to use them.']);
+        $this->hr()->to('suspend.pending', ['reason' => 'To protect the evidence.'])->assertForbidden();
+    }
+
+    public function test_the_head_decides_up_to_a_final_warning_and_hr_checks_the_file(): void
+    {
+        $this->atTheDepartment();
+        $this->toSignedMinutes();
+        $this->assertSame(11, $this->step());
+
+        $this->hr()->to('save.outcome', $this->decision())->assertForbidden();
+        $this->as(3)->to('save.outcome', $this->decision('Final Warning'))->assertOk();
+        $this->assertSame(['Final Warning', 'department'], [DB::table('discipline_outcomes')->value('decision'), DisciplineCase::find($this->caseId)->handling_level], 'decided by the head, still at the department');
+        $this->assertGreaterThan(0, $this->bells(10), 'HR is told a decision is waiting for its check');
+
+        $this->to('assign.training', ['training_type' => 'Time keeping'])->assertOk();
+        $this->assertSame(13, $this->step());
+        $this->to('update.history', ['update_type' => 'Warning Added', 'details' => 'Final warning', 'expiry_date' => null])->assertForbidden()->assertJsonFragment(['error' => 'You ran this case, so HR checks it: someone else in HR has to do this step.']);
+        $this->as(7)->to('update.history', ['update_type' => 'Warning Added', 'details' => 'x', 'expiry_date' => null])->assertForbidden();
+
+        $this->hr()->to('update.history', ['update_type' => 'Warning Added', 'details' => 'Final warning', 'expiry_date' => null])->assertOk();
+        $this->as(3)->to('close.case', ['closure_date' => now()->toDateString(), 'closure_reason' => 'Resolved', 'closure_notes' => null])->assertForbidden();
+        $this->hr()->to('close.case', ['closure_date' => now()->toDateString(), 'closure_reason' => 'Resolved', 'closure_notes' => null])->assertOk();
+        $this->assertSame(42, (int) DB::table('discipline_cases')->value('current_status_id'));
+    }
+
+    public function test_a_head_who_also_works_in_hr_cannot_check_their_own_case(): void
+    {
+        $this->atTheDepartment();
+        $this->runnerPermissions = self::HR; // Carl is also an HR officer
+        $this->toSignedMinutes();
+        $this->as(3, self::HR)->to('save.outcome', $this->decision())->assertOk();
+        $this->to('assign.training', ['training_type' => 'Time keeping'])->assertOk();
+
+        $this->to('update.history', ['update_type' => 'Warning Added', 'details' => 'x', 'expiry_date' => null])->assertForbidden();
+        $this->as(10, self::HR)->to('update.history', ['update_type' => 'Warning Added', 'details' => 'x', 'expiry_date' => null])->assertOk();
+    }
+
+    public function test_a_sanction_above_the_heads_limit_is_a_recommendation_and_the_case_goes_to_hr(): void
+    {
+        $this->atTheDepartment();
+        $this->toSignedMinutes();
+
+        $this->as(3)->to('save.outcome', $this->decision('Dismissal'))->assertOk()->assertJsonFragment(['success' => true]);
+
+        $case = DisciplineCase::find($this->caseId);
+        $this->assertSame(0, DB::table('discipline_outcomes')->count(), 'the head did not decide it');
+        $this->assertSame(['hr', 'sanction', 'Dismissal', 11], [$case->handling_level, $case->escalation_kind, $case->recommended_decision, (int) $case->current_step]);
+        $this->assertStringContainsString('Late without a good reason.', $case->recommendation_notes);
+        $this->assertSame('Case Escalated', DB::table('discipline_activity_log')->where('case_id', $this->caseId)->orderByDesc('id')->value('activity_type'));
+        $this->assertGreaterThan(0, $this->bells(10), 'HR is told it needs them');
+
+        $this->as(3)->to('save.outcome', $this->decision('Written Warning'))->assertForbidden()->assertJsonFragment(['error' => 'This case was escalated to HR. You can still read it, but HR runs it now.']);
+        $this->as(3);
+        $this->getJson(route('discipline.tracker.timeline', $this->caseId))->assertOk();
+        $this->assertSame(1, count($this->getJson(route('discipline.tracker.cases.list'))->json('cases')), 'the head still reads it');
+
+        $this->hr()->to('save.outcome', $this->decision('Dismissal'))->assertOk();
+        $this->assertSame('Dismissal', DB::table('discipline_outcomes')->value('decision'));
+    }
+
+    public function test_the_head_can_escalate_and_hr_can_take_over_and_neither_comes_back(): void
+    {
+        $this->atTheDepartment();
+        $this->as(3)->to('register.case', ['decision' => 'Proceed', 'priority' => 'High'], encrypt($this->caseId))->assertOk();
+
+        $this->hr()->to('escalate', ['reason' => 'It looks complicated, please step in.'])->assertForbidden();
+        $this->as(3)->to('escalate', ['reason' => 'too short'])->assertStatus(422);
+        $this->to('escalate', ['reason' => 'It involves people in two departments.'])->assertOk();
+
+        $case = DisciplineCase::find($this->caseId);
+        $this->assertSame(['hr', 'head', 'It involves people in two departments.', 103], [$case->handling_level, $case->escalation_kind, $case->escalation_reason, (int) $case->escalated_by]);
+        $this->assertSame('Case Escalated', DB::table('discipline_activity_log')->where('case_id', $this->caseId)->orderByDesc('id')->value('activity_type'));
+        $this->to('escalate', ['reason' => 'Trying to do it again.'])->assertStatus(403)->assertJsonFragment(['error' => 'This case is already with HR.']);
+        $this->to('assign.investigator', ['investigator_id' => 2])->assertForbidden();
+        $this->hr()->to('assign.investigator', ['investigator_id' => 2])->assertOk();
+        $this->assertSame('hr', DisciplineCase::find($this->caseId)->handling_level, 'it does not go back');
+    }
+
+    public function test_hr_takes_a_case_over_with_a_reason_and_not_after_the_decision(): void
+    {
+        $this->atTheDepartment();
+        $this->as(7, self::HR)->to('take.over', ['reason' => 'x'])->assertStatus(422);
+        $this->as(3)->to('take.over', ['reason' => 'I am not HR so I should not be able to.'])->assertForbidden();
+        $this->as(1, self::HR)->to('take.over', ['reason' => 'It is about me and I work in HR.'])->assertForbidden();
+
+        $this->hr()->to('take.over', ['reason' => 'Two complaints from the same team, I will handle both.'])->assertOk();
+        $case = DisciplineCase::find($this->caseId);
+        $this->assertSame(['hr', 'hr_takeover', 110], [$case->handling_level, $case->escalation_kind, (int) $case->escalated_by]);
+        $this->assertGreaterThan(0, $this->bells(3), 'the head is told');
+
+        DB::table('discipline_cases')->where('id', $this->caseId)->update(['handling_level' => 'department', 'current_step' => 13]);
+        $this->hr()->to('take.over', ['reason' => 'Nothing left to take over at the checker step.'])->assertStatus(422);
+    }
+
+    public function test_a_head_who_is_a_witness_hands_the_case_to_hr_by_itself(): void
+    {
+        $this->atTheDepartment();
+        $this->atStep(5);
+        $statement = ['witness_name' => 'CARL CHAIR', 'witness_staff_id' => 3, 'witness_contact' => null, 'witness_role' => null, 'statement_date' => now()->toDateString(), 'sworn_before' => null, 'statement_text' => 'I saw it.'];
+
+        $this->as(3)->to('add.witness', ['witness_name' => 'Will', 'witness_staff_id' => 6] + $statement)->assertOk();
+        $this->assertSame('department', DisciplineCase::find($this->caseId)->handling_level, 'another witness changes nothing');
+
+        $this->to('add.witness', $statement)->assertOk()->assertJsonFragment(['message' => 'Witness statement added successfully. The head of department is a witness, so the case was passed to HR.']);
+        $case = DisciplineCase::find($this->caseId);
+        $this->assertSame(['hr', 'conflict', 0], [$case->handling_level, $case->escalation_kind, (int) $case->escalated_by], 'done by the system');
+        $this->assertSame('The head of department is a witness.', $case->escalation_reason);
+    }
+
+    public function test_a_case_that_does_not_move_goes_to_hr_after_seven_working_days_but_waiting_does_not_count(): void
+    {
+        $this->atTheDepartment();
+        $log = fn (int $case, string $when) => DB::table('discipline_activity_log')->insert(['case_id' => $case, 'step_number' => 2, 'step_name' => 'x', 'activity_type' => 'Step Completed', 'performed_by' => 103, 'performed_at' => $when]);
+        $make = fn (array $over) => DisciplineCase::create($over + ['case_number' => 'DSC-2026-0' . random_int(10, 99), 'staff_id' => 1, 'current_step' => 4, 'current_status_id' => 5, 'severity_level' => 'Minor', 'created_by' => 112,
+            'date_time' => '2026-12-01 09:00:00', 'handling_level' => 'department', 'department_id' => 1, 'head_staff_id' => 3]);
+
+        $log($this->caseId, '2026-12-01 10:00:00'); // today is Monday 14 December: seven working days after Tuesday 1 December was Thursday 10
+        $recent = $make([]);
+        $log($recent->id, '2026-12-10 10:00:00');
+        $waiting = $make(['current_step' => 8]); // the show cause letter is out and the employee has until tomorrow
+        $log($waiting->id, '2026-12-01 10:00:00');
+        DB::table('discipline_show_cause_notices')->insert(['case_id' => $waiting->id, 'issue_date' => '2026-12-01', 'response_deadline' => '2026-12-15', 'allegations' => 'x', 'issued_by' => 103, 'delivered_method' => 'Hand Delivery']);
+        $atChecker = $make(['current_step' => 13]);
+        $log($atChecker->id, '2026-12-01 10:00:00');
+        $withHr = $make(['handling_level' => 'hr']);
+        $log($withHr->id, '2026-12-01 10:00:00');
+
+        $this->artisan('discipline:escalate-stalled', ['--dry-run' => true])->assertExitCode(0);
+        $this->assertSame('department', DisciplineCase::find($this->caseId)->handling_level, 'a preview moves nothing');
+
+        $this->artisan('discipline:escalate-stalled')->assertExitCode(0);
+        $level = fn ($case) => DisciplineCase::find($case instanceof DisciplineCase ? $case->id : $case)->handling_level;
+        $this->assertSame(['hr', 'department', 'department', 'department', 'hr'], [$level($this->caseId), $level($recent), $level($waiting), $level($atChecker), $level($withHr)]);
+
+        $stalled = DisciplineCase::find($this->caseId);
+        $this->assertSame(['stalled', 0], [$stalled->escalation_kind, (int) $stalled->escalated_by]);
+        $this->assertStringContainsString('7 working days', $stalled->escalation_reason);
+
+        $this->travelTo('2026-12-30 09:00:00'); // the employee's time to answer ran out on the 15th, then the head did nothing
+        $this->artisan('discipline:escalate-stalled')->assertExitCode(0);
+        $this->assertSame('hr', $level($waiting), 'the clock starts when the waiting ends');
+    }
+
+    public function test_the_maker_checker_confirms_and_turns_down_a_case_through_the_tracker(): void
+    {
+        $confirm = fn (int $case = null, string $action = 'approve') => $this->postJson(route("ajax.workflow.approval.{$action}", $case ?? $this->caseId), ['section' => 'Staff Discipline Tracker']);
+        DB::table('discipline_cases')->where('id', $this->caseId)->update(['current_status_id' => 1]);
+        $second = DisciplineCase::create(['case_number' => 'DSC-2026-002', 'staff_id' => 6, 'current_step' => 2, 'current_status_id' => 1, 'severity_level' => 'Serious', 'created_by' => 112, 'date_time' => now()]);
+        $list = fn () => collect($this->getJson(route('ajax.workflow.approvals.list', ['section' => 'Staff Discipline Tracker']))->json('records'))->pluck('id')->all();
+
+        $this->as(1, self::HR);
+        $this->assertSame([$second->id], $list(), 'never the case about you');
+        $confirm()->assertStatus(422)->assertJsonFragment(['error' => 'This case is about you, so you cannot act on it. You can reply, ask for more time and appeal under My Disciplinary Cases.']);
+        $this->as(7);
+        $confirm()->assertStatus(422)->assertJsonFragment(['success' => false]);
+        $this->assertSame(1, (int) DisciplineCase::find($this->caseId)->current_status_id, 'nothing changed');
+
+        $this->hr();
+        $this->assertEqualsCanonicalizing([$this->caseId, $second->id], $list());
+        $confirm()->assertOk();
+        $this->assertSame(5, (int) DisciplineCase::find($this->caseId)->current_status_id);
+        $this->assertSame('Case Confirmed', DB::table('discipline_activity_log')->where('case_id', $this->caseId)->value('activity_type'));
+        $this->assertGreaterThan(0, $this->bells(12), 'the person who reported it is told');
+        $confirm()->assertStatus(422); // no longer pending
+
+        $confirm($second->id, 'reject')->assertOk();
+        $closed = DisciplineCase::find($second->id);
+        $this->assertSame([42, 14], [(int) $closed->current_status_id, (int) $closed->current_step], 'turned down means closed, not left in a state the tracker does not know');
+        $this->assertSame('No Case to Answer', DB::table('discipline_case_closures')->where('case_id', $second->id)->value('closure_reason'));
+        $this->assertSame('Case Rejected', DB::table('discipline_activity_log')->where('case_id', $second->id)->value('activity_type'));
+
+        // A case at a department is not for the Maker-Checker to confirm
+        $this->atTheDepartment();
+        DB::table('discipline_cases')->where('id', $this->caseId)->update(['current_status_id' => 1]);
+        $this->hr();
+        $this->assertSame([], $list());
+        $confirm()->assertStatus(422)->assertJsonFragment(['success' => false]);
+    }
+
+    public function test_the_case_page_says_who_handles_it_and_gives_each_person_only_their_buttons(): void
+    {
+        // The layout's composer still reads the signed-in user's menu, so give it empty menu tables
+        Schema::create('cb_modules', function (Blueprint $t) { $t->id(); $t->integer('module_order')->nullable(); });
+        Schema::create('cb_super_modules', function (Blueprint $t) { $t->id(); $t->integer('order')->nullable(); });
+        Schema::create('cb_sub_modules', function (Blueprint $t) { $t->id(); $t->integer('order')->nullable(); $t->integer('module_id')->nullable(); $t->string('sub_module_url')->nullable(); });
+        Schema::create('cb_sub_module_permissions', function (Blueprint $t) { $t->unsignedBigInteger('sub_module_id'); $t->unsignedBigInteger('role_id'); });
+        $folder = sys_get_temp_dir() . '/plain-layout-' . uniqid();
+        File::ensureDirectoryExists($folder . '/layouts');
+        File::put($folder . '/layouts/main.blade.php', "@yield('content')");
+        View::getFinder()->prependLocation($folder);
+        View::share('errors', new ViewErrorBag());
+        $page = fn () => $this->get(route('discipline.tracker.show', Crypt::encrypt($this->caseId)));
+
+        $this->atTheDepartment();
+        $this->as(3);
+        $html = $page()->assertOk()->assertSee('Handled at the department')->assertSee('CARL CHAIR')->assertSee('Escalate to HR')->assertDontSee('case-read-only" ', false)->getContent();
+        file_put_contents(getenv('DISCIPLINE_PAGE_DUMP') ?: sys_get_temp_dir() . '/discipline-head-page.html', $html);
+
+        $this->hr();
+        $page()->assertOk()->assertSee('Handled at the department')->assertSee('You can read this case but not act on it.')->assertSee('Take over this case')->assertDontSee('Escalate to HR')->assertSee('case-read-only', false);
+
+        $this->as(3)->to('escalate', ['reason' => 'Needs HR, two departments are involved.'])->assertOk();
+        $this->as(3);
+        $page()->assertOk()->assertSee('Handled by HR.')->assertSee('Passed to HR on')->assertSee('Escalated by the head of department')->assertSee('can still read the case')->assertSee('case-read-only', false)->assertDontSee('Take over this case');
+        $this->hr();
+        $page()->assertOk()->assertSee('Handled by HR.')->assertDontSee('You can read this case but not act on it.');
+
+        DB::table('discipline_cases')->where('id', $this->caseId)->update(['recommended_decision' => 'Dismissal', 'recommendation_notes' => 'Findings: late.']);
+        $page()->assertOk()->assertSee('The head of department recommends: Dismissal.');
+
+        // The head finds the cases sent to them under My Disciplinary Cases, which every role can open
+        $mine = fn (int $staffId) => $this->as($staffId)->get(route('self-service.my-disciplinary-cases'));
+        $mine(3)->assertOk()->assertSee('Cases sent to me as head of department')->assertSee('DSC-2026-001')->assertSee('HR (read only)');
+        // (rendered once: the page declares a function of its own, so it cannot be rendered twice in one process)
+        File::deleteDirectory($folder);
     }
 
     // ── the small rules ─────────────────────────────────────────────────

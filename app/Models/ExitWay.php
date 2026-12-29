@@ -19,11 +19,12 @@ class ExitWay extends Model
 
     protected $table = 'hr_exit_ways';
 
-    protected $fillable = ['key', 'name', 'hint', 'expects_notice', 'requires_documents', 'is_active', 'is_builtin', 'is_core', 'sort_order'];
+    protected $fillable = ['key', 'name', 'hint', 'expects_notice', 'requires_documents', 'sends_clearance_notice', 'is_active', 'is_builtin', 'is_core', 'sort_order'];
 
     protected $casts = [
         'expects_notice' => 'boolean',
         'requires_documents' => 'boolean',
+        'sends_clearance_notice' => 'boolean',
         'is_active' => 'boolean',
         'is_builtin' => 'boolean',
         'is_core' => 'boolean',

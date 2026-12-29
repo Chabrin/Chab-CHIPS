@@ -11,6 +11,8 @@ namespace App\Services\Exits;
  * first three numbers are the ones the termination page always used (1 Retirement, 2 Resignation, 3 Termination), so older records, the
  * Discipline dismissal (3) and anything else that stored them keep their meaning. Rules in code that hang on a particular way use the constants.
  *
+ * A way can also be set to send a notice to clear (Absconded does): the person is emailed to come and clear within 14 days (see ExitClearanceNotice).
+ *
  * Until the migration has run the eleven built-in ways below are used as they were, with no document compulsory.
  */
 final class ExitTypes
@@ -132,6 +134,21 @@ final class ExitTypes
     public static function withDocuments(): array
     {
         return array_keys(array_filter(self::ways()->all(), fn ($way) => $way['requires_documents']));
+    }
+
+    /**
+     * Whether an exit with this way sends the person a notice to clear within 14 days (Absconded does). Always false until the migration that
+     * adds the notice has run.
+     */
+    public static function sendsClearanceNotice(mixed $number): bool
+    {
+        return self::exists($number) && self::ways()->all()[(int) $number]['sends_clearance_notice'];
+    }
+
+    /** @return int[] the numbers that send a notice to clear, for the form */
+    public static function withClearanceNotice(): array
+    {
+        return array_keys(array_filter(self::ways()->all(), fn ($way) => $way['sends_clearance_notice']));
     }
 
     /** @return array<string, string> key on the staff record => label, for every way including HR's own */

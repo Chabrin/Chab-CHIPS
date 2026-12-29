@@ -41,7 +41,9 @@
                             @elseif($bonus->basis === BonusRequest::BASIS_PERCENT)
                                 {{ $percentText }}% of basic pay (KES {{ number_format((float) $bonus->basic_salary, 2) }}).
                             @elseif($bonus->basis === BonusRequest::BASIS_GRATUITY)
-                                The gratuity owed on the contract when it was asked for. {{ $bonus->basis_note }}
+                                The gratuity/service pay owed on the contract when it was asked for. {{ $bonus->basis_note }}
+                            @elseif(!isset(\App\Models\BonusWay::BUILT_IN[$bonus->basis]))
+                                {{ $bonus->basis_label }}@if($bonus->basis_note): {{ $bonus->basis_note }}@endif.@if($bonus->basic_salary) Basic pay KES {{ number_format((float) $bonus->basic_salary, 2) }}.@endif
                             @else
                                 {{ $percentText }}% of basic pay (KES {{ number_format((float) $bonus->basic_salary, 2) }}), the share set for
                                 <strong>{{ $levelLabel }}</strong>, from the performance review

@@ -83,14 +83,14 @@
                                         <small>Deadline was {{ $currentDeadline->format('d M Y, h:i A') }} ({{ $currentDeadline->diffForHumans() }})</small>
                                     </div>
                                 </div>
-                                @permission('extend_discipline_response_deadline')
+                                @if($handling['canExtend'] ?? false)
                                     @if($case->current_step <= 8 && !$case->employeeResponse)
                                         <button type="button" class="btn btn-warning btn-sm" onclick="openExtendDeadlineModal()">
                                             <span class="material-symbols-outlined" style="font-size:16px; vertical-align:middle;">update</span>
                                             Extend Deadline
                                         </button>
                                     @endif
-                                @endpermission
+                                @endif
                             </div>
                         @elseif($isUrgent)
                             <div class="alert alert-warning d-flex align-items-center justify-content-between">
@@ -101,14 +101,14 @@
                                         <small>Response deadline: {{ $currentDeadline->format('d M Y, h:i A') }} ({{ round($hoursRemaining) }} hours remaining)</small>
                                     </div>
                                 </div>
-                                @permission('extend_discipline_response_deadline')
+                                @if($handling['canExtend'] ?? false)
                                     @if($case->current_step <= 8 && !$case->employeeResponse)
                                         <button type="button" class="btn btn-warning btn-sm" onclick="openExtendDeadlineModal()">
                                             <span class="material-symbols-outlined" style="font-size:16px; vertical-align:middle;">update</span>
                                             Extend Deadline
                                         </button>
                                     @endif
-                                @endpermission
+                                @endif
                             </div>
                         @else
                             <div class="alert alert-info d-flex align-items-center justify-content-between">
@@ -119,14 +119,14 @@
                                         <small>Time remaining: {{ $currentDeadline->diffForHumans() }}</small>
                                     </div>
                                 </div>
-                                @permission('extend_discipline_response_deadline')
+                                @if($handling['canExtend'] ?? false)
                                     @if($case->current_step <= 8 && !$case->employeeResponse)
                                         <button type="button" class="btn btn-outline-secondary btn-sm" onclick="openExtendDeadlineModal()">
                                             <span class="material-symbols-outlined" style="font-size:16px; vertical-align:middle;">update</span>
                                             Extend Deadline
                                         </button>
                                     @endif
-                                @endpermission
+                                @endif
                             </div>
                         @endif
                     </div>

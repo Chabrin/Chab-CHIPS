@@ -628,7 +628,7 @@ class ContractPeriodFormTest extends TestCase
         (require database_path('migrations/2026_12_18_100000_create_bonus_request_tables.php'))->up();
 
         $html = view('staff.contracts.partials.gratuity-fields', ['contract' => null])->render();
-        $this->assertStringContainsString('This contract earns a gratuity', $html);
+        $this->assertStringContainsString('This contract earns gratuity/service pay', $html);
         $this->assertStringNotContainsString('value="1" checked', $html, 'off until it is switched on');
         $this->assertStringContainsString('name="gratuity_rate" id="gratuity_rate" min="0.01" max="100" step="0.01" value="25"', $html);
 

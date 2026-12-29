@@ -6,6 +6,7 @@ use App\Http\Middleware\AccessChecker;
 use App\Http\Middleware\OneLogin;
 use App\Models\BonusRequest;
 use App\Models\BonusSetting;
+use App\Models\BonusWay;
 use App\Models\PayrollPeriodItem;
 use App\Models\Staff;
 use App\Models\User;
@@ -671,7 +672,7 @@ class BonusRequestsTest extends TestCase
 
     public function test_a_gratuity_request_needs_gratuity_on_the_contract_and_something_owed(): void
     {
-        $this->assertStringContainsString('has no gratuity on a contract', implode(' ', $this->problems(['basis' => 'gratuity', 'amount' => null])));
+        $this->assertStringContainsString('has no gratuity/service pay on a contract', implode(' ', $this->problems(['basis' => 'gratuity', 'amount' => null])));
 
         $this->gratuityOn('percent', 25, ['date_start' => '2026-12-15 00:00:00']);
         // Two days into it (the 15th and the 16th): 30,000 × (2 ÷ 30) × 25% = 500 is owed, so it can be asked for
@@ -689,7 +690,7 @@ class BonusRequestsTest extends TestCase
         $this->assertSame('86500.00', $bonus->amount);
 
         $this->actingAs($this->login(80))->get(route('bonus-requests.show', $bonus->token))
-            ->assertOk()->assertSee('The gratuity owed on the contract when it was asked for')->assertSee('25% of the basic pay earned')->assertSee('86,500.00');
+            ->assertOk()->assertSee('The gratuity/service pay owed on the contract when it was asked for')->assertSee('25% of the basic pay earned')->assertSee('86,500.00');
     }
 
     public function test_approval_is_refused_when_less_gratuity_is_owed_than_was_asked_for(): void
@@ -700,7 +701,7 @@ class BonusRequestsTest extends TestCase
         // The rate on the contract was lowered while the request waited
         $this->gratuityOn('percent', 10);
 
-        $this->assertStringContainsString('Only KES 34,600.00 of gratuity is owed on that contract now', $this->denied(fn () => $this->service()->approve($bonus, $this->login(80))));
+        $this->assertStringContainsString('Only KES 34,600.00 of gratuity/service pay is owed on that contract now', $this->denied(fn () => $this->service()->approve($bonus, $this->login(80))));
         $this->assertSame(0, PayrollPeriodItem::count());
     }
 
@@ -719,7 +720,7 @@ class BonusRequestsTest extends TestCase
         $this->ask(['basis' => 'gratuity', 'amount' => null, 'reason' => 'Gratuity for the year']);
 
         $this->actingAs($this->login(60))->get(route('bonus-requests.index', ['tab' => 'gratuity']))
-            ->assertOk()->assertSee('Staff who earn gratuity on a current contract')->assertSee('Person 10')->assertSee('25% of the basic pay earned')
+            ->assertOk()->assertSee('Staff who earn gratuity/service pay on a current contract')->assertSee('Person 10')->assertSee('25% of the basic pay earned')
             ->assertSee('86,500.00')->assertSee('id="gratuityDefaultsForm"', false)->assertSee('Save the defaults');
         // The accountant can see it but not change the defaults
         $this->actingAs($this->login(70))->get(route('bonus-requests.index', ['tab' => 'gratuity']))
@@ -728,7 +729,7 @@ class BonusRequestsTest extends TestCase
 
     public function test_the_gratuity_tab_says_so_when_nobody_earns_one(): void
     {
-        $this->actingAs($this->login(60))->get(route('bonus-requests.index', ['tab' => 'gratuity']))->assertOk()->assertSee('No current contract has gratuity yet');
+        $this->actingAs($this->login(60))->get(route('bonus-requests.index', ['tab' => 'gratuity']))->assertOk()->assertSee('No current contract has gratuity/service pay yet');
     }
 
     public function test_the_defaults_for_new_contracts_can_be_changed_by_those_who_manage_the_settings(): void
@@ -749,6 +750,264 @@ class BonusRequestsTest extends TestCase
     {
         $page = $this->actingAs($this->login(60))->get(route('bonus-requests.index'))->assertOk();
 
-        $page->assertSee('Gratuity owed on the contract')->assertSee('id="gratuityBox"', false)->assertSee('id="contract_id"', false);
+        $page->assertSee('Gratuity/service pay owed on the contract')->assertSee('id="gratuityBox"', false)->assertSee('id="contract_id"', false);
+    }
+    /* ---------------------------------------------------- ways to set the amount (the Settings tab) */
+
+    /** Make the list of ways, as the migration does: the four built-in ways in it. */
+    private function withWays(): void
+    {
+        (require database_path('migrations/2026_12_29_170000_create_bonus_ways_table.php'))->up();
+    }
+
+    private function addWay(string $label, string $method, string|int|null $value = null, string $help = ''): BonusWay
+    {
+        $this->actingAs($this->login(60))->post(route('bonus-requests.ways.store'), ['label' => $label, 'method' => $method, 'value' => $value, 'help' => $help])->assertSessionHasNoErrors();
+
+        return BonusWay::where('label', $label)->firstOrFail();
+    }
+
+    /** What the Save button of the list posts: every way as it is now, with these changes (by key). */
+    private function saveWays(array $changes = [], int $by = 60)
+    {
+        $ways = BonusWay::catalog()->mapWithKeys(fn (BonusWay $way) => [$way->id => array_merge([
+            'label' => $way->label, 'value' => $way->value, 'help' => $way->help, 'active' => $way->active ? 1 : 0,
+        ], $changes[$way->key] ?? [])])->all();
+
+        return $this->actingAs($this->login($by))->post(route('bonus-requests.ways.save'), ['ways' => $ways]);
+    }
+
+    private function quoted(string $key, int $period = self::DEC): array
+    {
+        return $this->service()->quote(Staff::findOrFail(10), \App\Models\PayrollPeriod::find($period), ['element_id' => self::BONUS, 'basis' => $key]);
+    }
+
+    public function test_without_the_list_of_ways_the_four_built_in_ways_are_offered_as_before(): void
+    {
+        $this->assertSame(['fixed', 'percent', 'review', 'gratuity'], BonusWay::catalog()->pluck('key')->all());
+        $this->assertSame('Gratuity/service pay owed on the contract', BonusWay::labelOf('gratuity'));
+        $this->assertSame('fixed', $this->ask()->basis);
+
+        $this->actingAs($this->login(60))->get(route('bonus-requests.index', ['tab' => 'settings']))->assertOk()->assertSee('The list of ways is not available yet')->assertDontSee('id="waysForm"', false);
+        $this->actingAs($this->login(60))->get(route('bonus-requests.index'))->assertOk()->assertSee('id="basis_fixed"', false)->assertSee('data-method="typed_amount"', false);
+        $this->actingAs($this->login(60))->post(route('bonus-requests.ways.store'), ['label' => 'Christmas', 'method' => 'set_amount', 'value' => 5000])->assertStatus(409);
+    }
+
+    public function test_the_migration_puts_the_built_in_ways_in_the_list_once(): void
+    {
+        $this->withWays();
+        $this->withWays();
+
+        $this->assertSame([['fixed', 'typed_amount', 1], ['percent', 'typed_percent', 1], ['review', 'review', 1], ['gratuity', 'gratuity', 1]],
+            BonusWay::catalog()->map(fn (BonusWay $way) => [$way->key, $way->method, (int) $way->is_builtin])->all());
+        $this->assertSame('fixed', $this->ask()->basis, 'asking works with the list in place');
+    }
+
+    public function test_hr_can_rename_and_hide_the_ways_and_the_form_follows(): void
+    {
+        $this->withWays();
+        $old = $this->ask(['basis' => 'percent', 'amount' => null, 'percent' => 10]);
+
+        $this->saveWays(['fixed' => ['label' => 'Typed amount'], 'percent' => ['label' => 'Share of basic'], 'review' => ['active' => 0]])
+            ->assertSessionHasNoErrors()->assertRedirect(route('bonus-requests.index', ['tab' => 'settings']));
+
+        $this->assertSame(['Typed amount', 'Share of basic', 'From a performance review', 'Gratuity/service pay owed on the contract'], BonusWay::catalog()->pluck('label')->all());
+        $this->assertSame('Share of basic', $old->fresh()->basis_label, 'a request shows the way by its name now');
+        $this->actingAs($this->login(60))->get(route('bonus-requests.index'))->assertOk()
+            ->assertSee('Typed amount')->assertSee('id="basis_percent"', false)->assertDontSee('id="basis_review"', false);
+        $this->assertStringContainsString('is not in use any more', implode(' ', $this->problems(['basis' => 'review'])));
+
+        // A request made before its way was hidden can still be approved; a new one cannot be made
+        $this->saveWays(['percent' => ['active' => 0]])->assertSessionHasNoErrors();
+        $this->service()->approve($old, $this->login(80));
+        $this->assertSame(1, PayrollPeriodItem::count());
+        $this->assertStringContainsString('is not in use any more', implode(' ', $this->problems(['basis' => 'percent', 'percent' => 10], 10, self::JAN)));
+    }
+
+    public function test_the_order_of_the_ways_is_only_shown_and_cannot_be_typed(): void
+    {
+        $this->withWays();
+        $order = fn () => BonusWay::catalog()->pluck('key')->all();
+        $this->assertSame([1, 2, 3, 4], BonusWay::catalog()->pluck('sort_order')->all(), 'they start at 1, 2, 3, 4');
+
+        $html = $this->actingAs($this->login(60))->get(route('bonus-requests.index', ['tab' => 'settings']))->assertOk()->assertSee('Order')->getContent();
+        $this->assertStringNotContainsString('][order]', $html, 'no box to type the order in');
+        $this->assertStringNotContainsString('Move up', $html);
+        preg_match_all('/<td class="text-center fw-semibold">(\d)<\/td>/', $html, $shown);
+        $this->assertSame(['1', '2', '3', '4'], $shown[1], 'the number is shown as plain text');
+
+        // Posting an order does nothing: the place of a way is not changed from this page
+        $this->saveWays(['gratuity' => ['order' => 0, 'label' => 'Service pay']])->assertSessionHasNoErrors();
+        $this->assertSame(['fixed', 'percent', 'review', 'gratuity'], $order());
+        $this->assertSame([1, 2, 3, 4], BonusWay::catalog()->pluck('sort_order')->all());
+        $this->assertSame('Service pay', BonusWay::where('key', 'gratuity')->value('label'));
+        $this->actingAs($this->login(60))->get(route('bonus-requests.index'))->assertOk()->assertSeeInOrder(['id="basis_fixed"', 'id="basis_percent"', 'id="basis_review"', 'id="basis_gratuity"'], false);
+    }
+
+    public function test_a_way_that_is_added_goes_to_the_next_number_and_never_past_9(): void
+    {
+        $this->withWays();
+        $first = $this->addWay('One', 'set_amount', 100);
+        $this->assertSame(5, $first->sort_order, 'after the four built in');
+        foreach (['Two', 'Three', 'Four', 'Five', 'Six', 'Seven'] as $name) {
+            $this->addWay($name, 'set_amount', 100);
+        }
+        $this->assertSame([1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9], BonusWay::catalog()->pluck('sort_order')->all(), 'the ninth way and the ones after it share the 9');
+        $this->assertSame('Seven', BonusWay::catalog()->last()->label);
+    }
+
+    public function test_deleting_a_way_closes_the_gap_in_the_numbers(): void
+    {
+        $this->withWays();
+        $this->addWay('One', 'set_amount', 100);
+        $two = $this->addWay('Two', 'set_amount', 100);
+        $this->addWay('Three', 'set_amount', 100);
+        $this->assertSame([1, 2, 3, 4, 5, 6, 7], BonusWay::catalog()->pluck('sort_order')->all());
+
+        $this->actingAs($this->login(60))->post(route('bonus-requests.ways.delete', $two->id))->assertSessionHas('success');
+
+        $this->assertSame(['One', 'Three'], BonusWay::catalog()->slice(4)->pluck('label')->values()->all());
+        $this->assertSame([1, 2, 3, 4, 5, 6], BonusWay::catalog()->pluck('sort_order')->all());
+    }
+
+    public function test_the_names_must_differ_and_one_way_has_to_stay_in_use(): void
+    {
+        $this->withWays();
+        $percent = BonusWay::where('key', 'percent')->value('id');
+
+        $this->saveWays(['percent' => ['label' => 'a FIXED amount']])->assertSessionHasErrors("ways.{$percent}.label");
+        $this->saveWays(['percent' => ['label' => 'Same'], 'review' => ['label' => 'same']])->assertSessionHasErrors('ways');
+        $this->saveWays(['percent' => ['label' => '   ']])->assertSessionHasErrors();
+        $this->saveWays(['fixed' => ['active' => 0], 'percent' => ['active' => 0], 'review' => ['active' => 0], 'gratuity' => ['active' => 0]])->assertSessionHasErrors('ways');
+
+        $this->assertSame(['A fixed amount', 'A share of basic pay', 'From a performance review', 'Gratuity/service pay owed on the contract'], BonusWay::catalog()->pluck('label')->all(), 'nothing was saved');
+        $this->assertSame(4, BonusWay::active()->count());
+    }
+
+    public function test_only_those_who_manage_the_settings_can_change_the_ways(): void
+    {
+        $this->withWays();
+        $id = BonusWay::where('key', 'fixed')->value('id');
+
+        $this->actingAs($this->login(70))->post(route('bonus-requests.ways.store'), ['label' => 'Christmas', 'method' => 'set_amount', 'value' => 5000])->assertForbidden();
+        $this->saveWays(['fixed' => ['label' => 'Renamed']], 70)->assertForbidden();
+        $this->actingAs($this->login(70))->post(route('bonus-requests.ways.delete', $id))->assertForbidden();
+        $this->assertSame('A fixed amount', BonusWay::find($id)->label);
+
+        $this->actingAs($this->login(70))->get(route('bonus-requests.index', ['tab' => 'settings']))->assertOk()
+            ->assertSee('id="waysForm"', false)->assertDontSee('Add this way')->assertDontSee('Save the ways');
+        $this->actingAs($this->login(60))->get(route('bonus-requests.index', ['tab' => 'settings']))->assertOk()
+            ->assertSee('id="waysForm"', false)->assertSee('Add this way')->assertSee('Save the ways')->assertSee('Built in');
+    }
+
+    public function test_a_way_added_by_hr_sets_the_amount_without_anything_typed(): void
+    {
+        $this->withWays();
+        $amount = $this->addWay('Christmas bonus', 'set_amount', 5000, 'Paid to everyone in December');
+        $share = $this->addWay('Half month', 'set_percent', 50);
+        $days = $this->addWay('Long service', 'set_days', '15');
+
+        $this->assertSame(['way_' . $amount->id, 0, 'KES 5,000', '50% of basic pay', '15 days of basic pay'], [$amount->key, (int) $amount->is_builtin, $amount->valueText(), $share->valueText(), $days->valueText()]);
+        $this->assertSame(['gratuity', $amount->key, $share->key, $days->key], BonusWay::catalog()->pluck('key')->slice(3)->values()->all(), 'new ways go at the end');
+
+        // Basic pay is 30,000, so a day is 1,000 (30 days a month, as in the final dues)
+        $set = $this->quoted($amount->key);
+        $this->assertSame([5000.0, null, 'A set amount of KES 5,000.00', []], [$set['amount'], $set['percent'], $set['note'], $set['problems']]);
+        $half = $this->quoted($share->key);
+        $this->assertSame([15000.0, 50.0, '50% of basic pay'], [$half['amount'], $half['percent'], $half['note']]);
+        $long = $this->quoted($days->key);
+        $this->assertSame([15000.0, null, '15 days of basic pay at KES 1,000.00 a day', []], [$long['amount'], $long['percent'], $long['note'], $long['problems']]);
+
+        // Asking: nothing is typed, the way supplies the figure
+        $first = $this->ask(['basis' => $amount->key, 'amount' => null]);
+        $this->assertSame(['5000.00', null, null, 'Christmas bonus'], [$first->amount, $first->basic_salary, $first->percent, $first->basis_label]);
+        $second = $this->ask(['basis' => $days->key, 'amount' => null, 'period_id' => self::JAN]);
+        $this->assertSame(['15000.00', '30000.00', null, '15 days of basic pay at KES 1,000.00 a day'], [$second->amount, $second->basic_salary, $second->percent, $second->basis_note]);
+        $this->assertStringContainsString('Long service, 15 days of basic pay', $second->events->first()->details);
+
+        // The list and the request page say how it was set, and approving pays it like any other
+        $this->actingAs($this->login(60))->get(route('bonus-requests.index', ['status' => 'all']))->assertOk()->assertSee('Christmas bonus')->assertSee('15 days of basic pay at KES 1,000.00 a day');
+        $this->actingAs($this->login(60))->get(route('bonus-requests.show', $second->token))->assertOk()->assertSee('Long service')->assertSee('Basic pay KES 30,000.00');
+        $this->service()->approve($first, $this->login(80));
+        $this->assertSame([5000.0], PayrollPeriodItem::pluck('amount')->map(fn ($value) => (float) $value)->all());
+    }
+
+    public function test_the_form_and_the_check_know_the_ways_hr_added(): void
+    {
+        $this->withWays();
+        $way = $this->addWay('Christmas bonus', 'set_amount', 5000, 'Paid to everyone in December');
+
+        $this->actingAs($this->login(60))->get(route('bonus-requests.index'))->assertOk()
+            ->assertSee('id="basis_' . $way->key . '"', false)->assertSee('data-method="set_amount"', false)
+            ->assertSee('data-hint="KES 5,000. Paid to everyone in December"', false)->assertSee('id="wayHint"', false);
+        $this->actingAs($this->login(60))->getJson(route('bonus-requests.check', ['staff' => 10, 'period' => self::DEC, 'element_id' => self::BONUS, 'basis' => $way->key]))
+            ->assertOk()->assertJsonPath('amount', 5000)->assertJsonPath('problems', []);
+
+        // Over the web, as the form posts it
+        $this->actingAs($this->login(60))->post(route('bonus-requests.store'), ['staff_id' => 10, 'period_id' => self::DEC, 'element_id' => self::BONUS, 'basis' => $way->key, 'reason' => 'Year end'])
+            ->assertSessionHasNoErrors()->assertRedirect();
+        $this->assertSame([$way->key, '5000.00'], [BonusRequest::firstOrFail()->basis, BonusRequest::firstOrFail()->amount]);
+        $this->actingAs($this->login(60))->post(route('bonus-requests.store'), ['staff_id' => 10, 'period_id' => self::JAN, 'element_id' => self::BONUS, 'basis' => 'way_999', 'reason' => 'Year end'])
+            ->assertSessionHasErrors('bonus');
+    }
+
+    public function test_a_way_needs_a_sensible_figure_and_a_name(): void
+    {
+        $this->withWays();
+        $store = fn (array $data) => $this->actingAs($this->login(60))->post(route('bonus-requests.ways.store'), $data);
+
+        $store(['label' => 'No figure', 'method' => 'set_amount'])->assertSessionHasErrors('value');
+        $store(['label' => 'Zero', 'method' => 'set_amount', 'value' => 0])->assertSessionHasErrors('value');
+        $store(['label' => 'Too much', 'method' => 'set_percent', 'value' => 501])->assertSessionHasErrors('value');
+        $store(['label' => 'A year and a day', 'method' => 'set_days', 'value' => 366])->assertSessionHasErrors('value');
+        $store(['label' => 'Not a way', 'method' => 'review', 'value' => 5])->assertSessionHasErrors('method');
+        $store(['label' => '', 'method' => 'set_days', 'value' => 5])->assertSessionHasErrors('label');
+        $store(['label' => 'A FIXED AMOUNT', 'method' => 'set_days', 'value' => 5])->assertSessionHasErrors('label');
+        $this->assertSame(4, BonusWay::count(), 'nothing was added');
+
+        // A way whose amount is typed each time needs no figure, and any figure sent with it is ignored
+        $typed = $this->addWay('Referral bonus', 'typed_amount', 999);
+        $this->assertNull($typed->value);
+        $this->assertSame([5000.0], [$this->service()->quote(Staff::findOrFail(10), \App\Models\PayrollPeriod::find(self::DEC), ['element_id' => self::BONUS, 'basis' => $typed->key, 'amount' => 5000])['amount']]);
+        $this->assertSame(['Enter the amount.'], $this->service()->quote(Staff::findOrFail(10), \App\Models\PayrollPeriod::find(self::DEC), ['element_id' => self::BONUS, 'basis' => $typed->key])['problems']);
+
+        // The figure of a way can be changed later, and the company limit still applies to it
+        $way = $this->addWay('Big one', 'set_percent', 200);
+        BonusSetting::put(BonusSetting::MAX_PERCENT, 100);
+        $this->assertStringContainsString('More than the company limit', implode(' ', $this->quoted($way->key)['problems']));
+        $this->saveWays([$way->key => ['value' => 80]])->assertSessionHasNoErrors();
+        $this->assertSame([24000.0, []], [$this->quoted($way->key)['amount'], $this->quoted($way->key)['problems']], '80% of 30,000, within the limit');
+        $this->saveWays([$way->key => ['value' => 0]])->assertSessionHasErrors();
+    }
+
+    public function test_a_way_that_was_used_can_be_hidden_but_not_deleted(): void
+    {
+        $this->withWays();
+        $unused = $this->addWay('Never used', 'set_amount', 100);
+        $used = $this->addWay('Christmas bonus', 'set_amount', 5000);
+        $this->ask(['basis' => $used->key, 'amount' => null]);
+        $delete = fn (BonusWay $way) => $this->actingAs($this->login(60))->post(route('bonus-requests.ways.delete', $way->id));
+
+        $delete($unused)->assertSessionHas('success');
+        $this->assertNull(BonusWay::find($unused->id));
+        $delete($used)->assertSessionHas('error');
+        $this->assertNotNull(BonusWay::find($used->id), 'it stays on record');
+        $delete(BonusWay::where('key', 'fixed')->first())->assertSessionHas('error');
+        $this->assertNotNull(BonusWay::where('key', 'fixed')->first(), 'a built-in way is only hidden');
+        $this->actingAs($this->login(60))->post(route('bonus-requests.ways.delete', 99999))->assertNotFound();
+
+        $this->saveWays([$used->key => ['active' => 0]])->assertSessionHasNoErrors();
+        $this->assertSame('Christmas bonus', BonusRequest::firstOrFail()->basis_label, 'a hidden way still names the requests made with it');
+    }
+
+    public function test_the_settings_tab_lists_the_ways_with_a_script_that_works(): void
+    {
+        $this->withWays();
+        $this->addWay('Christmas bonus', 'set_amount', 5000, 'Paid to everyone in December');
+
+        $html = $this->actingAs($this->login(60))->get(route('bonus-requests.index', ['tab' => 'settings']))->assertOk()
+            ->assertSee('Ways to set the amount')->assertSee('A set amount')->assertSee('Christmas bonus')->assertSee('KES')->assertSee('id="addWayForm"', false)
+            ->assertSee('Gratuity/service pay owed on the contract')->getContent();
+        file_put_contents(getenv('BONUS_PAGE_DUMP') ?: sys_get_temp_dir() . '/bonus-settings-page.html', $html);
     }
 }

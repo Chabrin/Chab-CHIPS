@@ -80,6 +80,10 @@
                                     <option value="{{ $option }}">{{ $option }}</option>
                                 @endforeach
                             </select>
+                            @if($handling['atDepartment'] ?? false)
+                                <small class="text-muted d-block mt-1">You can decide up to a Final Warning. For anything heavier, what you write here goes to HR as your recommendation and HR decides.</small>
+                                <div class="alert alert-warning py-2 mt-2 mb-0 d-none" id="recommendOnlyNote">This sanction is decided by HR. Saving sends your recommendation and the case moves to HR.</div>
+                            @endif
                         </div>
                         <div class="col-md-6 mb-3" id="suspension_days_wrapper" style="display:none;">
                             <label for="suspension_days" class="form-label">Suspension Days <span class="text-danger">*</span></label>
@@ -141,6 +145,13 @@
                         $('#suspension_days').attr('required', suspended);
                         if (!suspended) $('#suspension_days').val('');
                     });
+
+                    @if($handling['atDepartment'] ?? false)
+                    $('#decision').on('change', function() {
+                        let mine = {!! json_encode(\App\Services\Discipline\DisciplineHandling::HEAD_MAY_DECIDE) !!};
+                        $('#recommendOnlyNote').toggleClass('d-none', $(this).val() === '' || mine.indexOf($(this).val()) !== -1);
+                    });
+                    @endif
 
                     $('#step11Form').on('submit', function(e) {
                         e.preventDefault();

@@ -39,6 +39,10 @@ Schedule::command('hr:check-probation-reviews')
 Schedule::command('hr:check-staff-exits')
     ->dailyAt('00:30')->timezone('Africa/Nairobi')->withoutOverlapping();
 
+// Disciplinary cases at a department that have not moved for 7 working days go to HR (bell only)
+Schedule::command('discipline:escalate-stalled')
+    ->dailyAt('07:00')->timezone('Africa/Nairobi')->withoutOverlapping();
+
 // Risk and Compliance: a bell alert for red metrics (HR Manager and Directors), and last month's figures saved once (bell only)
 Schedule::command('risk:check-metrics')
     ->dailyAt('07:30')->timezone('Africa/Nairobi')->withoutOverlapping();

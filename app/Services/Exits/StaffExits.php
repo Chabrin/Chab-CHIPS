@@ -44,7 +44,8 @@ use Illuminate\Validation\ValidationException;
  *
  * The login is also switched off by the daily check the day after the last working day, even if the exit is not completed yet. An open exit
  * can be cancelled (a withdrawn resignation: the contract end and the login are put back); a completed one can be reopened to correct it.
- * Everything that happens is kept in a history. Bell alerts only: nothing is emailed.
+ * Everything that happens is kept in a history. Bell alerts only; the one email is the notice to clear sent to the person leaving when the
+ * way of leaving is one that sends it (Absconded): see ExitClearanceNotice.
  */
 class StaffExits
 {
@@ -165,7 +166,7 @@ class StaffExits
                         : 'Their last working day is ' . $last->format('d M Y') . ' (in ' . $today->diffInDays($last) . ($today->diffInDays($last) === 1 ? ' day).' : ' days).')))],
             'clearance' => ['label' => 'Clearance is done', 'ok' => $exit->clearanceDone(),
                 'detail' => $exit->clearanceDone() ? 'Assets: ' . strtolower(EmployeeTermination::ASSETS[$exit->assets_status]) . '. Handover: ' . strtolower(EmployeeTermination::HANDOVER[$exit->handover_status]) . '.'
-                    : 'Record the company assets and the handover.'],
+                    : (app(ExitClearanceNotice::class)->nextStep($exit, $today) ?? 'Record the company assets and the handover.')],
             'interview' => ['label' => 'The exit interview is recorded or skipped', 'ok' => $interview !== null || $exit->interview_skipped_at !== null,
                 'detail' => $interview !== null ? 'Recorded on ' . ($interview->conducted_at?->format('d M Y') ?? 'an unknown date') . '.'
                     : ($exit->interview_skipped_at !== null ? 'Skipped: ' . $exit->interview_skipped_reason : 'Record the exit interview, or skip it with the reason.')],
@@ -371,7 +372,7 @@ class StaffExits
         $this->assertDocuments($details['way'], $files);
         $link = $this->disciplineLink((int) ($input['discipline_case'] ?? 0), $staff);
 
-        return $this->withStoredFiles($files, function (array $stored) use ($staff, $details, $userId, $link) {
+        $exit = $this->withStoredFiles($files, function (array $stored) use ($staff, $details, $userId, $link) {
             return DB::transaction(function () use ($staff, $details, $userId, $stored, $link) {
                 $exit = new EmployeeTermination([
                     'date_time' => now(), 'staff_id' => $staff->id, 'created_by_id' => $userId, 'current_status_id' => 1, 'exit_status' => EmployeeTermination::OPEN,
@@ -393,6 +394,9 @@ class StaffExits
                 return $exit->fresh();
             });
         });
+
+        // A way of leaving that sends a notice to clear (Absconded): the person is emailed now that the exit is saved
+        return app(ExitClearanceNotice::class)->sendOnStart($exit, $userId);
     }
 
     /** Change the details of an open exit (the person stays the same). Moving the last working day moves the contract end with it. */
@@ -408,7 +412,7 @@ class StaffExits
             app(FinalDues::class)->assertNotPaid($exit, 'last_working_day', 'the last working day, the way of leaving and the notice date can no longer change');
         }
 
-        return $this->withStoredFiles($files, function (array $stored) use ($exit, $staff, $details, $userId, $todayDay) {
+        $saved = $this->withStoredFiles($files, function (array $stored) use ($exit, $staff, $details, $userId, $todayDay) {
             return DB::transaction(function () use ($exit, $staff, $details, $userId, $stored, $todayDay) {
                 $exit = EmployeeTermination::lockForUpdate()->findOrFail($exit->id);
                 $this->assertOpen($exit, 'way');
@@ -455,10 +459,13 @@ class StaffExits
                 return $exit->fresh();
             });
         });
+
+        // Changed to a way of leaving that sends a notice to clear, and none was sent yet: the person is emailed now
+        return app(ExitClearanceNotice::class)->sendOnStart($saved, $userId);
     }
 
     /** Clearance: whether company assets were returned and the work handed over. Either can be answered on its own. */
-    public function saveClearance(EmployeeTermination $exit, array $input, ?int $userId): EmployeeTermination
+    public function saveClearance(EmployeeTermination $exit, array $input, ?int $userId, ?CarbonInterface $today = null): EmployeeTermination
     {
         $this->assertOpen($exit, 'assets_status');
         $assets = ($input['assets_status'] ?? '') === '' ? null : (string) $input['assets_status'];
@@ -477,6 +484,8 @@ class StaffExits
         if ($assets === null && $handover === null) {
             $errors['assets_status'] = 'Answer at least one of the questions.';
         }
+        // "Not returned" and "Not done" are for someone who was given the notice to clear and did not clear in time
+        $errors += app(ExitClearanceNotice::class)->outcomeErrors($exit, $assets, $handover, $today);
         if ($errors) {
             throw ValidationException::withMessages($errors);
         }
@@ -1130,7 +1139,8 @@ class StaffExits
             ->filter(fn (User $user) => $user->activation === null || (int) $user->activation !== 0)->values();
     }
 
-    private function tell(Collection $users, EmployeeTermination $exit, string $type, string $title, string $message): void
+    /** Put a bell alert for these people (not for the person leaving). Also used by ExitClearanceNotice. */
+    public function tell(Collection $users, EmployeeTermination $exit, string $type, string $title, string $message): void
     {
         $leaving = $this->loginIdsOf((int) $exit->staff_id);
         $url = route('employee.termination.show', Crypt::encrypt($exit->id), false);
@@ -1145,7 +1155,8 @@ class StaffExits
         }
     }
 
-    private function record(EmployeeTermination $exit, string $type, string $summary, array $data, ?int $userId): void
+    /** Add a line to the exit's history. Also used by ExitClearanceNotice. */
+    public function record(EmployeeTermination $exit, string $type, string $summary, array $data, ?int $userId): void
     {
         EmployeeTerminationEvent::create([
             'termination_id' => $exit->id, 'staff_id' => $exit->staff_id, 'type' => $type, 'summary' => $summary,

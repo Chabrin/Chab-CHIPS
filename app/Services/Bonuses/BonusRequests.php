@@ -5,6 +5,7 @@ namespace App\Services\Bonuses;
 use App\Models\BonusRequest;
 use App\Models\BonusRequestEvent;
 use App\Models\BonusSetting;
+use App\Models\BonusWay;
 use App\Models\EmployeeContract;
 use App\Models\PayrollElement;
 use App\Models\PayrollPeriod;
@@ -27,7 +28,8 @@ use Illuminate\Validation\ValidationException;
  * HR (or the Directors) asks for a bonus for one staff member and one payroll month. A second person approves it. On approval the amount is
  * added to that month's one-time items, so payroll pays it, and taxes it, with the salary. Nobody approves a bonus for themselves, and the
  * person who asked for a bonus cannot approve it. The amount is a fixed figure, a share of basic pay, the share HR has set for the level of a
- * finalised performance review, or the gratuity owed on a contract that has gratuity terms (what is earned less what was already asked for or paid).
+ * finalised performance review, or the gratuity/service pay owed on a contract that has such terms (what is earned less what was already asked for
+ * or paid), or any other way HR has added on the Settings tab (see BonusWay): a set amount, a set share of basic pay, or a set number of days.
  */
 class BonusRequests
 {
@@ -128,11 +130,11 @@ class BonusRequests
     }
 
     /**
-     * What a bonus would be, and what is wrong with it. $data: element_id, basis (fixed, percent or review), amount, percent, review_id.
+     * What a bonus would be, and what is wrong with it. $data: element_id, basis (the key of a way), amount, percent, review_id, contract_id.
      * With $strict false, a field not filled in yet is not a problem (the form asks while it is being filled in); the amount is then null.
      * $existing is the request being looked at again, so it is not counted twice.
      *
-     * @return array{problems: string[], amount: ?float, basic: ?float, percent: ?float, level_key: ?string, review_id: ?int, contract_id: ?int, note: ?string, element: ?PayrollElement}
+     * @return array{problems: string[], amount: ?float, basic: ?float, percent: ?float, level_key: ?string, review_id: ?int, contract_id: ?int, note: ?string, element: ?PayrollElement, method: ?string}
      */
     public function quote(Staff $staff, ?PayrollPeriod $period, array $data, bool $strict = true, ?BonusRequest $existing = null): array
     {
@@ -162,6 +164,11 @@ class BonusRequests
         }
 
         $basis = (string) ($data['basis'] ?? BonusRequest::BASIS_FIXED);
+        $way = BonusWay::forKey($basis);
+        $method = $way?->method;
+        if ($way && !$way->active && !$existing) {
+            $problems[] = "\"{$way->label}\" is not in use any more. Choose another way to set the amount.";
+        }
         $amount = null;
         $percent = null;
         $levelKey = null;
@@ -169,7 +176,7 @@ class BonusRequests
         $contractId = null;
         $note = null;
 
-        if ($basis === BonusRequest::BASIS_FIXED) {
+        if ($method === BonusWay::TYPED_AMOUNT) {
             $typed = $data['amount'] ?? null;
             if ($typed === null || $typed === '') {
                 if ($strict) {
@@ -180,7 +187,7 @@ class BonusRequests
             } else {
                 $amount = round((float) $typed, 2);
             }
-        } elseif ($basis === BonusRequest::BASIS_PERCENT) {
+        } elseif ($method === BonusWay::TYPED_PERCENT) {
             $typed = $data['percent'] ?? null;
             if ($typed === null || $typed === '') {
                 if ($strict) {
@@ -194,7 +201,7 @@ class BonusRequests
                     $amount = round($basic * $percent / 100, 2);
                 }
             }
-        } elseif ($basis === BonusRequest::BASIS_REVIEW) {
+        } elseif ($method === BonusWay::REVIEW) {
             $reviewId = !empty($data['review_id']) ? (int) $data['review_id'] : null;
             if (!$reviewId) {
                 if ($strict) {
@@ -214,17 +221,17 @@ class BonusRequests
                     }
                 }
             }
-        } elseif ($basis === BonusRequest::BASIS_GRATUITY) {
+        } elseif ($method === BonusWay::GRATUITY) {
             $rows = $this->gratuity->forStaff((int) $staff->id, CarbonImmutable::today(), $existing?->id);
             $asked = !empty($data['contract_id']) ? (int) $data['contract_id'] : null;
             $chosen = $asked ? $rows->first(fn (array $row) => (int) $row['contract']->id === $asked) : ($rows->count() === 1 ? $rows->first() : null);
             if ($rows->isEmpty()) {
-                $problems[] = 'This staff member has no gratuity on a contract. Switch it on in the contract first.';
+                $problems[] = 'This staff member has no gratuity/service pay on a contract. Switch it on in the contract first.';
             } elseif (!$chosen) {
                 if ($asked) {
-                    $problems[] = 'Choose a contract that earns gratuity.';
+                    $problems[] = 'Choose a contract that earns gratuity/service pay.';
                 } elseif ($strict) {
-                    $problems[] = 'Choose the contract the gratuity is for.';
+                    $problems[] = 'Choose the contract the gratuity/service pay is for.';
                 }
             } else {
                 $contractId = (int) $chosen['contract']->id;
@@ -236,16 +243,41 @@ class BonusRequests
                     $amount = $chosen['owed'];
                 }
             }
+        } elseif (in_array($method, [BonusWay::SET_AMOUNT, BonusWay::SET_PERCENT, BonusWay::SET_DAYS], true)) {
+            // A way HR added: the figure was set once, on the Settings tab
+            $value = $way->value !== null ? (float) $way->value : null;
+            $tooBig = $method === BonusWay::SET_AMOUNT ? self::MAX_AMOUNT : ($method === BonusWay::SET_PERCENT ? self::MAX_PERCENT : 365);
+            $number = $value !== null ? rtrim(rtrim(number_format($value, 2, '.', ''), '0'), '.') : null;
+            if ($value === null || $value <= 0 || $value > $tooBig) {
+                $problems[] = "\"{$way->label}\" has no " . ($method === BonusWay::SET_AMOUNT ? 'amount' : ($method === BonusWay::SET_PERCENT ? 'share of basic pay' : 'number of days')) . ' set. Set it on the Settings tab.';
+            } elseif ($method === BonusWay::SET_AMOUNT) {
+                $amount = round($value, 2);
+                $note = 'A set amount of KES ' . number_format($amount, 2);
+            } elseif ($method === BonusWay::SET_PERCENT) {
+                $percent = round($value, 2);
+                $note = "{$number}% of basic pay";
+                if ($basic !== null && $basic > 0) {
+                    $amount = round($basic * $percent / 100, 2);
+                }
+            } else {
+                $divisor = max(1, (int) config('exits.dues_days_divisor', 30));
+                $note = "{$number} days of basic pay";
+                if ($basic !== null && $basic > 0) {
+                    $amount = round($basic / $divisor * $value, 2);
+                    $note .= ' at KES ' . number_format($basic / $divisor, 2) . ' a day';
+                }
+            }
         } else {
             $problems[] = 'Choose how the amount is set.';
         }
 
-        if ($amount === null && $basis !== BonusRequest::BASIS_FIXED && $percent !== null && $basic !== null && $basic <= 0) {
+        $needsBasic = in_array($method, [BonusWay::TYPED_PERCENT, BonusWay::REVIEW, BonusWay::SET_PERCENT, BonusWay::SET_DAYS], true);
+        if ($amount === null && $needsBasic && ($percent !== null || $method === BonusWay::SET_DAYS) && $basic !== null && $basic <= 0) {
             $problems[] = 'Their basic pay is not set, so a share of it cannot be worked out.';
         }
 
         // The cap is a share of one month's basic pay, which says nothing about gratuity built up over a contract
-        $cap = $basis === BonusRequest::BASIS_GRATUITY ? null : BonusSetting::maxPercent();
+        $cap = $method === BonusWay::GRATUITY ? null : BonusSetting::maxPercent();
         if ($amount !== null && $cap !== null && $basic !== null && $basic > 0 && $amount > round($basic * $cap / 100, 2) + 0.004) {
             $problems[] = 'More than the company limit: one bonus may be at most ' . rtrim(rtrim(number_format($cap, 2, '.', ''), '0'), '.') . '% of basic pay (KES ' . number_format($basic * $cap / 100, 2) . ').';
         }
@@ -270,6 +302,7 @@ class BonusRequests
             'contract_id' => $contractId,
             'note' => $note,
             'element' => $element,
+            'method' => $method,
         ];
     }
 
@@ -375,7 +408,7 @@ class BonusRequests
                 'element_id' => $quote['element']->id,
                 'basis' => $basis,
                 'percent' => $quote['percent'],
-                'basic_salary' => $basis === BonusRequest::BASIS_FIXED ? null : $quote['basic'],
+                'basic_salary' => in_array($quote['method'], [BonusWay::TYPED_AMOUNT, BonusWay::SET_AMOUNT], true) ? null : $quote['basic'],
                 'review_id' => $quote['review_id'],
                 'level_key' => $quote['level_key'],
                 'contract_id' => $quote['contract_id'],
@@ -458,9 +491,9 @@ class BonusRequests
         if ($request->basis === BonusRequest::BASIS_GRATUITY) {
             $row = $this->gratuity->forStaff((int) $request->staff_id, CarbonImmutable::today(), (int) $request->id)->first(fn (array $candidate) => (int) $candidate['contract']->id === (int) $request->contract_id);
             if (!$row) {
-                $problems[] = 'The contract no longer has gratuity terms.';
+                $problems[] = 'The contract no longer has gratuity/service pay terms.';
             } elseif ((float) $request->amount > $row['owed'] + 0.004) {
-                $problems[] = 'Only KES ' . number_format($row['owed'], 2) . ' of gratuity is owed on that contract now. Reject this request and ask again.';
+                $problems[] = 'Only KES ' . number_format($row['owed'], 2) . ' of gratuity/service pay is owed on that contract now. Reject this request and ask again.';
             }
         }
 
@@ -546,8 +579,9 @@ class BonusRequests
         return match ($request->basis) {
             BonusRequest::BASIS_PERCENT => "{$amount}: {$request->percent}% of basic pay",
             BonusRequest::BASIS_REVIEW => "{$amount}: {$request->percent}% of basic pay, the share set for the {$request->level_key} level",
-            BonusRequest::BASIS_GRATUITY => "{$amount}: gratuity owed on the contract",
-            default => "{$amount}: a fixed amount",
+            BonusRequest::BASIS_GRATUITY => "{$amount}: gratuity/service pay owed on the contract",
+            BonusRequest::BASIS_FIXED => "{$amount}: a fixed amount",
+            default => "{$amount}: " . BonusWay::labelOf($request->basis) . ($request->basis_note ? ", {$request->basis_note}" : ''),
         };
     }
 

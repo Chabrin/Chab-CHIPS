@@ -191,7 +191,7 @@ class FinalDuesHttpTest extends TestCase
 
         $html = html_entity_decode($this->actingAs($this->hr())->get($this->page($dues))->assertOk()->getContent(), ENT_QUOTES);
 
-        foreach (['Leave not taken', 'Pay in lieu of notice', 'Severance pay', 'Gratuity', 'Loans and salary advances still owed', 'Pay for months after they left', 'Company assets not returned'] as $label) {
+        foreach (['Leave not taken', 'Pay in lieu of notice', 'Severance pay', 'Gratuity/service pay', 'Loans and salary advances still owed', 'Pay for months after they left', 'Company assets not returned'] as $label) {
             $this->assertStringContainsString($label, $html);
         }
         $this->assertStringContainsString("15 days' pay × 6 full years served", $html);

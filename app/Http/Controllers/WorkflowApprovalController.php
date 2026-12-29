@@ -170,7 +170,9 @@ class WorkflowApprovalController extends Controller
                 });
                 break;
             case 'Staff Discipline Tracker':
-                $items = \App\Models\DisciplineCase::where('current_status_id', 1)->get();
+                // Only the cases waiting for this person: one about them, or one that is at a department (its head registers it), is not theirs to confirm
+                $items = \App\Models\DisciplineCase::where('current_status_id', 1)->get()
+                    ->filter(fn ($case) => app(\App\Services\Discipline\DisciplineAccess::class)->canConfirm(Auth::user(), $case))->values();
                 $records = $items->map(function ($item) {
                     $statusCode = $item->current_status_id;
                     return [
@@ -182,6 +184,8 @@ class WorkflowApprovalController extends Controller
                             'Staff: ' . ($item->staff->full_names ?? '-'),
                             'Position: ' . ($item->position->position_name ?? '-'),
                             'Case Number: ' . ($item->case_number ?? '-'),
+                            'Severity: ' . ($item->severity_level ?? '-'),
+                            'With: HR' . ($item->routed_reason ? ' (' . $item->routed_reason . ')' : ''),
                             'Date: ' . ($item->date_time ? date('Y-m-d', strtotime($item->date_time)) : '-'),
                         ]),
                         'status_code' => $statusCode,
@@ -604,11 +608,10 @@ class WorkflowApprovalController extends Controller
                 if ($error = $this->assertStaffValid($item->staff_id)) {
                     return $error;
                 }
-                $item->current_status_id = 5;
-                $item->save();
-
-                // Send notification
-                SendApprovalNotification::dispatch($section, $id, Auth::id());
+                // The tracker's own confirmation: checks who may, writes the timeline, tells the person who reported it
+                if ($why = app(\App\Services\Discipline\DisciplineConfirmation::class)->confirm($item, Auth::user())) {
+                    return response()->json(['success' => false, 'error' => $why], 422);
+                }
                 break;
             case 'Zone Assignments':
                 $item = \App\Models\ZoneAssignment::findOrFail($id);
@@ -792,8 +795,10 @@ class WorkflowApprovalController extends Controller
                 if ($error = $this->assertActionableStatus($item->current_status_id)) {
                     return $error;
                 }
-                $item->current_status_id = 41;
-                $item->save();
+                // Turned down means closed, as on the case page: a closure, the closed status and an entry on the timeline
+                if ($why = app(\App\Services\Discipline\DisciplineConfirmation::class)->reject($item, Auth::user(), $request->input('reason'))) {
+                    return response()->json(['success' => false, 'error' => $why], 422);
+                }
                 break;
             case 'Zone Assignments':
                 $item = \App\Models\ZoneAssignment::findOrFail($id);
@@ -881,12 +886,14 @@ class WorkflowApprovalController extends Controller
                 break;
             case 'Staff Discipline Tracker':
                 $validStaffIds = $this->validStaffIds([2, 3]);
-                $eligibleIds = \App\Models\DisciplineCase::whereIn('id', $ids)->where('current_status_id', 1)->whereIn('staff_id', $validStaffIds)->pluck('id')->toArray();
-                \App\Models\DisciplineCase::whereIn('id', $eligibleIds)->update(['current_status_id' => 5]);
-
-                // Send notifications
-                foreach ($eligibleIds as $id) {
-                    SendApprovalNotification::dispatch($section, $id, Auth::id());
+                $errors = [];
+                foreach (\App\Models\DisciplineCase::whereIn('id', $ids)->where('current_status_id', 1)->whereIn('staff_id', $validStaffIds)->get() as $case) {
+                    if ($why = app(\App\Services\Discipline\DisciplineConfirmation::class)->confirm($case, Auth::user())) {
+                        $errors[] = "{$case->case_number}: {$why}";
+                    }
+                }
+                if ($errors) {
+                    return response()->json(['success' => false, 'error' => implode(' ', $errors)], 422);
                 }
                 break;
             case 'Zone Assignments':
@@ -965,7 +972,15 @@ class WorkflowApprovalController extends Controller
                 \App\Models\Contract::whereIn('id', $ids)->where('current_status_id', 1)->update(['current_status_id' => 41]);
                 break;
             case 'Staff Discipline Tracker':
-                \App\Models\DisciplineCase::whereIn('id', $ids)->where('current_status_id', 1)->update(['current_status_id' => 41]);
+                $errors = [];
+                foreach (\App\Models\DisciplineCase::whereIn('id', $ids)->where('current_status_id', 1)->get() as $case) {
+                    if ($why = app(\App\Services\Discipline\DisciplineConfirmation::class)->reject($case, Auth::user(), $request->input('reason'))) {
+                        $errors[] = "{$case->case_number}: {$why}";
+                    }
+                }
+                if ($errors) {
+                    return response()->json(['success' => false, 'error' => implode(' ', $errors)], 422);
+                }
                 break;
             case 'Zone Assignments':
                 \App\Models\ZoneAssignment::whereIn('id', $ids)->where('current_status_id', 1)->update(['current_status_id' => 41]);

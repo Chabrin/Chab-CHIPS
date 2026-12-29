@@ -37,6 +37,8 @@ trait BuildsStaffExitTables
             $t->string('kins_names')->nullable();
             $t->string('kins_relationship')->nullable();
             $t->string('kins_mobile_number')->nullable();
+            $t->string('email_address')->nullable();
+            $t->string('personal_email')->nullable();
         });
         Schema::create('sys_set_staff_positions', function (Blueprint $t) {
             $t->id();

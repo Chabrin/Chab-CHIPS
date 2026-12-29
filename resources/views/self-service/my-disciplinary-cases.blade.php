@@ -254,6 +254,52 @@ use Illuminate\Support\Facades\Crypt;
                             </div>
                         </div>
 
+                        <!-- Cases handled as head of department -->
+                        @if(isset($headCases) && $headCases->isNotEmpty())
+                        <div class="card mb-4">
+                            <div class="card-header bg-light py-2 d-flex justify-content-between align-items-center">
+                                <h6 class="mb-0" style="font-size: 0.9rem;">
+                                    <span class="material-symbols-outlined" style="font-size:16px; vertical-align: middle;">account_tree</span>
+                                    Cases sent to me as head of department
+                                </h6>
+                                <span class="badge bg-primary text-white">{{ $headCases->count() }}</span>
+                            </div>
+                            <div class="card-body py-2">
+                                <div class="table-responsive">
+                                    <table class="table table-sm table-hover table-bordered mb-0">
+                                        <thead class="table-light">
+                                            <tr><th>Case #</th><th>Employee</th><th>Step</th><th>With</th><th>Action</th></tr>
+                                        </thead>
+                                        <tbody>
+                                            @foreach($headCases as $headCase)
+                                            @php
+                                                $closed = (int) $headCase->current_status_id === 42 || $headCase->closed_at;
+                                                $withHr = $headCase->handling_level !== 'department';
+                                            @endphp
+                                            <tr>
+                                                <td><strong>{{ $headCase->case_number }}</strong></td>
+                                                <td>{{ $headCase->staff->full_names ?? '-' }}</td>
+                                                <td>Step {{ $headCase->current_step }}: {{ \App\Services\Discipline\DisciplineStage::STEP_NAMES[(int) $headCase->current_step] ?? '' }}</td>
+                                                <td>
+                                                    @if($closed)<span class="badge bg-secondary">Closed</span>
+                                                    @elseif($withHr)<span class="badge bg-warning text-dark">HR (read only)</span>
+                                                    @else<span class="badge bg-success">Me</span>@endif
+                                                </td>
+                                                <td>
+                                                    <a href="{{ route('discipline.tracker.show', Crypt::encrypt($headCase->id)) }}" class="btn btn-sm btn-outline-primary d-flex align-items-center" style="width:fit-content;">
+                                                        <span class="material-symbols-outlined" style="font-size:16px;">visibility</span>
+                                                        {{ $closed || $withHr ? 'View' : 'Open' }}
+                                                    </a>
+                                                </td>
+                                            </tr>
+                                            @endforeach
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                        @endif
+
                         <!-- Assigned Investigations -->
                         @if($staff->investigationsAssigned && $staff->investigationsAssigned->count())
                         <div class="card mb-4">
