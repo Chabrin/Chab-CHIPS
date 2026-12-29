@@ -250,6 +250,8 @@
 
             <hr class="hm-divider">
 
+            @include('dashboards.return-due-card')
+
             {{-- HR KPIs --}}
             <div class="hm-section-label">People</div>
             <div class="hm-stats-grid" style="margin-bottom:16px;">

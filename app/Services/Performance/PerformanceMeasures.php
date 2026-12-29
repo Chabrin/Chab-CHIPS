@@ -19,6 +19,8 @@ use Illuminate\Support\Facades\Schema;
  *  - Portfolio, by the properties the person is the officer, zone manager or zone supervisor of: rent collection,
  *    occupancy (from leases, as the unit pages decide it), leases past their end date.
  *  - Support, by the tickets assigned to the person's login: answered and resolved within the due times.
+ *  - Returns, by the due date of each landlord return (the payment day on the service agreement): prepared on time (the properties
+ *    they look after), approved on time (their own name on the approval trail) and paid on time (the Accounts team).
  *
  * A measure never changes a score by itself. It gives the supervisor and HR the figure, the target HR set for the criterion
  * and a suggested rating from 1 to 10 (the target or better is 10, the catalogue's "worst" or worse is 1, straight line
@@ -37,7 +39,7 @@ class PerformanceMeasures
     /** @var array<int, array<int>> properties already looked up, by staff id */
     private array $properties = [];
 
-    public function __construct(private PerformanceMetrics $metrics) {}
+    public function __construct(private PerformanceMetrics $metrics, private ReturnDueMeasures $returns) {}
 
     /**
      * Every measure, which is also an entry in the criteria library HR picks from: the criterion's usual name and wording,
@@ -104,6 +106,30 @@ class PerformanceMeasures
                 'suits' => ['it_support'],
                 'unit' => 'percent', 'higher_is_better' => true, 'target' => 95.0, 'worst' => 60.0, 'group' => 'Support',
                 'help' => 'Support tickets assigned to them and created in the period that were resolved by the resolution due time (time the ticket was paused is already allowed for).',
+            ],
+            'return_prepared_on_time' => [
+                'label' => 'Returns ready by the due date', 'name' => 'Returns prepared on time',
+                'description' => 'The returns of the properties they look after are prepared and sent on for approval by the day the landlord is due to be paid.',
+                'pulls_from' => 'Management: returns, and the payment day on each service agreement, for the properties they look after',
+                'suits' => ['field_officer', 'zone_lead'],
+                'unit' => 'percent', 'higher_is_better' => true, 'target' => 90.0, 'worst' => 40.0, 'group' => 'Returns',
+                'help' => 'Of the returns that fell due in the period on their properties (as officer, zone manager or zone supervisor), the share that was ready and sent on by the landlord payment day on the service agreement. A return still with the preparer after that day counts as late; one with no dates on record is left out. Most agreements say the 6th, so this is a strict measure: set the target to suit.',
+            ],
+            'return_approved_on_time' => [
+                'label' => 'Returns approved by the due date', 'name' => 'Returns approved on time',
+                'description' => 'The returns that reach them to check or approve are dealt with by the day the landlord is due to be paid.',
+                'pulls_from' => 'Management: the approval trail of each return, and the payment day on its service agreement',
+                'suits' => ['zone_lead', 'property_management', 'audit'],
+                'unit' => 'percent', 'higher_is_better' => true, 'target' => 90.0, 'worst' => 40.0, 'group' => 'Returns',
+                'help' => 'Of the returns that fell due in the period and have their name on the approval trail, the share they acted on by the due date. A return waiting with them after the due date counts as late. The old system only wrote names, so a name is credited to a staff member only when it clearly is that one person.',
+            ],
+            'return_paid_on_time' => [
+                'label' => 'Returns paid by the due date', 'name' => 'Returns paid on time',
+                'description' => 'Landlords are paid by the payment day on their service agreement.',
+                'pulls_from' => 'Accounts: the date each return was paid, against the payment day on the service agreement',
+                'suits' => ['accounts'],
+                'unit' => 'percent', 'higher_is_better' => true, 'target' => 95.0, 'worst' => 50.0, 'group' => 'Returns',
+                'help' => 'For people in the Accounts team: of the returns that fell due in the period, the share paid by the due date. Everyone in the team has the same figure, because the team pays them together. A return that is still unpaid after its due date counts as late; returns paid before paid dates were recorded are left out.',
             ],
         ];
     }
@@ -299,7 +325,7 @@ class PerformanceMeasures
     private function peopleWithSomethingToMeasure(string $group): array
     {
         $ids = [];
-        if ($group === 'Properties' && Schema::hasTable('sys_pm_properties')) {
+        if (in_array($group, ['Properties', 'Returns'], true) && Schema::hasTable('sys_pm_properties')) {
             foreach (['field_officer_id', 'zone_manager_id', 'zone_supervisor_id'] as $column) {
                 foreach (DB::table('sys_pm_properties')->where('active', 1)->whereNotNull($column)->distinct()->pluck($column) as $id) {
                     $ids[(int) $id] = true;
@@ -328,6 +354,9 @@ class PerformanceMeasures
                 'expired_lease_share' => $this->expiredLeases($staff),
                 'ticket_response_rate' => $this->tickets($staff, $start, $end, 'response_due', 'answered_at'),
                 'ticket_resolution_rate' => $this->tickets($staff, $start, $end, 'resolution_due', 'resolved_at'),
+                'return_prepared_on_time' => $this->returns->prepared($staff, $start, $end),
+                'return_approved_on_time' => $this->returns->approved($staff, $start, $end),
+                'return_paid_on_time' => $this->returns->paid($staff, $start, $end),
             };
         } catch (\Throwable $exception) {
             report($exception);

@@ -222,15 +222,15 @@ class PerformanceKpiLibraryTest extends TestCase
 
     public function test_the_ones_that_suit_the_position_come_first(): void
     {
-        // "Field Officer" is a field officer set: collection, occupancy, leases and attendance (everyone) suit it
+        // "Field Officer" is a field officer set: collection, occupancy, leases, returns ready on time and attendance (everyone) suit it
         $entries = $this->getJson(route('ajax.performance.kpis.library', ['position_id' => self::POS_FIELD_OFFICER]))->json('entries');
         $suggested = array_column(array_filter($entries, fn ($entry) => $entry['suggested']), 'key');
-        $this->assertEqualsCanonicalizing(['rent_collection_rate', 'occupancy_rate', 'expired_lease_share', 'absenteeism_rate'], $suggested);
+        $this->assertEqualsCanonicalizing(['rent_collection_rate', 'occupancy_rate', 'expired_lease_share', 'return_prepared_on_time', 'absenteeism_rate'], $suggested);
         $this->assertSame(array_fill(0, count($suggested), true), array_column(array_slice($entries, 0, count($suggested)), 'suggested'));
 
-        // An accountant is not suggested the property measures, only the ones for everyone
+        // An accountant is not suggested the property measures, only the ones for everyone and the one for the Accounts team (returns paid on time)
         $accountant = $this->getJson(route('ajax.performance.kpis.library', ['position_id' => self::POS_ACCOUNTANT]))->json('entries');
-        $this->assertSame(['absenteeism_rate'], array_column(array_filter($accountant, fn ($entry) => $entry['suggested']), 'key'));
+        $this->assertSame(['absenteeism_rate', 'return_paid_on_time'], array_column(array_filter($accountant, fn ($entry) => $entry['suggested']), 'key'));
     }
 
     public function test_the_library_says_what_the_position_already_has(): void

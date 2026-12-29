@@ -40,6 +40,7 @@
     <link rel="stylesheet" type="text/css" href="{{ asset('assets/css/chabrin-layout.css') }}?v={{ filemtime(public_path('assets/css/chabrin-layout.css')) }}">
     <link rel="stylesheet" href="{{ asset('assets/css/focused-navigation.css') }}?v={{ filemtime(public_path('assets/css/focused-navigation.css')) }}">
     <link rel="stylesheet" type="text/css" href="{{ asset('assets/css/notification-bell.css') }}?v={{ filemtime(public_path('assets/css/notification-bell.css')) }}">
+    <link rel="stylesheet" type="text/css" href="{{ asset('assets/css/return-due.css') }}?v={{ filemtime(public_path('assets/css/return-due.css')) }}">
     <link rel="stylesheet" type="text/css" href="{{ asset('assets/css/handover-employee-picker.css') }}?v={{ filemtime(public_path('assets/css/handover-employee-picker.css')) }}">
 
     <link rel="stylesheet" href="{{ asset('assets/css/header-refinements.css') }}?v={{ filemtime(public_path('assets/css/header-refinements.css')) }}">
@@ -266,6 +267,9 @@
                 };
             </script>
 
+            @auth
+                @include('layouts.return-due-bar')
+            @endauth
             @yield('content')
             <!-- ####################### BODY END ################### -->
 

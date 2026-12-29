@@ -1957,6 +1957,11 @@ Route::middleware(['auth', 'onelogin', 'acess_checker'])->group(function () {
     Route::get('/dashboard/leave-overview', [\App\Http\Controllers\LeaveOverviewController::class, 'show'])->name('dashboard.leave-overview');
     Route::get('/dashboard/contract-expiry-overview', [\App\Http\Controllers\ContractExpiryOverviewController::class, 'show'])->name('dashboard.contract-expiry-overview');
 
+    // Return due dates: the figures for the bar and the dashboard card, and the HR / Director drill-down page.
+    // The summary URL must not sit under /ajax/returns/: the earlier route /ajax/returns/{id}/summary would take "due" for an id
+    Route::get('/ajax/return-due/summary', [\App\Http\Controllers\ReturnDueController::class, 'summary'])->name('returns.due.summary');
+    Route::get('/dashboard/returns-due', [\App\Http\Controllers\ReturnDueController::class, 'page'])->name('returns.due.page');
+
     // Dashboard AJAX endpoints
     Route::get('/dashboard/field-officer/stats', [HomeController::class, 'getFieldOfficerStats'])->name('dashboard.field-officer.stats');
     Route::get('/dashboard/field-officer/collection', [HomeController::class, 'getFieldOfficerCollection'])->name('dashboard.field-officer.collection');

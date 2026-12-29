@@ -267,6 +267,8 @@
 
             <hr class="ac-divider">
 
+            @include('dashboards.return-due-card')
+
             {{-- Returns Advance --}}
             <div class="ac-section-label">Financials</div>
             <div class="ac-advance-card">
