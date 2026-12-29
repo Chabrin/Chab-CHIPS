@@ -7,9 +7,9 @@ use PHPUnit\Framework\TestCase;
 
 class WaterBillingPolicyTest extends TestCase
 {
-    public function test_previous_month_uses_previous_consumption_period_and_partial_collection(): void {
-        $this->assertSame('2026-12-01', WaterBillingService::billPeriod('previous', '2027-01-01'));
-        $this->assertSame('2026-11-01', WaterBillingService::billPeriod('previous', '2026-12-01'));
+    public function test_collection_based_uses_two_months_back_and_partial_collection(): void {
+        $this->assertSame('2026-11-01', WaterBillingService::billPeriod('previous', '2027-01-01'));
+        $this->assertSame('2026-10-01', WaterBillingService::billPeriod('previous', '2026-12-01'));
         $this->assertSame('collected', WaterBillingService::paymentRule('previous', 'advance'));
     }
     public function test_previous_month_actual_water_is_advance_payable(): void {

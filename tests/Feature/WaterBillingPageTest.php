@@ -37,7 +37,7 @@ class WaterBillingPageTest extends TestCase
         $invoice = (new DebtorInvoice)->forceFill(['reference_number'=>'WATER-001','total_amount'=>1500,'current_balance'=>500,'water_payment_rule'=>'fully_collected','water_bill_period'=>'2026-11-01']);
         $invoice->setRelation('unit',$unit)->setRelation('tenant',$tenant);
         return view('property.water-billing.show',[
-            'property'=>$property,'month'=>'2026-12','period'=>in_array($mode,['previous','current'],true)?'2026-11-01':'2026-12-01',
+            'property'=>$property,'month'=>'2026-12','period'=>$mode==='previous'?'2026-10-01':($mode==='current'?'2026-11-01':'2026-12-01'),
             'policy'=>$mode===null?null:(object)['id'=>1,'mode'=>$mode,'effective_month'=>'2026-12-01','payment_rule'=>$mode==='previous'?'collected':'advance'],
             'units'=>collect([$unit]),'leases'=>collect([$lease]),'rates'=>[2=>750],
             'invoices'=>$posted?collect([$invoice]):collect(),'existing'=>$posted?collect([4=>0]):collect(),'hasPolicies'=>$mode!==null,
@@ -47,7 +47,7 @@ class WaterBillingPageTest extends TestCase
     public function test_actual_water_billing_page_has_correct_periods_and_upload_controls(): void
     {
         $page=$this->page('previous');
-        $this->assertStringContainsString('Water period: November 2026',$page);
+        $this->assertStringContainsString('Water period: October 2026',$page);
         $this->assertStringContainsString('invoice month: December 2026',$page);
         $this->assertStringContainsString('Download Excel template',$page);
         $this->assertStringContainsString('name="amounts[4]"',$page);
@@ -99,7 +99,7 @@ class WaterBillingPageTest extends TestCase
         $this->assertStringContainsString('Pay landlord what tenants have paid',$unconfigured);
         $this->assertStringContainsString('Pay landlord last month&#039;s water bill in full',$unconfigured);
         $this->assertStringContainsString('Same water charge every month',$unconfigured);
-        $this->assertStringContainsString('Usually covers water from two months back, including payments for recent or older bills. Partial payments count; unpaid balances carry forward.',$unconfigured);
+        $this->assertStringContainsString('Pay for water from two months back. Payments for older bills count as water arrears. Partial payments count; last month&#039;s water waits until the next return.',$unconfigured);
         $this->assertStringContainsString('Do not include the same payment twice.',$unconfigured);
         $this->assertStringNotContainsString('A December return will mainly include October water payments',$unconfigured);
         $this->assertStringContainsString('If a tenant owes KES 1,000 and pays KES 600, include KES 600 in the return.',$unconfigured);

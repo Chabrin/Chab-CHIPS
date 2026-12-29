@@ -46,7 +46,11 @@ class WaterBillingService
 
     public static function billPeriod(string $mode, string $month): string {
         $date = CarbonImmutable::parse($month)->startOfMonth();
-        return (in_array($mode, ['previous', 'current'], true) ? $date->subMonth() : $date)->toDateString();
+        return (match ($mode) {
+            'previous' => $date->subMonths(2),
+            'current' => $date->subMonth(),
+            default => $date,
+        })->toDateString();
     }
 
     public static function paymentRule(string $mode, string $rule): string {

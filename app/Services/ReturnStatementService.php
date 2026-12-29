@@ -603,11 +603,28 @@ class ReturnStatementService
 
         return $arrears->map(fn($line) => [
             'date' => $this->shortDate($line->transaction_date ?? null) ?: $this->shortDate($return->prepared_date ?? null),
-            'details' => (string) (($line->narration ?? '') ?: ($line->entry_description ?? ''))
-                . ($this->isWaterArrears($line) && trim((string) ($line->tenant_name ?? '')) !== '' ? ' - '.$line->tenant_name : ''),
+            'details' => $this->arrearsNarration($line),
             'room' => $this->roomLabel($line),
             'amount' => (float) ($line->net_amount ?? 0),
         ])->all();
+    }
+
+    private function arrearsNarration($line): string {
+        $details = trim((string) (($line->narration ?? '') ?: ($line->entry_description ?? '')));
+        if (!$this->isWaterArrears($line)) return $details;
+
+        // The generated narration records both consumption and invoice month for audit.
+        // In the landlord statement, make the consumption month explicit rather than
+        // showing two potentially confusing months. Preserve unknown legacy details.
+        if (preg_match('/^Water Bill Arrears for ([A-Za-z]+ \d{4})(?: \(invoiced [A-Za-z]+ \d{4}\))?$/i', $details, $matches)) {
+            $details = 'Water bill arrears - water used in '.$matches[1];
+        } elseif ($details === '' || preg_match('/^water bills?(?: arrears)?$/i', $details)) {
+            $details = 'Water bill arrears - water period not recorded';
+        } elseif (!preg_match('/water.*arrear/i', $details)) {
+            $details = 'Water bill arrears - '.$details;
+        }
+        $tenant = trim((string) ($line->tenant_name ?? ''));
+        return $details . ($tenant !== '' ? ' - Tenant: '.$tenant : '');
     }
 
     /**

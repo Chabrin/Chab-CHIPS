@@ -14,6 +14,7 @@ use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Cell\DataValidation;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
+use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Style\Protection;
 use RuntimeException;
 
@@ -158,6 +159,7 @@ class WaterBillingController extends Controller
         $sheet->getStyle('A8:C8')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('173B59');
         $sheet->getRowDimension(8)->setRowHeight(23);
         $sheet->getStyle('C9:C'.$last)->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('E5F2FF');
+        $sheet->getStyle('A9:C'.$last)->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN)->getColor()->setRGB('A8BBCB');
         $sheet->getStyle('C9:C'.$last)->getNumberFormat()->setFormatCode('#,##0.00');
         $sheet->getStyle('C9:C'.$last)->getProtection()->setLocked(Protection::PROTECTION_UNPROTECTED);
         $sheet->getProtection()->setSheet(true);
@@ -248,6 +250,7 @@ class WaterBillingController extends Controller
         $sheet->getStyle('A8:C8')->getFont()->setBold(true)->getColor()->setRGB('FFFFFF');
         $sheet->getStyle('A8:C8')->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('173B59');
         $sheet->getStyle('C9:C'.$last)->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('E5F2FF');
+        $sheet->getStyle('A9:C'.$last)->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN)->getColor()->setRGB('A8BBCB');
         $sheet->getStyle('C9:C'.$last)->getNumberFormat()->setFormatCode('#,##0.00');
         $sheet->getStyle('C9:C'.$last)->getProtection()->setLocked(Protection::PROTECTION_UNPROTECTED);
         $sheet->getProtection()->setSheet(true);

@@ -34,7 +34,7 @@ class ReturnStatementServiceTest extends TestCase
         $service=app(ReturnStatementService::class);
         $lines=collect([
             $this->line(1,'Water Bill',500),
-            $this->line(2,'WATER BILL ARREARS',750,['narration'=>'Water Bill Arrears for October 2026 (invoiced November 2026)','transaction_date'=>'01-Dec-2026']),
+            $this->line(2,'WATER BILL ARREARS',750,['narration'=>'Water Bill Arrears for September 2026 (invoiced November 2026)','transaction_date'=>'01-Dec-2026']),
             $this->line(3,'RENT ARREARS',2000,['narration'=>'Rent for November 2026','transaction_date'=>'01-Dec-2026']),
             $this->line(4,'Water Bill Prepayment',100),
         ]);
@@ -45,12 +45,28 @@ class ReturnStatementServiceTest extends TestCase
         $details=$service->arrearsDetails($return,$lines);
         $this->assertCount(2,$details);
         $water=collect($details)->firstWhere('amount',750.0);
-        $this->assertStringContainsString('October 2026 (invoiced November 2026)',$water['details']);
-        $this->assertStringContainsString('Anne',$water['details']);
+        $this->assertSame('Water bill arrears - water used in September 2026 - Tenant: Anne',$water['details']);
+        $this->assertSame('B2',$water['room']);
         $utility=$service->statement($return,$lines,collect(),ReturnStatementService::PART_UTILITY);
         $this->assertCount(1,$utility['arrears']);
         $this->assertSame(750.0,$utility['arrears'][0]['amount']);
         $this->assertSame(1350.0,$utility['totals']['water_bill']);
+    }
+
+    public function test_water_arrears_narrations_show_each_water_month_and_do_not_invent_missing_periods(): void
+    {
+        $service=app(ReturnStatementService::class);
+        $return=(new ReturnSummary)->forceFill(['return_code'=>'R1202612TEST','prepared_date'=>'2026-12-01']);
+        $details=collect($service->arrearsDetails($return,collect([
+            $this->line(1,'WATER BILL ARREARS',300,['narration'=>'Water Bill Arrears for September 2026 (invoiced November 2026)']),
+            $this->line(2,'WATER BILL ARREARS',200,['narration'=>'Water Bill Arrears for August 2026 (invoiced October 2026)']),
+            $this->line(3,'WATER BILL ARREARS',50,['narration'=>'Water Bill Arrears']),
+            $this->line(4,'RENT ARREARS',100,['narration'=>'Rent for July 2026']),
+        ])))->keyBy('amount');
+        $this->assertSame('Water bill arrears - water used in September 2026 - Tenant: Anne',$details[300]['details']);
+        $this->assertSame('Water bill arrears - water used in August 2026 - Tenant: Anne',$details[200]['details']);
+        $this->assertSame('Water bill arrears - water period not recorded - Tenant: Anne',$details[50]['details']);
+        $this->assertSame('Rent for July 2026',$details[100]['details']);
     }
 
     public function test_signed_balances_and_totals_survive_pivoting_without_mixing_properties(): void
