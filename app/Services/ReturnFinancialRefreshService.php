@@ -18,6 +18,7 @@ use Illuminate\Support\Facades\Schema;
  * Financial posting hooks refresh only existing, unpaid and unapproved returns.
  * Run at the end of the source transaction so the posting and revised return are
  * committed together. No background scheduler or separate generation is needed.
+ * Returns made by the old system are never refreshed; staff rebuild them with Generate Return.
  */
 class ReturnFinancialRefreshService
 {
@@ -73,6 +74,8 @@ class ReturnFinancialRefreshService
                     ->where(fn ($q) => $q->whereNull('parent_return_code')->orWhere('parent_return_code', ''))
                     ->orderBy('return_period')->orderBy('id')->lockForUpdate()->get()
                     ->filter(fn ($row) => $this->mutable($row));
+                $oldSystem = $this->oldSystemCodes($returns->pluck('return_code')->all());
+                $returns = $returns->reject(fn ($row) => in_array($row->return_code, $oldSystem, true));
 
                 foreach ($returns->groupBy('return_period') as $period => $monthly) {
                     foreach ($monthly->groupBy(fn ($r) => (int) substr(ltrim($r->return_code, 'RU'), 0, 1))->sortKeys() as $sequence => $group) {
@@ -107,6 +110,49 @@ class ReturnFinancialRefreshService
             && empty($row->is_merged) && empty($row->parent_return_code)
             && empty($row->paid_owner_correction_pending) && (int) ($row->voucher_generated ?? 0) !== 1
             && empty($row->voucher_number) && (float) ($row->transaction_amount ?? 0) == 0;
+    }
+
+    /**
+     * The returns the old system made: its lines have no creation time, every line made here has one. Their lines cannot
+     * be swapped one by one (the commission is a line of its own, and an agreement without a client gives another return
+     * code), so they are left as they are until staff generate them again.
+     *
+     * @param array $codes return codes to check
+     */
+    private function oldSystemCodes(array $codes): array {
+        return DB::table('cb_returns_clients')->whereIn('return_code', $codes)->whereNull('server_time')->distinct()->pluck('return_code')->all();
+    }
+
+    /**
+     * Whether lines these returns had are now built under another return code (the agreement got a client or changed it, or
+     * the utilities were split off). A refresh would remove them here and put them nowhere. A line that is simply no
+     * longer due (invoice cancelled, payment recalled) comes back under no code at all and is not counted.
+     *
+     * @param Collection $before lines before the refresh, grouped by return code
+     * @param array $codes codes of the returns being refreshed
+     * @param CarbonImmutable $date first day of the return month
+     * @param int $propertyId
+     * @param int $sequence 1 for the main return, 2 to 9 for a mini return
+     * @param int $actor
+     */
+    private function linesMovedToAnotherCode(Collection $before, array $codes, CarbonImmutable $date, int $propertyId, int $sequence, int $actor): bool {
+        $kept = DB::table('cb_returns_clients')->whereIn('return_code', $codes)->whereNotNull('invoice_id')->pluck('invoice_id');
+        $missing = $before->flatten(1)->pluck('invoice_id')->filter()->diff($kept)->unique()->values()->all();
+        if (!$missing) return false;
+
+        $elsewhere = fn () => DB::table('cb_returns_clients')->where('return_period', (int) $date->format('Ym'))
+            ->whereIn('invoice_id', $missing)->whereNotIn('return_code', $codes)->count();
+        $already = $elsewhere();
+        // Build the lines once more without the limit to these codes, only to see where they go, and undo it.
+        DB::beginTransaction();
+        try {
+            $this->insertRentLines($date->format('Ym'), $date->toDateString(), $date->day(5)->format('d-M-Y'), $this->getNextReturnIdBase(),
+                $actor, $date->format('F'), $date->year, $propertyId, $sequence);
+
+            return $elsewhere() > $already;
+        } finally {
+            DB::rollBack();
+        }
     }
 
     private function refreshGroup(int $propertyId, string $period, int $sequence, Collection $returns, string $reason, int $actor): void
@@ -151,6 +197,11 @@ class ReturnFinancialRefreshService
 
             $this->insertRentLines($period, $date->toDateString(), $displayDate, $this->getNextReturnIdBase(),
                 $actor, $date->format('F'), $date->year, $propertyId, $sequence, $codes);
+            if ($this->linesMovedToAnotherCode($before, $codes, $date, $propertyId, $sequence, $actor)) {
+                DB::rollBack();
+                Log::warning('Landlord return not refreshed: its lines now belong under another return code. Generate the return again.', ['return_codes' => $codes, 'reason' => $reason]);
+                return;
+            }
             $raw = DB::table('cb_returns_clients')->whereIn('return_code', $codes)->whereNotNull('invoice_id')->get()->keyBy('id');
             // Unlinked legacy rent cannot be reconciled to a regenerated invoice safely. Never double-pay it.
             $legacyRent = $before->flatten(1)->filter(fn ($r) => !$r->invoice_id && in_array($r->entry_type, ['RENT CURRENT', 'RENT ARREARS'], true));

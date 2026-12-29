@@ -142,4 +142,86 @@ class ReturnFinancialRefreshPostgresTest extends TestCase
         $this->assertSame(0.0, $this->amount($id));
         $this->assertFalse(DB::table('cb_returns_clients')->where('invoice_id', 3)->exists());
     }
+
+    /**
+     * A return as the old system made it: no creation time on its lines, and the commission as a line of its own.
+     */
+    private function oldSystemDraft(): int
+    {
+        $id = $this->draft();
+        $line = ['return_code' => 'R1202612LAN-OLDP2', 'return_period' => 202612, 'property_id' => 2, 'client_id' => 1, 'return_id' => 100, 'commission_amount' => 0];
+        DB::table('cb_returns_clients')->insert($line + ['entry_type' => 'RENT CURRENT', 'entry_description' => 'RENT', 'dr_cr' => 'CR', 'net_amount' => 100, 'amount_payable_landlord' => 100, 'invoice_id' => 3, 'unit_id' => 2, 'tenant_id' => 10]);
+        DB::table('cb_returns_clients')->insert($line + ['entry_type' => 'Commission', 'dr_cr' => 'DR', 'net_amount' => 10]);
+        DB::table('cb_returns_summary')->where('id', $id)->update(['net_amount' => 90, 'net_balance' => 90]);
+
+        return $id;
+    }
+
+    /**
+     * The lines of the return, without the ones of other returns.
+     */
+    private function lines(): array
+    {
+        return DB::table('cb_returns_clients')->where('return_code', 'R1202612LAN-OLDP2')->orderBy('id')->get()->map(fn ($line) => (array) $line)->all();
+    }
+
+    /**
+     * It lost all its rent when the agreement has no client, and was charged commission twice when it has one.
+     */
+    public function test_old_system_draft_is_left_as_it_is_with_or_without_a_client_on_the_agreement(): void
+    {
+        $id = $this->oldSystemDraft();
+        $lines = $this->lines();
+        $payment = fn () => app(ReturnFinancialRefreshService::class)->invoiceChanged(DB::table('sys_pm_debtors_invoices')->find(3), 'Tenant payment allocated', 41);
+
+        $payment();
+        $this->assertSame($lines, $this->lines());
+        $this->assertSame(90.0, $this->amount($id));
+
+        DB::table('sys_pm_service_agreements')->where('property_id', 2)->update(['client_d' => null]);
+        $payment();
+        $this->assertSame($lines, $this->lines());
+        $this->assertSame(90.0, $this->amount($id));
+    }
+
+    /**
+     * Only the old system's return is skipped: the same property's return made here still refreshes.
+     */
+    public function test_return_made_here_still_refreshes_next_to_an_old_system_draft(): void
+    {
+        $old = $this->oldSystemDraft();
+        DB::table('cb_returns_clients')->where('return_code', 'R1202612LAN-OLDP2')->update(['return_code' => 'R1202611LAN-OLDP2', 'return_period' => 202611, 'invoice_id' => null]);
+        DB::table('cb_returns_summary')->where('id', $old)->update(['return_code' => 'R1202611LAN-OLDP2', 'return_period' => 202611, 'month' => 11]);
+        $here = $this->draft();
+
+        app(ReturnFinancialRefreshService::class)->propertyChanged(2, '202611', 'Invoice posted', 41);
+
+        $this->assertSame(90.0, $this->amount($old));
+        $this->assertSame(88.4, $this->amount($here));
+    }
+
+    /**
+     * A return made here gets another code when the client on its agreement changes. The rent must not vanish from it.
+     */
+    public function test_rent_is_kept_when_the_agreement_now_gives_the_return_another_code(): void
+    {
+        $id = $this->draft();
+        $this->refresh('Invoice posted');
+        $lines = $this->lines();
+        $this->assertSame(88.4, $this->amount($id));
+
+        foreach ([2, null] as $client) {
+            DB::table('sys_pm_service_agreements')->where('property_id', 2)->update(['client_d' => $client]);
+            $this->refresh('Tenant payment allocated');
+            $this->assertSame($lines, $this->lines());
+            $this->assertSame(88.4, $this->amount($id));
+        }
+        $this->assertSame(1, DB::table('cb_returns_clients')->where('invoice_id', 3)->count());
+
+        // A cancelled invoice still leaves the return, whatever the agreement says.
+        DB::table('sys_pm_debtors_invoices')->where('id', 3)->update(['current_status_id' => 3]);
+        $this->refresh('Invoice cancelled');
+        $this->assertSame(0.0, $this->amount($id));
+        $this->assertFalse(DB::table('cb_returns_clients')->where('invoice_id', 3)->exists());
+    }
 }
