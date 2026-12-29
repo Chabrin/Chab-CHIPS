@@ -191,6 +191,33 @@ class PaidOwnerReturnCorrectionPostgresTest extends TestCase
         $this->assertSame('40.00', ReturnSummary::findOrFail(1)->amount_paid);
     }
 
+    public function test_closing_a_return_stamps_the_paid_date_once_the_column_exists_and_still_works_before_it_does(): void
+    {
+        DB::statement('ALTER TABLE sys_pm_debtors_invoices ADD COLUMN IF NOT EXISTS processed text');
+        DB::table('cb_returns_summary')->where('id', 1)->update(['parent_return_code' => 'MERGED-1', 'is_merged' => true, 'net_balance' => 40]);
+        DB::table('cb_returns_summary')->insert([
+            'id' => 2, 'return_code' => 'MERGED-1', 'return_period' => 202611, 'return_type' => 'MASTERRETURN',
+            'landlord_code' => 'LAN-OLD', 'approved_status' => 1, 'paid_status' => 0, 'voucher_generated' => '0',
+            'net_amount' => 0, 'net_balance' => 0, 'total_credit' => 40, 'total_debit' => 40,
+        ]);
+        // The column is added by a migration that may run after the code goes live: until then nothing is stamped and nothing breaks
+        $this->assertFalse(\Illuminate\Support\Facades\Schema::hasColumn('cb_returns_summary', 'paid_at'));
+        $this->assertTrue(app(ReturnPostingService::class)->closeIfNothingToPay(ReturnSummary::findOrFail(2)));
+        $this->assertSame(1, (int) ReturnSummary::findOrFail(1)->paid_status);
+
+        DB::table('cb_returns_summary')->whereIn('id', [1, 2])->update(['paid_status' => 0, 'amount_paid' => 0]);
+        DB::statement('ALTER TABLE cb_returns_summary ADD COLUMN paid_at timestamp');
+        \Carbon\Carbon::setTestNow('2026-11-30 14:20:00');
+        try {
+            $this->assertTrue(app(ReturnPostingService::class)->closeIfNothingToPay(ReturnSummary::findOrFail(2)));
+        } finally {
+            \Carbon\Carbon::setTestNow();
+        }
+
+        $this->assertSame('2026-11-30 14:20:00', DB::table('cb_returns_summary')->where('id', 2)->value('paid_at'), 'the merged return is stamped');
+        $this->assertSame('2026-11-30 14:20:00', DB::table('cb_returns_summary')->where('id', 1)->value('paid_at'), 'and so is the property return paid with it');
+    }
+
     public function test_a_recovery_bigger_than_the_payout_is_taken_in_part_and_the_rest_stays_free(): void
     {
         $this->moneyRecovery(100);

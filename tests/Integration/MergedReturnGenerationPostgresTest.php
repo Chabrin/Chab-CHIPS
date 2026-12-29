@@ -344,7 +344,7 @@ class MergedReturnGenerationPostgresTest extends TestCase
         $workflow = Mockery::mock(ReturnApprovalWorkflowService::class);
         $workflow->shouldReceive('assertConfigured')->andReturnNull();
         $controller = Mockery::mock(ClientReturnsController::class, [$workflow, app(MiniReturnService::class),
-            app(ReturnStatementService::class), app(ReturnStatementExport::class), app(UtilityReturnsService::class)])
+            app(ReturnStatementService::class), app(ReturnStatementExport::class), app(UtilityReturnsService::class), app(\App\Services\ReturnPdfService::class)])
             ->makePartial()->shouldAllowMockingProtectedMethods();
         $controller->shouldReceive('generationRefusal')->andReturnNull()->byDefault();
         $controller->shouldReceive('generationRedirectUrl')->andReturn('/returns/list');

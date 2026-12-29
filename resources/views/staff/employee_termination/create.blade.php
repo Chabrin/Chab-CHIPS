@@ -106,9 +106,11 @@
                                 </div>
 
                                 <div class="col-12">
-                                    <label class="form-label" for="documents">Supporting documents</label>
-                                    <input type="file" class="form-control" name="documents[]" id="documents" multiple accept=".pdf,.doc,.docx,.png,.jpg,.jpeg">
+                                    <label class="form-label" for="documents">Supporting documents <span class="text-danger" id="documentsRequired" @if(!in_array($way, $withDocuments, true)) style="display:none" @endif>*</span></label>
+                                    <input type="file" class="form-control @if($errors->has('documents') || $errors->has('documents.*')) is-invalid @endif" name="documents[]" id="documents" multiple accept=".pdf,.doc,.docx,.png,.jpg,.jpeg">
                                     <div class="form-text">For example the resignation letter or the dismissal letter. PDF, Word or an image, up to 5 MB each.</div>
+                                    <div class="form-text text-danger fw-semibold" id="documentsNote" @if(!in_array($way, $withDocuments, true)) style="display:none" @endif>Required for <span id="documentsWay">{{ $types[$way] ?? 'this way of leaving' }}</span>: attach at least one document before saving.</div>
+                                    @if($errors->has('documents'))<div class="invalid-feedback d-block">{{ $errors->first('documents') }}</div>@endif
                                     @if($editing && $exit->documentTrackers->isNotEmpty())
                                         <ul class="list-unstyled small mt-2 mb-0" id="existingDocuments">
                                             @foreach($exit->documentTrackers as $doc)
@@ -135,6 +137,8 @@
 $(document).ready(function () {
     const hints = @json($hints);
     const withNotice = @json($past ? [] : $withNotice);
+    const withDocuments = @json($withDocuments);
+    const wayNames = @json($types);
 
     if ($('#staff_id').length) {
         $('#staff_id').select2({ placeholder: 'Search for the staff member', allowClear: true, width: '100%' });
@@ -151,6 +155,11 @@ $(document).ready(function () {
         const way = parseInt($('#way').val(), 10) || 0;
         $('#wayHint').text(hints[way] || '');
         $('#noticeRequired').toggle(withNotice.indexOf(way) !== -1);
+        // Some ways of leaving need supporting documents; the file box is required then, unless the exit already has some
+        const needs = withDocuments.indexOf(way) !== -1;
+        $('#documentsRequired, #documentsNote').toggle(needs);
+        $('#documentsWay').text(wayNames[way] || 'this way of leaving');
+        $('#documents').prop('required', needs && $('#existingDocuments li').length === 0);
     }
     $('#way').on('change', showWay);
     showWay();
@@ -166,6 +175,7 @@ $(document).ready(function () {
             headers: { 'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content') },
             success: function () {
                 $('[data-document="' + id + '"]').remove();
+                showWay();
                 toastr.success('The document was removed.');
             },
             error: function (xhr) {

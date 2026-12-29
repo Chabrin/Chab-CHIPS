@@ -75,6 +75,11 @@
                                     <span class="ms-1" id="pdf-btn-text" style="font-size:0.72rem;">PDF</span>
                                     <span id="pdf-spinner" class="spinner-border spinner-border-sm ms-1 d-none" style="width:.7rem;height:.7rem;"></span>
                                 </a>
+                                <button type="button" id="email-return" data-url="{{ route('processed.returns.email.show', encrypt($return->id)) }}" class="btn btn-outline-primary btn-sm py-0 px-2 d-flex align-items-center">
+                                    <span class="material-symbols-outlined" style="font-size:14px;">mail</span>
+                                    <span class="ms-1" style="font-size:0.72rem;">Email to client</span>
+                                    <span id="email-spinner" class="spinner-border spinner-border-sm ms-1 d-none" style="width:.7rem;height:.7rem;"></span>
+                                </button>
                             </div>
                         </div>
                         <details id="return-transaction-details" class="mb-3 border rounded p-2">
@@ -206,6 +211,7 @@
 @endsection
 
 @section('scripts')
+<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 <script src="{{ asset('assets/js/return-statement.js') }}?v={{ filemtime(public_path('assets/js/return-statement.js')) }}"></script>
 
 <script>
@@ -379,6 +385,8 @@
 
             $('#excel-link').attr('href', r.excel_url);
             $('#pdf-link').attr('href', r.pdf_url);
+            // The PDF and email addresses of a return share its id
+            $('#email-return').data('url', r.pdf_url.split('?')[0].replace('/processed/returns/', '/ajax/processed/returns/').replace(/\/pdf$/, '/email'));
         }
 
         // Download with spinner: polls a cookie set by server when file is ready
@@ -437,6 +445,59 @@
         });
 
         // Initial load of detail lines
+        // Warn with the address first, then send
+        function emailBusy(busy) {
+            $('#email-return').prop('disabled', busy);
+            $('#email-spinner').toggleClass('d-none', !busy);
+        }
+
+        function emailFailed(xhr) {
+            Swal.fire('Not sent', (xhr.responseJSON && xhr.responseJSON.message) || 'The return could not be emailed.', 'error');
+        }
+
+        // Who the return goes to, as a small table; text() keeps client data from being read as HTML
+        function emailDetails(r) {
+            var rows = [
+                ['Client', r.name],
+                ['Email', r.email || 'None on record'],
+                ['Return', r.return_code],
+                ['Period', r.period],
+                ['Net payable (KES)', r.amount],
+                ['Last emailed', r.last_sent || 'Never']
+            ];
+            var $table = $('<table class="table table-sm text-start mb-2"></table>');
+            $.each(rows, function(i, row) {
+                $('<tr></tr>').append($('<th></th>').text(row[0]), $('<td></td>').text(row[1])).appendTo($table);
+            });
+            var note = r.success ? 'The PDF is locked with the last 4 digits of their mobile number.' : r.message;
+
+            return $('<div></div>').append($table, $('<div class="small"></div>').addClass(r.success ? 'text-muted' : 'text-danger').text(note))[0];
+        }
+
+        // Show who it will be sent to first; nothing is sent until the user confirms
+        $('#email-return').on('click', function() {
+            var url = $(this).data('url');
+            emailBusy(true);
+
+            $.get(url).always(function() { emailBusy(false); }).done(function(r) {
+                Swal.fire({
+                    title: r.success ? 'Email this return?' : 'Cannot send',
+                    html: emailDetails(r),
+                    showConfirmButton: r.success,
+                    confirmButtonText: 'Send',
+                    showCancelButton: true,
+                    cancelButtonText: r.success ? 'Cancel' : 'Close'
+                }).then(function(answer) {
+                    if (!answer.isConfirmed) return;
+                    emailBusy(true);
+                    $.post({ url: url, headers: { 'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content') } })
+                        .done(function(res) { Swal.fire('Sent', res.message, 'success'); })
+                        .fail(emailFailed)
+                        .always(function() { emailBusy(false); });
+                });
+            }).fail(emailFailed);
+        });
+
         loadDetailLines('{{ route("ajax.processed.returns.units", encrypt($return->id)) }}');
 
         // Tab/pill click handler

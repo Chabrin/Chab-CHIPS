@@ -371,6 +371,8 @@
 
             <hr class="dir-divider">
 
+            @include('dashboards.return-due-card')
+
             {{-- ── Charts ── --}}
             <div class="dir-section-label">Occupancy &amp; Collection</div>
             <div class="row g-3">

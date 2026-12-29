@@ -30,12 +30,19 @@ class PerformanceKpi extends Model
 
     protected $table = 'performance_kpis';
 
-    protected $fillable = ['position_id', 'name', 'description', 'weight', 'sort_order', 'is_active', 'created_by'];
+    protected $fillable = ['position_id', 'name', 'description', 'weight', 'sort_order', 'is_active', 'created_by', 'measure_key', 'target_value', 'is_starter'];
 
     protected $casts = [
         'weight' => 'float',
         'is_active' => 'boolean',
+        'target_value' => 'float',
+        'is_starter' => 'boolean',
     ];
+
+    public function scopeStarter($query)
+    {
+        return $query->where('is_starter', true);
+    }
 
     public function scopeActive($query)
     {

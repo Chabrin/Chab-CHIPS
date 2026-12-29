@@ -16,14 +16,16 @@
         $flows[$kind]=['name'=>\App\Models\UnitChange::LABELS[$kind],'number'=>$config['version'],'version'=>$config['version'],
             'steps'=>$config['steps'],'url'=>route('unit-changes.publish',$kind),'history'=>($unitHistory ?? collect())->where('kind',$kind),
             'direct'=>$config['direct']?'Director (testing)':'Off','testing'=>$config['direct'],
-            'hint'=>'Each reviewer needs Unit Change Approvals access. The final approval applies the request on its effective date.'];
+            'hint'=>$kind==='override'
+                ? 'The Field Officer asks for the override on the draft return. Each reviewer needs Unit Change Approvals access. The return is not changed until the last approval; the Field Officer then regenerates the return to apply it.'
+                : 'Each reviewer needs Unit Change Approvals access. The final approval applies the request on its effective date.'];
     }
     if ($canManageWorkflows && isset($returnVersion)) {
         $flows['returns']=['name'=>'Client Returns Approval','number'=>$returnVersion->number,'version'=>$returnVersion->id,
             'steps'=>array_slice($returnVersion->steps,1),'url'=>route('return-approval-setup.publish'),'history'=>$returnHistory,
             'direct'=>'Director / Accountant','hint'=>'The assigned Field Officer forwards the return. Reviewers need Returns List access and review_client_returns permission. The last step gives final approval.'];
     }
-    $icons=['tenant'=>'user','exit'=>'exit','rent'=>'trending-up','movement'=>'move','claim'=>'receipt','status'=>'home','returns'=>'list'];
+    $icons=['tenant'=>'user','exit'=>'exit','rent'=>'trending-up','movement'=>'move','claim'=>'receipt','status'=>'home','returns'=>'list','override'=>'list'];
     $editing=old('workflow_key');
     $editing=is_string($editing) && isset($flows[$editing]) ? $editing : null;
 @endphp

@@ -630,6 +630,10 @@ class UnitChangesPostgresTest extends TestCase
         }
         $this->assertStringContainsString('All processes', $render($controller->index($request)));
         foreach (array_keys(UnitChange::LABELS) as $kind) {
+            if ($kind === 'override') {
+                // Asked for on the return itself: it has no create form (see ReturnThresholdOverridePostgresTest).
+                continue;
+            }
             $page = $render($controller->create($request, $kind));
             $this->assertStringContainsString('Direct approve', $page);
             $this->assertStringContainsString('units[]', $page);
@@ -661,6 +665,6 @@ class UnitChangesPostgresTest extends TestCase
             'history'=>collect(), 'roles' => $this->service->workflow->roles(), 'unitReviewers' => [], 'unitHistory' => collect(), 'canManageWorkflows' => true]);
         $html = $render($view);
         $this->assertStringContainsString('Owner &amp; Caretaker Units', $html);
-        $this->assertSame(5,substr_count($html,'Publish New Version'));
+        $this->assertSame(6,substr_count($html,'Publish New Version'));
     }
 }

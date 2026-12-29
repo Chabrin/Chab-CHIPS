@@ -322,10 +322,15 @@
                 },
                 success: function(response) {
                     if (response.success) {
+                        // Properties whose fixed water could not be billed; names are escaped before going into the popup
+                        const skipped = (response.water_skipped || []).map(line => $('<div>').text(line).html());
+                        const waterWarning = skipped.length
+                            ? `<div style="margin-top:12px;text-align:left;max-height:220px;overflow:auto;font-size:0.9rem;"><strong>Fixed water was not billed for ${skipped.length} ${skipped.length === 1 ? 'property' : 'properties'}.</strong> Correct the setup, then post the water from Water Billing.<ul style="margin:6px 0 0;">${skipped.map(line => `<li>${line}</li>`).join('')}</ul></div>`
+                            : '';
                         Swal.fire({
-                            icon: 'success',
-                            title: '<span style="font-family:Roboto,Arial,sans-serif;font-weight:600;font-size:1.1rem;letter-spacing:0.5px;display:flex;align-items:center;"><span class="material-symbols-outlined" style="color:#2196F3;font-size:1.5em;margin-right:6px;vertical-align:middle;">check_circle</span>Success!</span>',
-                            html: `<span style=\"font-family:Roboto,Arial,sans-serif;font-size:1rem;\"><strong>${response.message}</strong></span><br><br><span style=\"font-family:Roboto,Arial,sans-serif;font-size:1rem;display:flex;align-items:center;\"><span class=\"material-symbols-outlined\" style=\"color:#2196F3;font-size:1.2em;margin-right:4px;vertical-align:middle;\">receipt_long</span>Total invoices generated: <b>${response.count}</b></span>`,
+                            icon: skipped.length ? 'warning' : 'success',
+                            title: '<span style="font-family:Roboto,Arial,sans-serif;font-weight:600;font-size:1.1rem;letter-spacing:0.5px;display:flex;align-items:center;"><span class="material-symbols-outlined" style="color:#2196F3;font-size:1.5em;margin-right:6px;vertical-align:middle;">check_circle</span>' + (skipped.length ? 'Invoices generated' : 'Success!') + '</span>',
+                            html: `<span style=\"font-family:Roboto,Arial,sans-serif;font-size:1rem;\"><strong>${response.message}</strong></span><br><br><span style=\"font-family:Roboto,Arial,sans-serif;font-size:1rem;display:flex;align-items:center;\"><span class=\"material-symbols-outlined\" style=\"color:#2196F3;font-size:1.2em;margin-right:4px;vertical-align:middle;\">receipt_long</span>Total invoices generated: <b>${response.count}</b></span>${waterWarning}`,
                             allowOutsideClick: false,
                             confirmButtonText: '<span style="display:flex;align-items:center;"><span class="material-symbols-outlined" style="font-size:1.2em;margin-right:4px;vertical-align:middle;">done</span>OK</span>',
                             customClass: {

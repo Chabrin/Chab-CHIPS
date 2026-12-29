@@ -20,6 +20,10 @@
             <span class="uc-badge {{ $diff<0?'scheduled':'completed' }}">{{ $diff>0?'+':'' }}{{ $d['rent']>0 ? number_format(100*$diff/$d['rent'],2).'%' : 'KES '.$amount($diff) }}</span>
             @else — @endif
         </td>
+    @elseif($kind==='override')
+        <td><strong>{{ $c->property }}</strong><small>{{ $c->unit }} · {{ $c->reference }}</small></td>
+        <td>{{ $c->tenant }}</td>
+        <td>{{ $d['action'] ?? '—' }}<small>Return period {{ $d['return_period'] ?? '' }}</small></td>
     @elseif($kind==='status')
         <td><strong>{{ $c->property }}</strong><small>{{ $c->unit }} · {{ $c->reference }}</small></td>
         <td>{{ $types[$d['current_type']] }}</td><td>{{ $types[$d['type']] }}</td><td>{{ $c->tenant }}</td>

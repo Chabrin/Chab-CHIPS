@@ -41,4 +41,11 @@ class TenantStatementLabelsTest extends TestCase
         $this->assertSame('PAYMENT - RENT', TenantStatementService::narrationOf(false, 'PAYMENT - RENT', 'INV1', 'CA'));
         $this->assertSame('PAYMENT', TenantStatementService::narrationOf(false, '', null, null));
     }
+
+    /** A recall or wrong code reversal is a debit, but the tenant is not being billed again. */
+    public function test_a_payment_taken_back_says_so_and_not_invoice(): void {
+        $this->assertSame('PAYMENT REVERSED - UKD462KF1M', TenantStatementService::narrationOf(true, 'Payment recalled: UKD462KF1M', 'INV9', null, true));
+        $this->assertSame('PAYMENT REVERSED - UKD462KF1M', TenantStatementService::narrationOf(true, 'Wrong code reversal of UKD462KF1M', 'INV9', null, true));
+        $this->assertSame('PAYMENT REVERSED', TenantStatementService::narrationOf(true, '', 'INV9', null, true));
+    }
 }

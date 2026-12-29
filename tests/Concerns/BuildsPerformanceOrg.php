@@ -155,6 +155,7 @@ trait BuildsPerformanceOrg
 
         (require database_path('migrations/2026_11_12_100000_create_performance_review_tables.php'))->up();
         (require database_path('migrations/2026_11_16_100000_create_performance_meeting_and_appeal_tables.php'))->up();
+        (require database_path('migrations/2026_12_23_100000_add_measures_to_performance_kpis.php'))->up();
     }
 
     protected function seedPerformanceOrg(): void

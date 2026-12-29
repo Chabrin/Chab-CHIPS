@@ -17,7 +17,8 @@ trait ReturnsPayThresholdTrait
 {
     /**
      * Update pay_percentage, payable_status, and net_amount for rent lines.
-     * Non-payable tenants get net_amount = 0 (their rent is withheld).
+     * Non-payable tenants get net_amount = 0 (their rent is withheld). A payable line keeps the amount it was built with
+     * (the invoice, less what a later return already passed on), so run this once, right after the lines are inserted.
      *
      * @param string $returnPeriod YYYYMM format
      * @param string $monthStart First day of return month (YYYY-MM-DD)
@@ -61,14 +62,35 @@ trait ReturnsPayThresholdTrait
             array_push($bindings, ...$onlyCodes);
         }
 
+        // An approved override (Approval Setup > Threshold Override) replaces the 85% decision of its rent line, in either
+        // direction. The line keeps the real percentage; the reason on the line says it was overridden.
+        $hasOverrides = \Illuminate\Support\Facades\Schema::hasTable('cb_returns_threshold_overrides');
+        // Read the open overrides before the UPDATE, so only the ones it can have used are marked as applied afterwards.
+        $usedOverrideIds = $hasOverrides
+            ? DB::table('cb_returns_threshold_overrides')->whereNull('reversed_at')->whereNull('applied_at')
+                ->where('return_period', (int) $returnPeriod)->when($propertyId, fn ($query) => $query->where('property_id', $propertyId))
+                ->pluck('id')->all()
+            : [];
+        $overrideJoin = $hasOverrides
+            ? "LEFT JOIN cb_returns_threshold_overrides ov ON ov.invoice_id = rc2.invoice_id AND ov.return_period = rc2.return_period AND ov.reversed_at IS NULL"
+            : "";
+        $overrideDirection = $hasOverrides ? "ov.direction" : "NULL";
+        $overrideReason = $hasOverrides
+            ? "LEFT('Override - ' || CASE WHEN ov.direction = 'release' THEN 'paid below 85%' ELSE 'held back' END || ': ' || ov.reason, 255)"
+            : "NULL";
+        $overridePay = $hasOverrides
+            ? "WHEN ov.direction = 'release' THEN 1 WHEN ov.direction = 'withhold' THEN 0"
+            : "";
+
         DB::statement("
             UPDATE cb_returns_clients rc
             SET pay_percentage = sub.pct,
                 current_balance = sub.prev_balance,
                 total_amount = sub.prev_total,
                 threshold_percentage = sub.pct_num,
+                payable_status_reason = CASE WHEN sub.override_direction IS NOT NULL THEN sub.override_reason ELSE rc.payable_status_reason END,
                 payable_status = sub.pay_status,
-                net_amount = CASE WHEN sub.pay_status IN (1, 2, 3) THEN rc.amount_payable_landlord ELSE 0 END,
+                net_amount = CASE WHEN sub.pay_status IN (1, 2, 3) THEN rc.net_amount ELSE 0 END,
                 commission_amount = CASE WHEN sub.pay_status IN (1, 2, 3) THEN rc.commission_amount ELSE 0 END,
                 vat_amount = CASE WHEN sub.pay_status IN (1, 2, 3) THEN rc.vat_amount ELSE 0 END
             FROM (
@@ -112,7 +134,10 @@ trait ReturnsPayThresholdTrait
                         ) THEN '100'
                         ELSE '0'
                     END AS pct,
+                    {$overrideDirection} AS override_direction,
+                    {$overrideReason} AS override_reason,
                     CASE
+                        {$overridePay}
                         WHEN pi.id IS NOT NULL AND (
                             (pi.total_amount > 0 AND pi.current_balance <= 0)
                             OR (pi.total_amount > 0 AND ROUND(((pi.total_amount - pi.current_balance) / pi.total_amount) * 100, 2) >= 85)
@@ -138,6 +163,7 @@ trait ReturnsPayThresholdTrait
                       AND {$rentPrev}
                     ORDER BY pi2.date_due DESC, pi2.id DESC LIMIT 1
                 ) pi ON true
+                {$overrideJoin}
                 WHERE rc2.return_period = ?
                   AND rc2.entry_type = 'RENT CURRENT'
                   {$propertyFilter}
@@ -145,6 +171,12 @@ trait ReturnsPayThresholdTrait
             ) sub
             WHERE rc.id = sub.rc_id
         ", $bindings);
+
+        // Generation has now read the approved overrides of this property and period: the draft carries them.
+        if ($usedOverrideIds) {
+            DB::table('cb_returns_threshold_overrides')->whereIn('id', $usedOverrideIds)->whereNull('reversed_at')->whereNull('applied_at')
+                ->update(['applied_at' => now()]);
+        }
 
         Log::info("ReturnsPayThresholdTrait: Updated pay percentages", [
             'period' => $returnPeriod,

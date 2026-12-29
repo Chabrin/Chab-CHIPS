@@ -22,6 +22,10 @@ class UnitChangeMenuSeeder extends Seeder
             $approvals = DB::table('cb_modules')->where('module_name', 'Approval Control')->sole()->id;
             $this->grantAccess($this->registerMenu($approvals, UnitChange::PAGE, 'Unit Change Approvals'), $ids);
             foreach (UnitChange::LABELS as $kind => $name) {
+                // A threshold override is asked for on the return and decided in Unit Change Approvals: it has no menu of its own.
+                if ($kind === 'override') {
+                    continue;
+                }
                 $url = match ($kind) {
                     'movement' => '/tenant/movements', 'rent' => '/property/escalations', default => '/unit-changes/'.$kind
                 };

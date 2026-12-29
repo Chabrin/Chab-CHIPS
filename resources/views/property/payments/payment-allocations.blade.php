@@ -77,6 +77,60 @@
                         @endpermission
                     </div>
                 </div>
+
+                @permission('create_invoices|recall_tenant_payments')
+                <div class="card" id="unapplied-card">
+                    <div class="card-header"><h5 class="mb-0">Allocate by hand</h5></div>
+                    <div class="card-body">
+                        <p>Payments that still have money on them. Choose one to put it on an invoice of your choice.
+                            @permission('recall_tenant_payments') A payment that is on no invoice can also be moved to another unit. @endpermission</p>
+                        <div class="table-responsive">
+                            <table class="display w-100" id="unapplied-table">
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Payment date</th>
+                                        <th scope="col">Receipt</th>
+                                        <th scope="col">Reference</th>
+                                        <th scope="col">Tenant</th>
+                                        <th scope="col">Unit</th>
+                                        <th scope="col" class="text-end">Paid in</th>
+                                        <th scope="col" class="text-end">Unallocated</th>
+                                        <th scope="col">Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card" id="invoices-card" hidden>
+                    <div class="card-header"><h5 class="mb-0" id="invoices-title"></h5></div>
+                    <div class="card-body">
+                        <p class="text-muted" id="invoices-empty" hidden>This tenant has no open invoice for this payment.</p>
+                        <div class="table-responsive">
+                            <table class="table table-sm w-100">
+                                <thead>
+                                    <tr>
+                                        <th scope="col">Invoice</th>
+                                        <th scope="col">Narration</th>
+                                        <th scope="col">Unit</th>
+                                        <th scope="col">Due</th>
+                                        <th scope="col" class="text-end">Invoice total</th>
+                                        <th scope="col" class="text-end">Balance</th>
+                                        <th scope="col">Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="invoices-body"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                @permission('recall_tenant_payments')
+                    @include('property.payments.partials.move')
+                @endpermission
+                @endpermission
             </div>
         </div>
     </div>
@@ -85,6 +139,122 @@
 
 @section('scripts')
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+@permission('recall_tenant_payments')
+    @include('property.payments.partials.move-script')
+@endpermission
+@permission('create_invoices|recall_tenant_payments')
+<script>
+    $(function() {
+        const paymentsUrl = '{{ route("ajax.payment.allocations.payments") }}';
+        const baseUrl = '{{ url("/ajax/payment/allocations") }}';
+        const text = $.fn.dataTable.render.text();
+        const money = value => Number(value || 0).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const amount = (value, type) => type === 'display' ? money(value) : Number(value);
+        const day = value => (value || '').slice(0, 10);
+        const problem = xhr => (xhr.responseJSON && xhr.responseJSON.message) || 'Something went wrong. Please try again.';
+        const mayMove = @permission('recall_tenant_payments') true @else false @endpermission;
+        // Only the answer for the payment chosen last is shown, so the move form can never be for another one
+        let asked = 0;
+        // The payment page links here with the payment it has just freed, and a refused move comes back to it
+        let wanted = Number(new URLSearchParams(window.location.search).get('payment')) || null;
+
+        const table = $('#unapplied-table').DataTable({
+            columns: [
+                { data: 'payment_date', render: (value, type) => type === 'display' ? text.display(day(value)) : day(value) },
+                { data: 'receipt_number', defaultContent: '', render: text },
+                { data: 'reference', defaultContent: '', render: text },
+                { data: 'tenant', defaultContent: '', render: text },
+                { data: 'unit', defaultContent: '', render: text },
+                { data: 'amount', className: 'text-end', render: amount },
+                { data: 'unallocated', className: 'text-end', render: amount },
+                {
+                    data: null,
+                    orderable: false,
+                    searchable: false,
+                    // Only a payment on no invoice can be moved
+                    render: (value, type, row) => '<button type="button" class="btn btn-primary btn-sm text-nowrap choose-payment">' + (mayMove && Number(row.unallocated) === Number(row.amount) ? 'Allocate or move' : 'Allocate') + '</button>'
+                }
+            ],
+            order: [[0, 'desc']],
+            language: { emptyTable: 'Every payment is fully allocated.' }
+        });
+
+        function loadPayments() {
+            $.getJSON(paymentsUrl).done(function(response) {
+                table.clear().rows.add(response.payments).draw();
+
+                if (wanted) {
+                    const payment = response.payments.find(row => row.id === wanted);
+                    wanted = null;
+                    if (payment) showInvoices(payment);
+                }
+            }).fail(xhr => toastr.error(problem(xhr)));
+        }
+
+        function cell(row, value, className) {
+            $('<td>').addClass(className || '').text(value ?? '').appendTo(row);
+        }
+
+        function showInvoices(payment) {
+            const body = $('#invoices-body').empty();
+            const ticket = ++asked;
+            history.replaceState(null, '', window.location.pathname + '?payment=' + payment.id);
+            window.moveCard?.hide();
+            $('#invoices-title').text('Allocate KES ' + money(payment.unallocated) + ' from ' + (payment.receipt_number || payment.reference) + ' (' + (payment.tenant || '') + ')');
+
+            $.getJSON(baseUrl + '/' + payment.id + '/invoices').done(function(response) {
+                if (ticket !== asked) return;
+
+                body.empty();
+                response.invoices.forEach(function(invoice) {
+                    const row = $('<tr>').appendTo(body);
+                    cell(row, invoice.reference_number);
+                    cell(row, invoice.narration);
+                    cell(row, invoice.unit);
+                    cell(row, day(invoice.date_due));
+                    cell(row, money(invoice.total_amount), 'text-end');
+                    cell(row, money(invoice.current_balance), 'text-end');
+                    const action = $('<td>').appendTo(row);
+                    if (invoice.agrees) {
+                        $('<button type="button" class="btn btn-success btn-sm">Put it here</button>')
+                            .on('click', function() { apply(payment, invoice, this); })
+                            .appendTo(action);
+                    } else {
+                        action.addClass('text-muted').text('Allocation records disagree with this balance');
+                    }
+                });
+                $('#invoices-empty').prop('hidden', response.invoices.length > 0);
+                window.moveCard?.show(payment, response.move);
+                $('#invoices-card').prop('hidden', false)[0].scrollIntoView({ behavior: 'smooth' });
+            }).fail(xhr => toastr.error(problem(xhr)));
+        }
+
+        function apply(payment, invoice, button) {
+            const value = Math.min(Number(payment.unallocated), Number(invoice.current_balance));
+            if (!confirm('Allocate KES ' + money(value) + ' to invoice ' + invoice.reference_number + '?')) return;
+
+            button.disabled = true;
+            $.ajax({ url: baseUrl + '/' + payment.id + '/apply', method: 'POST', data: { invoice_id: invoice.id, _token: '{{ csrf_token() }}' } })
+                .done(function(response) {
+                    toastr.success(response.message);
+                    $('#invoices-card').prop('hidden', true);
+                    window.moveCard?.hide();
+                    loadPayments();
+                })
+                .fail(function(xhr) {
+                    button.disabled = false;
+                    toastr.error(problem(xhr));
+                });
+        }
+
+        $('#unapplied-table tbody').on('click', '.choose-payment', function() {
+            showInvoices(table.row($(this).closest('tr')).data());
+        });
+
+        loadPayments();
+    });
+</script>
+@endpermission
 <script>
     $(document).ready(function() {
         // Match payments button

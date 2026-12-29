@@ -4,6 +4,9 @@ namespace App\Http\Controllers;
 
 use App\Models\TenantPayment;
 use App\Services\PaymentAllocationService;
+use App\Services\PaymentMoveService;
+use App\Services\PaymentRecallService;
+use App\Services\TenantPaymentRowService;
 use Illuminate\Validation\ValidationException;
 use App\Models\TenantPaymentAllocation;
 use App\Models\TenantPaymentAllocated;
@@ -31,11 +34,21 @@ class TenantPaymentsController extends Controller
 
     protected PaymentAllocationService $allocationService;
 
+    private PaymentRecallService $recallService;
+
+    private TenantPaymentRowService $paymentRows;
+
+    private PaymentMoveService $moveService;
+
     /**
-     * Inject the allocation service the manual allocation goes through.
+     * Inject the allocation the manual allocation goes through, the recall and move that decide which rows offer them,
+     * and the rows of the payments page.
      */
-    public function __construct(PaymentAllocationService $allocationService) {
+    public function __construct(PaymentAllocationService $allocationService, PaymentRecallService $recallService, TenantPaymentRowService $paymentRows, PaymentMoveService $moveService) {
         $this->allocationService = $allocationService;
+        $this->recallService = $recallService;
+        $this->paymentRows = $paymentRows;
+        $this->moveService = $moveService;
     }
 
     /**
@@ -411,12 +424,12 @@ class TenantPaymentsController extends Controller
     /**
      * Allocations cannot be removed from here. An allocation has already posted a tenant ledger credit, a landlord
      * ledger and return-threshold update and a GL journal, and deleting the allocation row alone would leave all of
-     * those standing. Removing an allocation needs a full reversal, which does not exist yet.
+     * those standing. Removing an allocation needs a full reversal, which is the payment recall on Tenant Payments.
      */
     public function deleteAllocation($allocationId) {
         return response()->json([
             'success' => false,
-            'message' => 'An allocation cannot be removed here because it has already posted to the ledgers and the GL.'
+            'message' => 'An allocation cannot be removed here because it has already posted to the ledgers and the GL. Use Recall on Tenant Payments.'
         ], 422);
     }
 
@@ -577,20 +590,43 @@ class TenantPaymentsController extends Controller
      */
     public function searchAllocatedPayments(Request $request)
     {
-        $filters = $request->validate(self::ALLOCATED_PAYMENT_FILTER_RULES);
-        Property::findOrFail($filters['property_id']);
+        // With no property the page shows the latest payments; the export still needs one
+        $filters = $request->validate(['property_id' => 'nullable|integer'] + self::ALLOCATED_PAYMENT_FILTER_RULES);
+        $propertyId = isset($filters['property_id']) ? (int) $filters['property_id'] : null;
+        if ($propertyId) {
+            Property::findOrFail($propertyId);
+        }
 
         try {
-            $payments = $this->allocatedPayments($filters);
+            $payments = $this->paymentRows->rows($this->allocatedPayments($filters), $propertyId, $filters['date_from'], $filters['date_to']);
+            $propertyNames = DB::table('sys_pm_properties')->whereIn('id', $payments->pluck('property_id')->filter()->unique()->values()->all())->pluck('property_name', 'id');
+            // Only a bank statement payment that is on invoices can be recalled: the link, or else why not
+            $mayRecall = (bool) Auth::user()?->isAbleTo(PaymentRecallService::PERMISSION);
+            // Payments already recalled or moved keep a way to the record of it
+            $ids = $payments->pluck('bank_payment_id')->filter()->map(fn ($id) => (int) $id)->unique()->values()->all();
+            $withHistory = $mayRecall ? $this->moveService->movedPayments($ids)->merge($this->recallService->recalledPayments($ids)) : collect();
 
             return response()->json([
                 'success' => true,
-                'payments' => $payments->map(function ($p) {
+                'payments' => $payments->map(function ($p) use ($mayRecall, $withHistory, $propertyNames) {
+                    $refusals = $mayRecall && $p->bank_payment_id && $p->amount > 0 ? $this->recallService->refusals((int) $p->bank_payment_id) : null;
+                    // A row that cannot be recalled still opens the record of an earlier recall or move
+                    $hasHistory = $refusals !== [] && $p->bank_payment_id && $withHistory->contains((int) $p->bank_payment_id);
+
                     return [
                         'id' => $p->id,
+                        'invoice_ref' => $p->invoice_ref ?? '-',
+                        'recall_url' => $refusals === [] ? route('tenant.payments.recall', $p->bank_payment_id) : null,
+                        'recall_note' => $refusals[0] ?? null,
+                        'history_url' => $hasHistory ? route('tenant.payments.recall', $p->bank_payment_id) : null,
+                        'free' => $p->bank_payment_id ? number_format($p->free, 2) : '-',
+                        'free_raw' => $p->free ?? 0,
+                        'property_amount_raw' => $p->property_amount ?? $p->amount,
                         'date_time' => $p->date_time ? $p->date_time->format('d-m-Y H:i') : '-',
                         'payment_date' => $p->payment_date ? $p->payment_date->format('d-m-Y') : '-',
+                        'tenant_id' => (int) $p->tenant_id,
                         'tenant_name' => $p->tenant->names ?? '-',
+                        'property_name' => $propertyNames->get($p->property_id, '-'),
                         'amount' => number_format($p->amount, 2),
                         'amount_raw' => $p->amount,
                         'trans_amount' => number_format($p->trans_amount, 2),
@@ -640,25 +676,31 @@ class TenantPaymentsController extends Controller
     {
         $from = $filters['date_from'];
         $to = $filters['date_to'];
-        $propertyId = $filters['property_id'];
+        $propertyId = $filters['property_id'] ?? null;
+        // With no property chosen: the latest payments across the properties this user may see
+        $visible = $propertyId ? null : Property::query()->select('sys_pm_properties.id')->toBase();
         $legacy = TenantPaymentAllocated::query()
-            ->where('property_id', $propertyId)
+            ->when($propertyId, fn ($query) => $query->where('property_id', $propertyId), fn ($query) => $query
+                ->whereIn('property_id', $visible)->orderByDesc('payment_date')->orderByDesc('id')->limit(TenantPaymentRowService::LATEST))
             ->where('current_status_id', 1)
-            ->whereDate('payment_date', '>=', $from)
-            ->whereDate('payment_date', '<=', $to)
+            // Compared as a range, not by date, so the index on this table can be used: it holds over a million rows
+            ->where('payment_date', '>=', $from)
+            ->where('payment_date', '<', Carbon::parse($to)->addDay()->toDateString())
             ->get();
 
         // A paid line identifies the bank import. Reading allocations keeps one row per invoice paid.
         $banks = BankStatementBanks::all();
-        $bankAllocations = DB::table('sys_pm_tenants_payments_invoices as a')
+        // The property of an invoice paid, or else of the allocation; the names are wrapped so a table prefix applies
+        $paidProperty = 'COALESCE(' . DB::getQueryGrammar()->wrap('i.property_id') . ', ' . DB::getQueryGrammar()->wrap('a.property_id') . ')';
+        $bankQuery = DB::table('sys_pm_tenants_payments_invoices as a')
             ->join('sys_pm_tenants_payments as p', 'p.id', '=', 'a.payment_id')
             ->join('cb_bank_statement_uploads as s', 's.id', '=', 'p.extract_id')
             ->join('sys_pm_debtors_invoices as i', 'i.id', '=', 'a.invoice_id')
-            ->where(function (Builder $query) use ($propertyId) {
+            ->when($propertyId, fn (Builder $query) => $query->where(function (Builder $query) use ($propertyId) {
                 $query->where('i.property_id', $propertyId)->orWhere(function (Builder $fallback) use ($propertyId) {
                     $fallback->whereNull('i.property_id')->where('a.property_id', $propertyId);
                 });
-            })
+            }), fn (Builder $query) => $query->whereIn(DB::raw($paidProperty), $visible))
             ->whereDate('p.payment_date', '>=', $from)
             ->whereDate('p.payment_date', '<=', $to)
             ->where(function (Builder $query) use ($banks) {
@@ -672,11 +714,19 @@ class TenantPaymentsController extends Controller
                         });
                     });
                 }
-            })
-            ->get([
-                'a.id', 'a.date_time', 'a.amount_allocated as amount', 'p.tenant_id', 'p.payment_date',
+            });
+
+        if (!$propertyId) {
+            $latest = (clone $bankQuery)->select('p.id', 'p.payment_date')->distinct()->orderByDesc('p.payment_date')->orderByDesc('p.id')
+                ->limit(TenantPaymentRowService::LATEST)->get()->pluck('id')->all();
+            $bankQuery->whereIn('p.id', $latest);
+        }
+
+        $bankAllocations = $bankQuery->get([
+                'a.id', 'p.id as bank_payment_id', 'a.date_time', 'a.amount_allocated as amount', 'p.tenant_id', 'p.payment_date',
                 'p.amount as trans_amount', 'p.reference', 'p.receipt_number', 'p.narration as payment_narration',
-                'i.narration', 'i.return_type_id as pay_for', 's.bank',
+                'i.narration', 'i.return_type_id as pay_for', 's.bank', 'i.reference_number as invoice_ref',
+                DB::raw($paidProperty . ' as property_id'),
             ]);
 
         $bankRows = TenantPaymentAllocated::hydrate($bankAllocations->map(function ($row) use ($banks) {

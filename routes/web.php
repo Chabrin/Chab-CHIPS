@@ -343,6 +343,11 @@ Route::middleware('throttle:5,1')->group(function () {
     // Employee Termination: the staff exit process (start, clearance, exit interview, complete, reopen, cancel) and the Certificate of Service.
     // The first addresses are the ones the termination pages always had, so the menu entry does not change.
     Route::get('/hr/employee/termination', [App\Http\Controllers\StaffExitsController::class, 'index'])->name('employee.termination.index');
+    // The list of ways of leaving (HR manager and directors); these come before the {id} routes below so "ways" is never read as an exit number
+    Route::get('/hr/employee/termination/ways', [App\Http\Controllers\ExitWaysController::class, 'index'])->name('employee.termination.ways');
+    Route::post('/hr/employee/termination/ways', [App\Http\Controllers\ExitWaysController::class, 'store'])->name('employee.termination.ways.store');
+    Route::post('/hr/employee/termination/ways/{id}', [App\Http\Controllers\ExitWaysController::class, 'update'])->whereNumber('id')->name('employee.termination.ways.update');
+    Route::delete('/hr/employee/termination/ways/{id}', [App\Http\Controllers\ExitWaysController::class, 'destroy'])->whereNumber('id')->name('employee.termination.ways.destroy');
     Route::get('/hr/employees/termination/{encryptedTerminationID}', [App\Http\Controllers\StaffExitsController::class, 'show'])->name('employee.termination.show');
     Route::get('/ajax/hr/employee/termination/list', [App\Http\Controllers\StaffExitsController::class, 'list'])->name('ajax.employee.termination.list');
     Route::get('/hr/employee/termination/create', [App\Http\Controllers\StaffExitsController::class, 'create'])->name('employee.termination.create');
@@ -912,6 +917,10 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::get('/ajax/hr/performance/kpis', [\App\Http\Controllers\PerformanceKpiController::class, 'list'])->name('ajax.performance.kpis.list');
     Route::post('/ajax/hr/performance/kpis', [\App\Http\Controllers\PerformanceKpiController::class, 'store'])->name('ajax.performance.kpis.store');
     Route::post('/ajax/hr/performance/kpis/copy', [\App\Http\Controllers\PerformanceKpiController::class, 'copy'])->name('ajax.performance.kpis.copy');
+    Route::post('/ajax/hr/performance/kpis/switch-on-starters', [\App\Http\Controllers\PerformanceKpiController::class, 'switchOnStarters'])->name('ajax.performance.kpis.switch_on_starters');
+    Route::get('/ajax/hr/performance/kpis/library', [\App\Http\Controllers\PerformanceKpiController::class, 'library'])->name('ajax.performance.kpis.library');
+    Route::get('/ajax/hr/performance/kpis/preview', [\App\Http\Controllers\PerformanceKpiController::class, 'preview'])->name('ajax.performance.kpis.preview');
+    Route::post('/ajax/hr/performance/kpis/balance', [\App\Http\Controllers\PerformanceKpiController::class, 'balance'])->name('ajax.performance.kpis.balance');
     Route::post('/ajax/hr/performance/kpis/{id}', [\App\Http\Controllers\PerformanceKpiController::class, 'update'])->whereNumber('id')->name('ajax.performance.kpis.update');
     Route::post('/ajax/hr/performance/kpis/{id}/toggle', [\App\Http\Controllers\PerformanceKpiController::class, 'toggle'])->whereNumber('id')->name('ajax.performance.kpis.toggle');
     Route::delete('/ajax/hr/performance/kpis/{id}', [\App\Http\Controllers\PerformanceKpiController::class, 'destroy'])->whereNumber('id')->name('ajax.performance.kpis.destroy');
@@ -1284,6 +1293,12 @@ Route::middleware('throttle:5,1')->group(function () {
     // Tenant Payments Management
     Route::get('/tenant/payments', [App\Http\Controllers\TenantPaymentsController::class, 'index'])->name('tenant.payments.index');
     Route::get('/tenant/payments/{encryptedId}/details', [App\Http\Controllers\TenantPaymentsController::class, 'showPaymentDetails'])->name('tenant.payments.details');
+    Route::get('/tenant/payments/recall/{payment}', [App\Http\Controllers\PaymentRecallController::class, 'show'])->name('tenant.payments.recall')->whereNumber('payment');
+    Route::post('/tenant/payments/recall/{payment}', [App\Http\Controllers\PaymentRecallController::class, 'store'])->name('tenant.payments.recall.store')->whereNumber('payment');
+    Route::post('/tenant/payments/move/{payment}', [App\Http\Controllers\PaymentMoveController::class, 'store'])->name('tenant.payments.move.store')->whereNumber('payment');
+    Route::get('/ajax/tenant/payments/move/clients', [App\Http\Controllers\PaymentMoveController::class, 'clients'])->name('ajax.tenant.payments.move.clients');
+    Route::get('/ajax/tenant/payments/move/properties', [App\Http\Controllers\PaymentMoveController::class, 'properties'])->name('ajax.tenant.payments.move.properties');
+    Route::get('/ajax/tenant/payments/move/leases', [App\Http\Controllers\PaymentMoveController::class, 'leases'])->name('ajax.tenant.payments.move.leases');
     Route::post('/ajax/tenant/payments/search', [App\Http\Controllers\TenantPaymentsController::class, 'searchPayments'])->name('ajax.tenant.payments.search');
     Route::get('/ajax/tenant/payments/{id}/details', [App\Http\Controllers\TenantPaymentsController::class, 'getPaymentDetails'])->name('ajax.tenant.payments.details');
     Route::get('/ajax/tenant/{tenantId}/invoices', [App\Http\Controllers\TenantPaymentsController::class, 'getTenantInvoices'])->name('ajax.tenant.invoices');
@@ -1309,6 +1324,9 @@ Route::middleware('throttle:5,1')->group(function () {
 
     // Tenant Payment Allocation Page (specific routes BEFORE parameterized routes)
     Route::get('/payment/allocations', [App\Http\Controllers\PaymentsAllocationController::class, 'showPaymentAllocations'])->name('payment.allocations.page');
+    Route::get('/ajax/payment/allocations/payments', [App\Http\Controllers\PaymentRecallController::class, 'payments'])->name('ajax.payment.allocations.payments');
+    Route::get('/ajax/payment/allocations/{payment}/invoices', [App\Http\Controllers\PaymentRecallController::class, 'invoices'])->name('ajax.payment.allocations.invoices')->whereNumber('payment');
+    Route::post('/ajax/payment/allocations/{payment}/apply', [App\Http\Controllers\PaymentRecallController::class, 'apply'])->name('ajax.payment.allocations.apply')->whereNumber('payment');
 
     // Route::post('/ajax/tenant/payments/search/allocate', [App\Http\Controllers\TenantPaymentsController::class, 'searchPaymentsForAllocation'])->name('ajax.tenant.payments.search.allocate');
     // Route::post('/ajax/tenant/invoices/search', [App\Http\Controllers\TenantPaymentsController::class, 'searchTenantInvoicesForAllocation'])->name('ajax.tenant.invoices.search');
@@ -1348,6 +1366,8 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::get('/returns/{id}/pdf', [App\Http\Controllers\ClientReturnsController::class, 'downloadUnprocessedPdf'])->name('returns.pdf');
     Route::get('/returns/{id}/excel', [App\Http\Controllers\ClientReturnsController::class, 'downloadUnprocessedExcel'])->name('returns.excel');
     Route::post('/ajax/returns/lines/{lineId}/recovery', [App\Http\Controllers\ClientReturnsController::class, 'setRecoveryStatus'])->name('ajax.returns.lines.recovery');
+    Route::get('/ajax/returns/{id}/overrides', [App\Http\Controllers\ReturnThresholdOverrideController::class, 'state'])->name('ajax.returns.overrides');
+    Route::post('/ajax/returns/lines/{lineId}/override-request', [App\Http\Controllers\ReturnThresholdOverrideController::class, 'store'])->name('ajax.returns.lines.override');
 
     Route::post('/ajax/returns/{id}/lines/{lineId}/remarks', [App\Http\Controllers\ClientReturnsController::class, 'saveStatementRemarks'])->name('returns.remarks');
 
@@ -1384,6 +1404,8 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::get('/ajax/processed/returns/{id}/summary', [App\Http\Controllers\ClientReturnsController::class, 'getReturnSummaryData'])->name('ajax.processed.returns.summary');
     Route::get('/processed/returns/{id}/pdf', [App\Http\Controllers\ClientReturnsController::class, 'downloadPdf'])->name('processed.returns.pdf');
     Route::get('/processed/returns/{id}/excel', [App\Http\Controllers\ClientReturnsController::class, 'downloadExcel'])->name('processed.returns.excel');
+    Route::get('/ajax/processed/returns/{id}/email', [App\Http\Controllers\ReturnEmailController::class, 'show'])->name('processed.returns.email.show');
+    Route::post('/ajax/processed/returns/{id}/email', [App\Http\Controllers\ReturnEmailController::class, 'send'])->middleware('throttle:10,1')->name('processed.returns.email.send');
 
     // Landlord Account Statement
     Route::get('/landlord/account/statement', [App\Http\Controllers\LandlordController::class, 'accountStatement'])->name('landlord.account.statement');
@@ -1934,6 +1956,11 @@ Route::middleware(['auth', 'onelogin', 'acess_checker'])->group(function () {
 
     Route::get('/dashboard/leave-overview', [\App\Http\Controllers\LeaveOverviewController::class, 'show'])->name('dashboard.leave-overview');
     Route::get('/dashboard/contract-expiry-overview', [\App\Http\Controllers\ContractExpiryOverviewController::class, 'show'])->name('dashboard.contract-expiry-overview');
+
+    // Return due dates: the figures for the bar and the dashboard card, and the HR / Director drill-down page.
+    // The summary URL must not sit under /ajax/returns/: the earlier route /ajax/returns/{id}/summary would take "due" for an id
+    Route::get('/ajax/return-due/summary', [\App\Http\Controllers\ReturnDueController::class, 'summary'])->name('returns.due.summary');
+    Route::get('/dashboard/returns-due', [\App\Http\Controllers\ReturnDueController::class, 'page'])->name('returns.due.page');
 
     // Dashboard AJAX endpoints
     Route::get('/dashboard/field-officer/stats', [HomeController::class, 'getFieldOfficerStats'])->name('dashboard.field-officer.stats');

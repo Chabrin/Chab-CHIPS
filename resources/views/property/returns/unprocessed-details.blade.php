@@ -160,6 +160,7 @@
                         <div class="tab-content" id="contentTabsContent">
                             <!-- Detail Lines Tab -->
                             <div class="tab-pane fade show active pt-2" id="details-lines-content" role="tabpanel">
+                        <div id="override-banner" class="alert alert-warning py-2 mb-2" style="font-size:0.78rem;" hidden></div>
                         <details id="return-transaction-details" class="mb-3 border rounded p-2">
                             <summary class="fw-semibold">Transaction details and processing totals</summary>
                                 <style>
@@ -387,6 +388,39 @@
     </div>
 </div>
 
+<!-- Override Modal: ask to pay or hold back one rent line against the 85% rule -->
+<div class="modal fade" id="overrideModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header py-2" style="background:#b45309;color:#fff;">
+                <h6 class="modal-title d-flex align-items-center gap-1 mb-0" style="font-size:0.85rem;">
+                    <span class="material-symbols-outlined" style="font-size:16px;">swap_horiz</span>
+                    Override the 85% rule
+                </h6>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body p-3">
+                <div class="mb-2" style="font-size:0.78rem;">
+                    <strong id="ovr-tenant-name"></strong>
+                    <span class="text-muted ms-2" id="ovr-unit-code" style="font-size:0.72rem;"></span>
+                </div>
+                <p id="ovr-explain" class="mb-2" style="font-size:0.78rem;"></p>
+                <div class="mb-2" style="font-size:0.78rem;">Request: <strong id="ovr-action-label"></strong></div>
+                <div class="mb-2">
+                    <label class="form-label" for="ovr-reason" style="font-size:0.78rem;font-weight:600;">Reason <span class="text-danger">*</span></label>
+                    <textarea class="form-control form-control-sm" id="ovr-reason" rows="3" maxlength="1500"></textarea>
+                </div>
+                <p class="text-muted mb-2" style="font-size:0.72rem;">The request goes to the approvers set up in Approval Setup. The return does not change until the last one approves; you then regenerate the return to apply it.</p>
+                <div id="ovr-feedback" class="alert d-none py-1" style="font-size:0.75rem;"></div>
+            </div>
+            <div class="modal-footer py-2">
+                <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-sm btn-primary" id="ovr-save-btn" style="background:#b45309;border-color:#b45309;">Send for approval</button>
+            </div>
+        </div>
+    </div>
+</div>
+
 <!-- Approve Modal -->
 <div class="modal fade" id="approveModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog">
@@ -457,6 +491,9 @@
         var csrfToken = $('meta[name="csrf-token"]').attr('content');
         var approvalsLoaded = false;
         var isEditable = ($meta.data('paid-status') == 0 && $meta.data('approved-status') == 0);
+        // Overrides of the 85% rule: per rent line (keyed by encrypted line id) and the banner, loaded after the lines
+        var overrideState = {lines: {}, banner: null};
+        var overrideInboxUrl = @json(route('unit-changes.index'));
 
         // Pads every number in a code so codes compare in natural order: B2 before B10
         function naturalKey(value) {
@@ -523,6 +560,12 @@
                         var ps = parseInt(d, 10);
                         var label = ps === 1 ? 'Payable' : 'Not Payable';
                         var reason = r.payable_status_reason ? '<br><small class="text-muted" style="font-size:0.62rem;">' + escapeAttr(r.payable_status_reason) + '</small>' : '';
+                        var ov = (overrideState.lines[r.line_id] || {}).override;
+                        if (ov && ov.state === 'pending') {
+                            reason += '<br><a href="' + escapeAttr(ov.url) + '" target="_blank" rel="noopener" class="badge bg-warning text-dark" style="font-size:0.6rem;">Override pending · ' + escapeAttr(ov.reference) + '</a>';
+                        } else if (ov && ov.state === 'approved') {
+                            reason += '<br><span class="badge bg-info text-dark" style="font-size:0.6rem;">Override approved · regenerate to apply</span>';
+                        }
                         return label + reason;
                     }
                 },
@@ -532,14 +575,29 @@
                     orderable: false,
                     searchable: false,
                     render: function(d, t, r) {
-                        if (!isEditable || r.dr_cr !== 'CR' || parseInt(r.payable_status) !== 1) return '';
-                        return '<span class="material-symbols-outlined btn-recovery" ' +
-                            'style="font-size:16px;cursor:pointer;vertical-align:middle;color:#0d6efd;" ' +
-                            'data-line-id="' + d + '" ' +
-                            'data-tenant="' + escapeAttr(r.tenant_name) + '" ' +
-                            'data-unit="' + escapeAttr(r.unit_code) + '" ' +
-                            'data-payable-status="' + (r.payable_status || '') + '" ' +
-                            'title="Mark Recovery">edit_square</span>';
+                        var html = '';
+                        if (isEditable && r.dr_cr === 'CR' && parseInt(r.payable_status) === 1) {
+                            html += '<span class="material-symbols-outlined btn-recovery" ' +
+                                'style="font-size:16px;cursor:pointer;vertical-align:middle;color:#0d6efd;" ' +
+                                'data-line-id="' + d + '" ' +
+                                'data-tenant="' + escapeAttr(r.tenant_name) + '" ' +
+                                'data-unit="' + escapeAttr(r.unit_code) + '" ' +
+                                'data-payable-status="' + (r.payable_status || '') + '" ' +
+                                'title="Mark Recovery">edit_square</span>';
+                        }
+                        var ovl = overrideState.lines[r.line_id];
+                        if (isEditable && ovl && ovl.can_override) {
+                            html += ' <span class="material-symbols-outlined btn-override" ' +
+                                'style="font-size:16px;cursor:pointer;vertical-align:middle;color:#b45309;" ' +
+                                'data-line-id="' + ovl.token + '" ' +
+                                'data-tenant="' + escapeAttr(r.tenant_name) + '" ' +
+                                'data-unit="' + escapeAttr(r.unit_code) + '" ' +
+                                'data-pay="' + escapeAttr(r.pay_percentage) + '" ' +
+                                'data-direction="' + ovl.direction + '" ' +
+                                'data-action="' + escapeAttr(ovl.action) + '" ' +
+                                'title="Ask for an override of the 85% rule">swap_horiz</span>';
+                        }
+                        return html;
                     }
                 }
             ],
@@ -570,6 +628,7 @@
                         table.clear();
                         table.rows.add(response.data);
                         table.draw();
+                        loadOverrides();
                     }
                 },
                 error: function(xhr) {
@@ -1050,6 +1109,111 @@
         // ═══════════════════════════════════════════════════════════════
         // RECOVERY MODAL
         // ═══════════════════════════════════════════════════════════════
+        // ═══════════════════════════════════════════════════════════════
+        // OVERRIDE OF THE 85% RULE: ask here, approve in Unit Change Approvals
+        // ═══════════════════════════════════════════════════════════════
+        function loadOverrides() {
+            $.ajax({
+                url: summaryBaseUrl + '/' + encodeURIComponent(currentEncId) + '/overrides',
+                type: 'GET',
+                success: function(response) {
+                    if (!response.success) return;
+                    overrideState = {lines: response.lines || {}, banner: response.banner || null};
+                    renderOverrideBanner();
+                    table.rows().invalidate('data').draw(false);
+                }
+            });
+        }
+
+        function renderOverrideBanner() {
+            var b = overrideState.banner;
+            var $el = $('#override-banner');
+            if (!b || (!b.pending && !b.unapplied)) {
+                $el.prop('hidden', true).empty();
+                return;
+            }
+            var html = '';
+            if (b.pending) {
+                html += '<div><strong>' + b.pending + ' override request' + (b.pending > 1 ? 's' : '') + ' waiting for approval</strong> (' +
+                    escapeAttr((b.references || []).join(', ')) + '). This return cannot be forwarded or approved until ' +
+                    (b.pending > 1 ? 'they are' : 'it is') + ' decided. <a href="' + overrideInboxUrl + '" target="_blank" rel="noopener">Open Unit Change Approvals</a></div>';
+            }
+            if (b.unapplied) {
+                html += '<div><strong>' + b.unapplied + ' approved override' + (b.unapplied > 1 ? 's are' : ' is') + ' not on this return yet.</strong> ' +
+                    'Regenerate the return to apply ' + (b.unapplied > 1 ? 'them' : 'it') + ', then forward it.' +
+                    (b.regenerate ? ' <button type="button" class="btn btn-sm btn-primary ms-2" id="override-regenerate">Regenerate this return</button>' : '') + '</div>';
+            }
+            $el.html(html).prop('hidden', false);
+        }
+
+        $(document).on('click', '#override-regenerate', function() {
+            var g = overrideState.banner && overrideState.banner.regenerate;
+            if (!g) return;
+            if (!confirm('Regenerate this return now? The draft is rebuilt from the invoices and the approved overrides are applied.')) return;
+            var $btn = $(this).prop('disabled', true).text('Regenerating...');
+            $.ajax({
+                url: g.url,
+                method: 'POST',
+                data: {returns_month: g.month, property_id: g.property_id, return_type: 'main', _token: csrfToken},
+                success: function(response) {
+                    if (response.success) {
+                        window.location.href = response.redirect_url || window.location.href;
+                    } else {
+                        toastr.error(response.message || 'The return could not be regenerated.');
+                        $btn.prop('disabled', false).text('Regenerate this return');
+                    }
+                },
+                error: function(xhr) {
+                    toastr.error((xhr.responseJSON && xhr.responseJSON.message) || 'The return could not be regenerated.');
+                    $btn.prop('disabled', false).text('Regenerate this return');
+                }
+            });
+        });
+
+        var currentOverrideLineId = null;
+        var currentOverrideDirection = null;
+
+        $(document).on('click', '.btn-override', function() {
+            currentOverrideLineId = $(this).data('line-id');
+            currentOverrideDirection = $(this).data('direction');
+            var releasing = currentOverrideDirection === 'release';
+            $('#ovr-tenant-name').text($(this).data('tenant'));
+            $('#ovr-unit-code').text($(this).data('unit'));
+            $('#ovr-explain').text(releasing
+                ? 'This rent is held back: the tenant paid ' + ($(this).data('pay') || '0') + '% of the previous rent invoice and 85% is needed. You are asking for it to be paid to the landlord.'
+                : 'This rent is payable. You are asking for it to be held back from the landlord.');
+            $('#ovr-action-label').text($(this).data('action'));
+            $('#ovr-reason').val('');
+            $('#ovr-feedback').addClass('d-none').text('');
+            $('#ovr-save-btn').prop('disabled', false).text('Send for approval');
+            $('#overrideModal').modal('show');
+        });
+
+        $('#ovr-save-btn').on('click', function() {
+            var reason = $.trim($('#ovr-reason').val());
+            if (reason.length < 5) {
+                $('#ovr-feedback').removeClass('d-none alert-danger').addClass('alert-warning').text('Give a reason of at least five characters.');
+                return;
+            }
+            var $btn = $(this).prop('disabled', true).html('<span class="spinner-border spinner-border-sm me-1"></span> Sending...');
+            $('#ovr-feedback').addClass('d-none');
+            $.ajax({
+                url: recoveryBaseUrl + '/' + encodeURIComponent(currentOverrideLineId) + '/override-request',
+                method: 'POST',
+                data: {direction: currentOverrideDirection, reason: reason, _token: csrfToken},
+                success: function(response) {
+                    $('#overrideModal').modal('hide');
+                    toastr.success(response.message || 'Override request sent for approval.');
+                    loadOverrides();
+                },
+                error: function(xhr) {
+                    var msg = (xhr.responseJSON && xhr.responseJSON.message) ? xhr.responseJSON.message : 'The request could not be sent.';
+                    $('#ovr-feedback').removeClass('d-none alert-warning').addClass('alert-danger').text(msg);
+                    $btn.prop('disabled', false).text('Send for approval');
+                }
+            });
+        });
+
         var currentRecoveryLineId = null;
 
         $(document).on('click', '.btn-recovery', function() {

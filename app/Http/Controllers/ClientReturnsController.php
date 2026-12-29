@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use App\Services\ErrorDispatcher;
 use App\Services\ReturnApprovalWorkflowService;
 use App\Services\MiniReturnService;
+use App\Services\ReturnPdfService;
 use App\Services\ReturnStatementService;
 use App\Services\UtilityReturnsService;
 use App\Services\MergedReturnGenerationService;
@@ -24,7 +25,6 @@ use App\Models\ClientReturnsBatch;
 use App\Models\ReturnSummary;
 use App\Models\ReturnClient;
 use App\Jobs\UpdateAbstractThresholdsJob;
-use Barryvdh\DomPDF\Facade\Pdf;
 use App\Traits\GeneralTraits\Reusables;
 
 use App\Traits\ReturnsRentLinesTrait;
@@ -32,11 +32,9 @@ use App\Traits\ReturnsPayThresholdTrait;
 use App\Traits\ReturnsDeductionsTrait;
 use App\Traits\ReturnsSummaryTrait;
 use App\Traits\ReturnsMasterReturnTrait;
-use App\Traits\PdfPageNumbers;
 
 class ClientReturnsController extends Controller
 {
-    use PdfPageNumbers;
     use \App\Traits\ChecksMenuAccess;
     use ReturnsRentLinesTrait;
     use ReturnsPayThresholdTrait;
@@ -50,17 +48,19 @@ class ClientReturnsController extends Controller
     protected ReturnStatementService $statements;
     protected ReturnStatementExport $statementExport;
     protected UtilityReturnsService $utilityReturns;
+    protected ReturnPdfService $returnPdfs;
 
     /**
      * Inject the service that decides who approves a return, the one that generates mini returns, and the statement
      * figures and Excel export.
      */
-    public function __construct(ReturnApprovalWorkflowService $returnApprovals, MiniReturnService $miniReturns, ReturnStatementService $statements, ReturnStatementExport $statementExport, UtilityReturnsService $utilityReturns) {
+    public function __construct(ReturnApprovalWorkflowService $returnApprovals, MiniReturnService $miniReturns, ReturnStatementService $statements, ReturnStatementExport $statementExport, UtilityReturnsService $utilityReturns, ReturnPdfService $returnPdfs) {
         $this->returnApprovals = $returnApprovals;
         $this->miniReturns = $miniReturns;
         $this->statements = $statements;
         $this->statementExport = $statementExport;
         $this->utilityReturns = $utilityReturns;
+        $this->returnPdfs = $returnPdfs;
     }
 
     /**
@@ -333,7 +333,7 @@ class ClientReturnsController extends Controller
             $propertyName = $return->property_name
                 ?: DB::table('sys_pm_properties')->where('reference_number', $return->property_code)->value('property_name');
             $propertyLabel = trim((string) ($return->property_code ?? '') . ($propertyName ? ' - ' . $propertyName : ''));
-            $heading = $this->propertyReturnExportInfo($return, $propertyName)['title'];
+            $heading = $this->returnPdfs->exportInfo($return, $propertyName)['title'];
         }
 
         $period = $isMaster
@@ -495,6 +495,7 @@ class ClientReturnsController extends Controller
                 'data' => $details->map(function ($d) {
                     return [
                         'encrypted_id' => encrypt($d->id),
+                        'line_id' => (int) $d->id,
                         'entry_type' => $d->entry_type ?? '-',
                         'narration' => $d->narration ?? '-',
                         'tenant_name' => $d->tenant_name ?? '-',
@@ -1721,77 +1722,22 @@ class ClientReturnsController extends Controller
             $id = decrypt($id);
 
             $return = ReturnSummary::findOrFail($id);
-            $signoff = $this->buildReturnSignoffData($return);
 
-            $allowedTypes = ['MINIRETURN', 'MAINRETURN', 'UTILITYRETURN', 'MASTERRETURN'];
-            if (!in_array($return->return_type, $allowedTypes)) {
+            if (!in_array($return->return_type, ReturnPdfService::TYPES)) {
                 abort(403, 'PDF download is only available for main, mini, utility and merged returns.');
             }
 
-            if ($return->return_type === 'MASTERRETURN') {
-                $masterData = $this->buildMasterReturnExportData($return);
-                $pdf = Pdf::loadView('property.processed-returns.master-pdf', array_merge($masterData, [
-                    'return' => $return,
-                    'signoff' => $signoff,
-                ]))->setPaper('A4', 'portrait')->setOption(['enable_font_subsetting' => true]);
-
-                $dompdf = $pdf->getDomPDF();
-                $dompdf->render();
-                $this->addPdfPageNumbers($dompdf);
-
-                $fileName = 'Return_' . $return->return_code . '_' . date('Y-m-d') . '.pdf';
-                $token    = request()->query('download_token');
-                $pdfContent = $dompdf->output();
-
-                header('Content-Type: application/pdf');
-                header('Content-Disposition: attachment; filename="' . $fileName . '"');
-                header('Cache-Control: max-age=0');
-                if ($token) {
-                    header('Set-Cookie: download_complete_' . $token . '=1; Path=/; Max-Age=60; SameSite=Lax');
-                }
-                echo $pdfContent;
-                exit;
-            }
-
-            $lines = ReturnClient::forReturn($return->return_code);
-
-            // The same figures as the details page and the Excel file; a client who wants two reports can ask for one side
-            $part = $this->requestedStatementPart($return);
-            $statement = $this->buildTenantStatementData($return, $lines, $part);
-            $landlordName = $return->landlord_name
-                ?: DB::table('sys_pm_clients')->where('reference_number', $return->landlord_code)->value('names');
-            $propertyName = $return->property_name
-                ?: DB::table('sys_pm_properties')->where('reference_number', $return->property_code)->value('property_name');
-            $exportInfo = $this->propertyReturnExportInfo($return, $propertyName, $part);
-
-            $propertyDisplay = $propertyName
-                ? trim($propertyName . ' - ' . ($return->property_code ?? ''))
-                : ($return->property_code ?? '-');
-            $landlordDisplay = $landlordName
-                ? trim($landlordName . ' (' . ($return->landlord_code ?? '') . ')')
-                : ($return->landlord_code ?? '-');
-
-            $data = $statement + compact('return', 'signoff', 'propertyDisplay', 'landlordDisplay', 'exportInfo');
-
-            $pdf = Pdf::loadView($part === ReturnStatementService::PART_UTILITY ? 'property.processed-returns.utility-pdf' : 'property.processed-returns.pdf', $data)
-                ->setPaper('A4', 'landscape')
-                ->setOption(['enable_font_subsetting' => true]);
-
-            // Render first so total page count is accurate, then draw page numbers.
-            $dompdf = $pdf->getDomPDF();
-            $dompdf->render();
-            $this->addPdfPageNumbers($dompdf);
-
-            $token    = request()->query('download_token');
-            $pdfContent = $dompdf->output();
+            $isMaster = $return->return_type === 'MASTERRETURN';
+            $pdf = $this->returnPdfs->render($return, $isMaster ? ReturnStatementService::PART_ALL : $this->requestedStatementPart($return));
+            $token = request()->query('download_token');
 
             header('Content-Type: application/pdf');
-            header('Content-Disposition: ' . $this->returnExportDisposition($exportInfo['filename_stem'] . '.pdf'));
+            header('Content-Disposition: ' . ($isMaster ? 'attachment; filename="' . $pdf['filename'] . '"' : $this->returnExportDisposition($pdf['filename'])));
             header('Cache-Control: max-age=0');
             if ($token) {
                 header('Set-Cookie: download_complete_' . $token . '=1; Path=/; Max-Age=60; SameSite=Lax');
             }
-            echo $pdfContent;
+            echo $pdf['content'];
             exit;
         } catch (Exception $e) {
             ErrorDispatcher::dispatch($e);
@@ -1816,7 +1762,7 @@ class ClientReturnsController extends Controller
             }
 
             if ($return->return_type === 'MASTERRETURN') {
-                $masterData = $this->buildMasterReturnExportData($return);
+                $masterData = $this->returnPdfs->masterData($return);
 
                 $spreadsheet = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
                 $sheet = $spreadsheet->getActiveSheet();
@@ -1965,13 +1911,13 @@ class ClientReturnsController extends Controller
             $propertyName = $return->property_name
                 ?: DB::table('sys_pm_properties')->where('reference_number', $return->property_code)->value('property_name');
             $part = $this->requestedStatementPart($return);
-            $exportInfo = $this->propertyReturnExportInfo($return, $propertyName, $part);
+            $exportInfo = $this->returnPdfs->exportInfo($return, $propertyName, $part);
             $header = $this->buildReturnHeaderInfo($return);
             $header['title'] = $exportInfo['title'];
             $statementData = $this->buildTenantStatementData($return, $lines, $part);
             $spreadsheet = $part === ReturnStatementService::PART_UTILITY
-                ? $this->statementExport->buildUtility($return, $statementData, $header, $this->buildReturnSignoffData($return))
-                : $this->statementExport->build($return, $statementData, $header, $this->buildReturnSignoffData($return));
+                ? $this->statementExport->buildUtility($return, $statementData, $header, $this->returnPdfs->signoffData($return))
+                : $this->statementExport->build($return, $statementData, $header, $this->returnPdfs->signoffData($return));
 
             $writer = new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($spreadsheet);
 
@@ -1995,42 +1941,9 @@ class ClientReturnsController extends Controller
         }
     }
 
-    /** @return array{title:string,type:string,filename_stem:string} */
-    private function propertyReturnExportInfo(ReturnSummary $return, ?string $propertyName, string $part = ReturnStatementService::PART_ALL): array
-    {
-        $period = date('F Y', mktime(0, 0, 0, (int) $return->month, 1, (int) $return->year));
-        $type = 'Main Return';
-        if ($return->return_type === 'UTILITYRETURN') {
-            $type = 'Utility Return';
-        }
-        if ($return->return_type === 'MINIRETURN') {
-            $type = str_starts_with($return->return_code, 'RU') ? 'Utility Mini Return' : 'Mini Return';
-            if (preg_match('/^RU?([2-9])/i', $return->return_code, $matches)) {
-                $type .= ' ' . ((int) $matches[1] - MiniReturnService::FIRST_SEQUENCE + 1);
-            } else {
-                $type .= ' ' . $return->id;
-            }
-        }
-
-        // A client who wants two reports gets a rent report and a utility report of the same return
-        if ($part === ReturnStatementService::PART_RENT) {
-            $type .= ' - Rent Report';
-        } elseif ($part === ReturnStatementService::PART_UTILITY) {
-            $type .= ' - Utility Report';
-        }
-
-        $property = trim($propertyName ?? '') ?: ($return->property_code ?: 'Property ' . $return->id);
-        $filenameProperty = str_replace(['<', '>', ':', '"', '/', '\\', '|', '?', '*'], ' ', $property);
-        $filenameProperty = preg_replace('/[\s\p{Cc}]+/u', ' ', $filenameProperty);
-        $filenameProperty = trim(mb_strcut($filenameProperty, 0, 180, 'UTF-8'), ' .') ?: 'Property ' . $return->id;
-
-        return [
-            'title' => "{$property} - {$period} - {$type}",
-            'type' => $type,
-            'filename_stem' => "{$filenameProperty} - {$period} - {$type}",
-        ];
-    }
-
+    /**
+     * The Content-Disposition of a return download, safe for property names with special characters.
+     */
     private function returnExportDisposition(string $filename): string
     {
         return HeaderUtils::makeDisposition('attachment', $filename, str_replace('%', '', Str::ascii($filename)));
@@ -2125,147 +2038,4 @@ class ClientReturnsController extends Controller
         });
     }
 
-    private function buildMasterReturnExportData(ReturnSummary $return): array
-    {
-        $lines = ReturnClient::where('return_code', $return->return_code)
-            ->orderBy('source_date')
-            ->orderBy('transaction_date')
-            ->orderBy('entry_type')
-            ->orderBy('transaction_ref')
-            ->orderBy('narration')
-            ->get();
-
-        $credits = [];
-        $otherReceipts = [];
-        $debits = [];
-        $totalCredits = 0.0;
-        $totalOtherReceipts = 0.0;
-        $totalDebits = 0.0;
-
-        foreach ($lines as $line) {
-            $amount = (float) ($line->net_amount ?? $line->amount_payable_landlord ?? 0);
-            $item = [
-                'narration' => $line->narration ?: ($line->entry_type ?: $line->entry_description ?: '-'),
-                'ref' => $line->transaction_ref ?: '-',
-                'amount' => $amount,
-                'date' => $line->source_date
-                    ? $line->source_date->format('d-m-Y')
-                    : (!empty($line->transaction_date) ? date('d-m-Y', strtotime((string) $line->transaction_date)) : '-'),
-                'sort_date' => $line->source_date
-                    ? $line->source_date->format('Y-m-d')
-                    : (!empty($line->transaction_date) ? date('Y-m-d', strtotime((string) $line->transaction_date)) : '9999-12-31'),
-            ];
-
-            $narrationText = strtoupper(trim((string) ($line->narration ?: $line->entry_type ?: $line->entry_description ?: '')));
-
-            if (str_starts_with(strtoupper(trim((string) $line->entry_type)), 'OTHER RECEIPTS') || str_contains($narrationText, 'OPENING AT START OF MONTH')) {
-                $otherReceipts[] = $item;
-                $totalOtherReceipts += $amount;
-                continue;
-            }
-
-            if (strtoupper((string) $line->dr_cr) === 'DR') {
-                $debits[] = $item;
-                $totalDebits += $amount;
-            } else {
-                $credits[] = $item;
-                $totalCredits += $amount;
-            }
-        }
-
-        usort($debits, function ($left, $right) {
-            return strcmp($left['sort_date'], $right['sort_date']);
-        });
-
-        $landlordName = $return->landlord_name
-            ?: DB::table('sys_pm_clients')->where('reference_number', $return->landlord_code)->value('names');
-        $landlordDisplay = $landlordName
-            ? trim($landlordName . ' (' . ($return->landlord_code ?? '') . ')')
-            : ($return->landlord_code ?? '-');
-
-        $isMaster = ($return->return_type === 'MASTERRETURN');
-        if ($isMaster) {
-            $childCodes = !empty($return->transaction_ref)
-                ? array_filter(array_map('trim', explode(',', $return->transaction_ref)))
-                : [];
-
-            $childQuery = DB::table('cb_returns_summary as rs')
-                ->leftJoin('sys_pm_properties as p', 'p.reference_number', '=', 'rs.property_code');
-            if (!empty($childCodes)) {
-                $childQuery->whereIn('rs.return_code', $childCodes);
-            } else {
-                $childQuery->where('rs.return_type', 'MAINRETURN')
-                    ->where('rs.landlord_code', $return->landlord_code)
-                    ->where('rs.year', $return->year)
-                    ->where('rs.month', $return->month);
-            }
-            $children = $childQuery->select('rs.property_code', 'p.property_name')
-                ->orderBy('rs.property_code')
-                ->get();
-
-            $propertyDisplay = $children
-                ->map(fn($c) => trim(($c->property_name ? $c->property_name . ' - ' : '') . (string) $c->property_code))
-                ->filter()
-                ->implode(', ') ?: '-';
-        } else {
-            $propertyName = $return->property_name
-                ?: DB::table('sys_pm_properties')->where('reference_number', $return->property_code)->value('property_name');
-            $propertyDisplay = $propertyName
-                ? trim($propertyName . ' - ' . ($return->property_code ?? ''))
-                : ($return->property_code ?? '-');
-        }
-
-        return [
-            'credits' => $credits,
-            'otherReceipts' => $otherReceipts,
-            'debits' => $debits,
-            'totals' => [
-                'credits' => $totalCredits,
-                'other_receipts' => $totalOtherReceipts,
-                'debits' => $totalDebits,
-                'amount_payable' => ($totalCredits + $totalOtherReceipts) - $totalDebits,
-                'amount_paid' => (float) ($return->amount_paid ?? 0),
-                'balance' => (($totalCredits + $totalOtherReceipts) - $totalDebits) - (float) ($return->amount_paid ?? 0),
-            ],
-            'landlordName' => $landlordDisplay,
-            'propertyName' => $propertyDisplay,
-            'monthLabel' => date('F Y', strtotime(sprintf('%04d-%02d-01', (int) $return->year, (int) $return->month))),
-        ];
-    }
-
-    private function buildReturnSignoffData(ReturnSummary $return): array
-    {
-        return [
-            'prepared' => [
-                'name' => $return->prepared_by ?: '-',
-                'date' => $this->formatSignoffDate($return->prepared_date),
-            ],
-            'checked' => [
-                'name' => $return->checked_by ?: '-',
-                'date' => $this->formatSignoffDate($return->checked_date),
-            ],
-            'approved' => [
-                'name' => $return->approved_by ?: '-',
-                'date' => $this->formatSignoffDate($return->approved_date),
-            ],
-        ];
-    }
-
-    private function formatSignoffDate($value): string
-    {
-        if (empty($value)) {
-            return '-';
-        }
-
-        if ($value instanceof \DateTimeInterface) {
-            return $value->format('d-m-Y');
-        }
-
-        $timestamp = strtotime((string) $value);
-        if ($timestamp === false) {
-            return '-';
-        }
-
-        return date('d-m-Y', $timestamp);
-    }
 }

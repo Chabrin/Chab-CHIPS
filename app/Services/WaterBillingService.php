@@ -10,6 +10,7 @@ use App\Models\Unit;
 use App\Traits\InvoiceCreationTrait;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use RuntimeException;
 
@@ -156,5 +157,30 @@ class WaterBillingService
             }
         }
         return $count;
+    }
+
+    /**
+     * Bill fixed water for the monthly invoice run, one property at a time: a property with a faulty water setup is
+     * undone on its own and reported, so it cannot undo the invoices of every other property.
+     *
+     * @param string $month
+     * @param string $due
+     * @param string|null $batchNumber
+     */
+    public function generateFixedForRun(string $month, string $due, ?string $batchNumber = null): array {
+        $run = ['count' => 0, 'skipped' => []];
+        if (!self::installed()) return $run;
+        $ids = DB::table('property_water_billing_policies')->where('effective_month', '<=', $month)->distinct()->pluck('property_id');
+        foreach (Property::whereIn('id', $ids)->orderBy('id')->get() as $property) {
+            try {
+                $run['count'] += DB::transaction(fn() => $this->generateFixed($month, $due, (int)$property->id, null, $batchNumber));
+            } catch (\Throwable $e) {
+                ErrorDispatcher::dispatch($e);
+                $reason = $e instanceof \PDOException ? 'A database error stopped its water billing.' : $e->getMessage();
+                Log::warning('Fixed water not billed for property '.$property->id.': '.$e->getMessage());
+                $run['skipped'][] = trim($property->property_name.' ('.$property->reference_number.')').': '.$reason;
+            }
+        }
+        return $run;
     }
 }

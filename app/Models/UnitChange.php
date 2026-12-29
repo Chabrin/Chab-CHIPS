@@ -12,7 +12,7 @@ class UnitChange extends Model
     protected $casts = ['steps' => 'array', 'details' => 'array', 'result' => 'array', 'direct' => 'boolean', 'effective_on' => 'date'];
 
     public const LABELS = ['movement' => 'Tenant Movement', 'rent' => 'Rent Review',
-        'status' => 'Owner & Caretaker Units', 'claim' => 'Wrong Code Claim'];
+        'status' => 'Owner & Caretaker Units', 'claim' => 'Wrong Code Claim', 'override' => 'Threshold Override'];
 
     public const TYPES = [1 => 'Normal rental', 2 => "Owner's Account", 3 => 'Caretaker'];
 

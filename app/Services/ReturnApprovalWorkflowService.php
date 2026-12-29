@@ -554,6 +554,10 @@ class ReturnApprovalWorkflowService
         if ($message = $this->forwardRefusal($return)) {
             throw new ReturnApprovalException($message);
         }
+        // An override request still waiting for approval, or an approved one the draft does not carry yet, holds the return back.
+        if ($message = ReturnThresholdOverrideService::forwardBlock($return)) {
+            throw new ReturnApprovalException($message);
+        }
 
         $propertyId = (int) DB::table('sys_pm_properties')->where('reference_number', $return->property_code)->value('id');
         if (!$propertyId) {
@@ -568,6 +572,7 @@ class ReturnApprovalWorkflowService
         DB::transaction(function () use ($return, $userId, $ipAddress, $propertyId) {
             $locked = DB::table('cb_returns_summary')->where('id', $return->id)->lockForUpdate()->first();
             if (!$locked || ($message = $this->forwardRefusal($locked))) throw new ReturnApprovalException($message ?? 'Return not found.');
+            if ($message = ReturnThresholdOverrideService::forwardBlock($locked)) throw new ReturnApprovalException($message);
             $access = app(ReturnAccessService::class);
             if (!$access->canForward($userId) || !$access->fieldOfficerOwnsProperty($userId, $propertyId)) throw new ReturnApprovalException('Only the assigned field officer can forward this property\'s returns.');
             if (app(ReturnApprovalSetupService::class)->available() && empty($locked->return_workflow_version_id)) {

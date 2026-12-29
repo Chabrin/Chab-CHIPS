@@ -22,12 +22,17 @@ use Illuminate\Support\Facades\Log;
  * Rent is read from open, partly paid and cleared invoices (statuses 1, 8, 9) of the return month. Money that comes in
  * after the month's return is passed on in a later run: the line is what is collected now less what earlier return
  * lines already passed on for that invoice, so nothing goes out twice. For a bill that is a line named after the bill;
- * for rent of an earlier month it is a RENT ARREARS line, paid as collected (the 85% rule does not apply to it) with
- * commission and VAT at the SLA rate on the amount. This applies only to invoices raised in this app (created_by is
+ * for rent of an earlier month it is a RENT ARREARS line, paid as collected with commission and VAT at the SLA rate on
+ * the amount, except that once the tenant has paid 85% or more of that month's rent the whole month is paid (the rest
+ * is not paid again when it comes in). This applies only to invoices raised in this app (created_by is
  * set) that already appeared in an earlier return, or explicitly marked historical rent created after its billing
  * month (including a property newly acquired after that month). The migrated legacy invoices have no created_by: the old system
  * returned their late money in lines that do not point back at the invoice (79% of the legacy invoices that look
  * unreturned have such a RENT ARREARS line for the same tenant, unit and month), so paying them again would double pay.
+ *
+ * The month's own rent (RENT CURRENT) is the whole invoice, less what a later month's return already passed on for it:
+ * a return made again after a later one had carried its rent as arrears must not pay that rent a second time. Only later
+ * months count: an earlier return cannot hold this month's invoice, and old return lines can share its invoice number.
  *
  * A mini return (sequence 2 or more) uses the same rules but takes only that late money, for invoices of the return
  * month or earlier, counting every line already passed on, the month's main return included.
@@ -142,9 +147,11 @@ trait ReturnsRentLinesTrait
         $managedWater = $hasWaterPolicy ? "(i.water_payment_rule IS NOT NULL AND {$isRent} = FALSE)" : "FALSE";
         $waterOwed = $hasWaterPolicy ? $this->managedWaterOwedSql($month) : '0';
         $advance = "((NOT {$isRent} AND i.created_by IS NOT NULL AND COALESCE(it.advance_payable, 'No') = 'Yes') OR {$legacyAdvance})";
+        // Late rent is paid as collected, but once 85% or more of the month is paid the whole month is due to the landlord
+        $arrearsInFull = "({$rentArrears} AND i.total_amount > 0 AND {$collected} >= i.total_amount * 0.85)";
         $owed = $hasWaterPolicy
-            ? "CASE WHEN {$managedWater} THEN {$waterOwed} WHEN {$advance} THEN i.total_amount ELSE {$collected} END"
-            : "CASE WHEN {$advance} THEN i.total_amount ELSE {$collected} END";
+            ? "CASE WHEN {$managedWater} THEN {$waterOwed} WHEN {$advance} OR {$arrearsInFull} THEN i.total_amount ELSE {$collected} END"
+            : "CASE WHEN {$advance} OR {$arrearsInFull} THEN i.total_amount ELSE {$collected} END";
         $payable = "GREATEST({$owed} - CASE WHEN {$legacyAdvance} THEN legacy_prev.returned ELSE prev.returned END, 0)";
 
         // A main return takes this month's invoices (rent and bills), plus invoices of earlier months that were raised
@@ -178,14 +185,15 @@ trait ReturnsRentLinesTrait
             AND {$eligiblePeriod}
             {$propertyFilter}
         ";
-        // Commission is worked out on the rent after its inclusive VAT, as on the invoice (rent of a VAT-able unit). On a
-        // RENT CURRENT line that is the whole invoice, on a RENT ARREARS line only the part passed on now.
+        // Commission is worked out on the rent after its inclusive VAT, as on the invoice (rent of a VAT-able unit), and only
+        // on the part passed on now: for RENT CURRENT the whole invoice unless a later return already passed some on.
+        $currentDue = "GREATEST(i.total_amount - prev.later, 0)";
         $commissionOn = function (string $amount): string {
             $rate = InvoiceBillingService::VAT_RATE;
 
             return "ROUND(({$amount} - CASE WHEN u.vat_able = 'Yes' THEN ROUND({$amount} * {$rate} / (100 + {$rate}), 2) ELSE 0 END) * COALESCE(s.commission_percentage, 0) / 100, 2)";
         };
-        $commissionCurrent = $commissionOn('i.total_amount');
+        $commissionCurrent = $commissionOn($currentDue);
         $commissionLate = $commissionOn($payable);
         $commission = "CASE WHEN {$rentCurrent} THEN {$commissionCurrent} ELSE {$commissionLate} END";
 
@@ -209,7 +217,8 @@ trait ReturnsRentLinesTrait
             JOIN sys_pm_units u ON u.id = i.unit_id
             JOIN cb_tenant_records t ON t.id = i.tenant_id
             LEFT JOIN LATERAL (
-                SELECT COALESCE(SUM(pl.net_amount), 0) AS returned, COUNT(*) AS lines
+                SELECT COALESCE(SUM(pl.net_amount), 0) AS returned, COUNT(*) AS lines,
+                    COALESCE(SUM(pl.net_amount) FILTER (WHERE pl.return_period > TO_CHAR({$month}, 'YYYYMM')::integer), 0) AS later
                 FROM cb_returns_clients pl
                 WHERE pl.invoice_id = i.id AND pl.dr_cr = 'CR' {$previousPeriod}
             ) prev ON true
@@ -300,7 +309,7 @@ trait ReturnsRentLinesTrait
                 p.reference_number,
                 u.unit_code,
                 t.names,
-                CASE WHEN {$rentCurrent} THEN i.total_amount ELSE {$payable} END,
+                CASE WHEN {$rentCurrent} THEN {$currentDue} ELSE {$payable} END,
                 CASE WHEN {$managedWater} THEN {$payable} ELSE i.total_amount END,
                 CASE WHEN {$isRent} THEN ROUND(({$commission}) * COALESCE(s.vat_per, 16) / 100, 2) ELSE 0 END,
                 CASE WHEN {$isRent} THEN {$commission} ELSE 0 END,

@@ -147,24 +147,116 @@
             </div>
         @endif
 
-        <div class="pa-box no-print">
+        @php
+            $adjustable = collect($levels)->except('poor');
+            $order = $adjustable->keys()->all();
+        @endphp
+        <div class="pa-box no-print pa-set">
             <details>
-                <summary class="pa-title mb-0">Performance levels and skill areas</summary>
-                <form method="POST" action="{{ route('performance.analysis.settings') }}" class="mt-2">
+                <summary class="pa-title mb-0">
+                    <span class="pa-set-ico"><span class="material-symbols-outlined" style="font-size:20px;">tune</span></span>
+                    <span>Performance levels and skill areas <span class="pa-set-sub d-block">Set the score ranges for each level and the skill list ticked at meetings</span></span>
+                </summary>
+                <form method="POST" action="{{ route('performance.analysis.settings') }}" id="paSettings">
                     @csrf
-                    <div class="small text-muted mb-1">The lowest score of each level. Anything below the last one is Poor.</div>
-                    <div class="row g-2 mb-2">
-                        @foreach($levels as $key => $level)
-                            @continue($key === 'poor')
-                            <div class="col-md-3"><label class="form-label small" for="level_{{ $key }}">{{ $level['label'] }}</label><input type="number" step="0.1" min="0.1" max="10" class="form-control form-control-sm" id="level_{{ $key }}" name="levels[{{ $key }}]" value="{{ $level['min'] }}" required></div>
-                        @endforeach
+                    <div class="pa-set-grid">
+                        <section class="pa-set-card" aria-labelledby="paLevelsTitle">
+                            <h3 id="paLevelsTitle">Performance levels</h3>
+                            <p class="pa-set-help">The lowest score each level starts at, out of 10. Anything below the last one is Poor.</p>
+                            <div class="pa-scale" id="paScale" aria-hidden="true"></div>
+                            <div class="pa-scale-ticks" id="paTicks" aria-hidden="true"></div>
+                            <ul class="pa-levels">
+                                @foreach($adjustable as $key => $level)
+                                    <li>
+                                        <span class="pa-dot" style="background:{{ $level['colour'] }}"></span>
+                                        <label class="pa-level-name" for="level_{{ $key }}">{{ $level['label'] }}</label>
+                                        <span class="pa-from">from</span>
+                                        <input type="number" step="0.1" min="0.1" max="10" class="form-control form-control-sm pa-level-input" id="level_{{ $key }}" name="levels[{{ $key }}]" value="{{ $level['min'] }}" data-colour="{{ $level['colour'] }}" required>
+                                        <span class="pa-out">/ 10</span>
+                                    </li>
+                                @endforeach
+                                <li>
+                                    <span class="pa-dot" style="background:{{ $levels['poor']['colour'] }}"></span>
+                                    <span class="pa-level-name">{{ $levels['poor']['label'] }}</span>
+                                    <span class="pa-from">below</span>
+                                    <span class="pa-poor-value" id="paPoor">{{ $adjustable->last()['min'] }}</span>
+                                    <span class="pa-out">/ 10</span>
+                                </li>
+                            </ul>
+                            <div class="pa-set-warn d-none" id="paLevelWarn" role="alert"></div>
+                        </section>
+
+                        <section class="pa-set-card" aria-labelledby="paSkillsTitle">
+                            <h3 id="paSkillsTitle">Skill areas</h3>
+                            <p class="pa-set-help">The list HR ticks under "Skill gaps" at the review meeting, one per line. The ticks are counted across staff on this page.</p>
+                            <textarea class="form-control" id="skill_areas" name="skill_areas" rows="7" required aria-describedby="paSkillCount">{{ implode("\n", $skillAreas) }}</textarea>
+                            <div class="pa-set-count" id="paSkillCount"><span id="paSkillN"></span><span>up to 30 areas, 60 characters each</span></div>
+                            <div class="pa-chips" id="paChips" aria-label="How the list will look at the meeting"></div>
+                            <div class="pa-set-warn d-none" id="paSkillWarn" role="alert"></div>
+                        </section>
                     </div>
-                    <label class="form-label small" for="skill_areas">Skill areas to tick at the meeting, one per line</label>
-                    <textarea class="form-control" id="skill_areas" name="skill_areas" rows="8" required>{{ implode("\n", $skillAreas) }}</textarea>
-                    <button type="submit" class="btn btn-outline-primary btn-sm mt-2">Save</button>
+                    <div class="pa-set-actions">
+                        <button type="submit" class="btn btn-primary btn-sm" id="paSave">Save changes</button>
+                        <span class="pa-set-help mb-0">Levels change how every cycle is shown. The skill list is what is offered at meetings.</span>
+                    </div>
                 </form>
             </details>
         </div>
     </div>
 </div>
+@endsection
+
+@section('scripts')
+<script>
+    $(function() {
+        var $form = $('#paSettings');
+        if (!$form.length) return;
+        var KEYS = {!! json_encode(collect($levels ?? [])->except('poor')->keys()->values()->all()) !!};
+        var LABELS = {!! json_encode(collect($levels ?? [])->map(fn ($level) => $level['label'])->all()) !!};
+        var POOR = {!! json_encode($levels['poor']['colour'] ?? '#d32f2f') !!};
+
+        function esc(text) { return $('<div>').text(text).html(); }
+
+        // The colored scale: Poor up to the lowest level, then each level to the next, the best level to 10
+        function drawLevels() {
+            var values = KEYS.map(function(key) { return parseFloat($('#level_' + key).val()); });
+            var valid = values.every(function(v) { return !isNaN(v) && v > 0 && v <= 10; });
+            var ordered = valid && values.every(function(v, i) { return i === 0 || v < values[i - 1]; });
+            var $warn = $('#paLevelWarn');
+            if (!valid) { $warn.removeClass('d-none').text('Give every level a lowest score between 0 and 10.'); }
+            else if (!ordered) { $warn.removeClass('d-none').text('Each level must start lower than the one above it.'); }
+            else { $warn.addClass('d-none').text(''); }
+            $('#paSave').prop('disabled', !(valid && ordered) || !skillsOk());
+            if (!valid || !ordered) { $('#paScale, #paTicks').empty(); return; }
+
+            var edges = [0].concat(values.slice().reverse()).concat([10]);      // Poor, lowest level ... best level, 10
+            var colours = [POOR].concat(KEYS.slice().reverse().map(function(key) { return $('#level_' + key).attr('data-colour'); }));
+            $('#paScale').html(colours.map(function(colour, i) {
+                return '<span style="width:' + ((edges[i + 1] - edges[i]) * 10) + '%;background:' + esc(colour) + '"></span>';
+            }).join(''));
+            $('#paTicks').html(edges.slice(0, -1).map(function(edge) { return '<span style="left:' + (edge * 10) + '%">' + edge + '</span>'; }).join('') + '<span style="left:100%">10</span>');
+            $('#paPoor').text(values[values.length - 1]);
+        }
+
+        // The skill list as the chips HR will see at the meeting, with a warning when the list would be refused
+        var skillsValid = true;
+        function skillsOk() { return skillsValid; }
+        function drawSkills() {
+            var seen = {};
+            var lines = $('#skill_areas').val().split(/\r\n|\r|\n/).map(function(line) { return $.trim(line); }).filter(function(line) { return line !== ''; });
+            var unique = lines.filter(function(line) { var k = line.toLowerCase(); if (seen[k]) return false; seen[k] = true; return true; });
+            var tooLong = unique.some(function(line) { return line.length > 60; });
+            skillsValid = unique.length >= 1 && unique.length <= 30 && !tooLong;
+            $('#paSkillN').text(unique.length + (unique.length === 1 ? ' skill area' : ' skill areas') + (lines.length !== unique.length ? ' (repeats ignored)' : ''));
+            $('#paChips').html(unique.map(function(line) { return '<span class="pa-chip' + (line.length > 60 ? ' is-bad' : '') + '">' + esc(line) + '</span>'; }).join(''));
+            var message = unique.length < 1 ? 'List at least one skill area.' : (unique.length > 30 ? 'List at most 30 skill areas.' : (tooLong ? 'Each skill area can be at most 60 characters.' : ''));
+            $('#paSkillWarn').toggleClass('d-none', message === '').text(message);
+            drawLevels();
+        }
+
+        $form.on('input', '.pa-level-input', drawLevels);
+        $('#skill_areas').on('input', drawSkills);
+        drawSkills();
+    });
+</script>
 @endsection

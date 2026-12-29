@@ -2,19 +2,25 @@
 
 namespace App\Services;
 
-use App\Models\GlAccountSetup;
+use App\Exceptions\PaymentReversalException;
 use App\Models\UnitChange;
 use App\Services\BankStatement\BankStatementBanks;
 use App\Services\BankStatement\BankStatementPaymentService;
 use App\Services\UnitChangeWorkflow as Check;
-use App\Traits\GlPostingTrait;
-use App\Traits\ReturnThresholdTrait;
 use Illuminate\Support\Facades\DB;
 
 class WrongCodeCorrection
 {
-    use GlPostingTrait;
-    use ReturnThresholdTrait;
+    private PaymentReversalService $reversal;
+
+    /**
+     * Inject the reversal shared with the payment recall.
+     *
+     * @param PaymentReversalService $reversal
+     */
+    public function __construct(PaymentReversalService $reversal) {
+        $this->reversal = $reversal;
+    }
 
     public function payment(array $input, bool $lock = true): object
     {
@@ -56,35 +62,9 @@ class WrongCodeCorrection
 
     private function guardReturn(object $invoice): void
     {
-        if (strtolower($invoice->processed ?? '') === 'yes' || (float) ($invoice->paid_to_client ?? 0) > 0 ||
-            DB::table('cb_returns_clients')->where('invoice_id', $invoice->id)->lockForUpdate()->first() ||
-            DB::table('sys_pm_clients_returns')->where('invoice_id', $invoice->id)->where(function ($q) {
-                $q->where('current_status_id', '!=', 1)->orWhereNotNull('date_paid_out');
-            })->lockForUpdate()->first()) {
+        if ($this->reversal->isOnReturn($invoice)) {
             Check::fail("Invoice #{$invoice->id} is tied to a landlord return. Have Accounts reconcile the return before correcting this payment.");
         }
-    }
-
-    private function undoJournal(object $p, object $allocation, UnitChange $change, int $actor): ?int
-    {
-        $headers = DB::table('sys_gl_transactions')->where('trans_type_id', 10)
-            ->where('trans_details', $allocation->invoice_id.':'.$p->id.':'.$p->reference)->lockForUpdate()->get();
-        if ($headers->isEmpty() && ! GlAccountSetup::query()->exists()) {
-            return null;
-        }
-        if ($headers->count() !== 1) {
-            Check::fail('The original allocation journal is missing or ambiguous. Ask Accounts to verify the journal.');
-        }
-        $lines = DB::table('sys_gl_transactions_91_repeat')->where('parent_id', $headers->first()->id)->lockForUpdate()->get();
-        if ($lines->isEmpty() || round($lines->where('entry_type', 'Debit')->sum('amount'), 2) != round($allocation->amount_allocated, 2)) {
-            Check::fail('Journal amount differs from the original allocation. Ask Accounts to reconcile it first.');
-        }
-
-        return $this->postGlEntry(['reference' => $change->reference(), 'trans_type_id' => 10, 'entered_by' => $actor,
-            'trans_details' => 'Reverse allocation journal '.$headers->first()->id,
-            'lines' => $lines->map(fn ($line) => ['account_id' => $line->account_id, 'amount' => abs($line->amount),
-                'type' => $line->entry_type === 'Debit' ? 'Credit' : 'Debit', 'narration' => 'Wrong code correction '.$change->reference()])->all()])
-            ?? Check::fail('The reversal could not be posted. Check the GL setup.');
     }
 
     /** Called under the request and payment locks. Original allocations are archived in the same transaction. */
@@ -97,8 +77,9 @@ class WrongCodeCorrection
             Check::fail('Confirm the correct tenant and SLA before posting.');
         }
         $allocations = DB::table('sys_pm_tenants_payments_invoices')->where('payment_id', $p->id)->orderBy('id')->lockForUpdate()->get();
-        $credits = DB::table('sys_pm_tenants_accounts_trans')->where('payment_id', $p->id)->where('current_status_id', 1)->lockForUpdate()->get();
-        if ($credits->count() !== $allocations->count() || $allocations->sum('amount_allocated') > $p->amount + 0.001
+        DB::table('sys_pm_tenants_accounts_trans')->where('payment_id', $p->id)->lockForUpdate()->get(['id']);
+        // Net of debits, because a recalled allocation leaves its credit and the debit that cancels it on the ledger
+        if ($this->reversal->ledgerCredit($p->id) != round($allocations->sum('amount_allocated'), 2) || $allocations->sum('amount_allocated') > $p->amount + 0.001
             || $allocations->pluck('invoice_id')->unique()->count() !== $allocations->count()) {
             Check::fail('The original allocations and tenant credits need reconciliation by Accounts.');
         }
@@ -106,24 +87,18 @@ class WrongCodeCorrection
         $affectedInvoices = [];
         foreach ($allocations as $a) {
             $invoice = DB::table('sys_pm_debtors_invoices')->where('id', $a->invoice_id)->lockForUpdate()->first();
-            $credit = $credits->firstWhere('invoice_id', $a->invoice_id);
-            if (! $credit || ! $invoice || $credit->tenant_id != $p->tenant_id || $invoice->tenant_id != $p->tenant_id ||
-                $credit->credit_amount != $a->amount_allocated || $a->amount_allocated <= 0 ||
-                ! in_array($invoice->current_status_id, [8, 9]) || $invoice->current_balance + $a->amount_allocated > $invoice->total_amount + 0.001) {
+            if (! $invoice || $invoice->tenant_id != $p->tenant_id || $a->amount_allocated <= 0 ||
+                $this->reversal->ledgerCredit($p->id, $a->invoice_id, $p->tenant_id) != round($a->amount_allocated, 2) ||
+                ! $this->reversal->canReopen($invoice, $a->amount_allocated)) {
                 Check::fail('The original invoice and ledger credit disagree. Ask Accounts to reconcile them first.');
             }
             $this->guardReturn($invoice);
-            $journals[] = $this->undoJournal($p, $a, $change, $actor);
-            $balance = round($invoice->current_balance + $a->amount_allocated, 2);
-            DB::table('sys_pm_debtors_invoices')->where('id', $invoice->id)->update(['current_balance' => $balance,
-                'current_status_id' => $balance == $invoice->total_amount ? 1 : 8]);
-            $reversal = (array) $credit;
-            unset($reversal['id']);
-            DB::table('sys_pm_tenants_accounts_trans')->insert(array_replace($reversal, [
-                'date_time' => now(), 'entry_by' => $actor, 'dr_cr' => 'DR', 'credit_amount' => 0, 'debit_amount' => $a->amount_allocated,
-                'entry_ref' => $change->reference(), 'narration' => 'Wrong code reversal of '.$p->reference, 'receipt_number' => null]));
-            $this->executeThresholdUpdate($invoice->id, $p->id);
-            $affectedInvoices[] = $invoice;
+            try {
+                $journals[] = $this->reversal->reverse($p, $a, $invoice, $change->reference(), 'Wrong code reversal of '.$p->reference, $actor)['journal_id'];
+                $affectedInvoices[] = $invoice;
+            } catch (PaymentReversalException $e) {
+                Check::fail($e->getMessage());
+            }
         }
         // Allocation sums drive both payment availability and invoice balance. Retire only the exact rows just reversed.
         DB::table('sys_pm_tenants_payments_invoices')->where('payment_id', $p->id)->whereIn('id', $d['allocation_ids'])->delete();

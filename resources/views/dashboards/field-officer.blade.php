@@ -347,6 +347,8 @@
 
             <hr class="fo-divider">
 
+            @include('dashboards.return-due-card')
+
             {{-- KPI Stats --}}
             <div class="fo-section-label">Portfolio Overview</div>
             <div class="fo-stats-grid">

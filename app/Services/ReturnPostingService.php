@@ -184,10 +184,10 @@ class ReturnPostingService
         $code = (string) $return->return_code;
         $codes = $isMaster ? ReturnSummary::where('parent_return_code', $code)->pluck('return_code')->all() : [];
 
-        ReturnSummary::where('id', $return->id)->update(['paid_status' => 1, 'amount_paid' => 0]);
+        ReturnSummary::where('id', $return->id)->update(['paid_status' => 1, 'amount_paid' => 0] + $this->paidStamp());
 
         if ($isMaster) {
-            ReturnSummary::where('parent_return_code', $code)->where('paid_status', 0)->update(['paid_status' => 1, 'amount_paid' => DB::raw('net_balance')]);
+            ReturnSummary::where('parent_return_code', $code)->where('paid_status', 0)->update(['paid_status' => 1, 'amount_paid' => DB::raw('net_balance')] + $this->paidStamp());
         }
 
         DB::table('sys_pm_debtors_invoices')
@@ -313,16 +313,24 @@ class ReturnPostingService
 
         $this->postPaymentRow($return, $voucher, $lines->first(), $amount, $userId);
 
-        ReturnSummary::where('id', $return->id)->update(['paid_status' => 1, 'amount_paid' => $amount]);
+        ReturnSummary::where('id', $return->id)->update(['paid_status' => 1, 'amount_paid' => $amount] + $this->paidStamp());
 
         // The property returns of a merged return are paid with it, as in the old system: each is flagged paid for its own net
         if ($isMaster) {
-            ReturnSummary::where('parent_return_code', $code)->where('paid_status', 0)->update(['paid_status' => 1, 'amount_paid' => DB::raw('net_balance')]);
+            ReturnSummary::where('parent_return_code', $code)->where('paid_status', 0)->update(['paid_status' => 1, 'amount_paid' => DB::raw('net_balance')] + $this->paidStamp());
         }
 
         DB::table('sys_pm_debtors_invoices')
             ->whereIn('id', DB::table('cb_returns_clients')->whereIn('return_code', array_merge([$code], $creditCodes))->whereNotNull('invoice_id')->select('invoice_id'))
             ->update(['processed' => 'Yes']);
+    }
+
+    /**
+     * The paid date to stamp on a return as it is flagged paid, for the return due dates. Nothing until the migration that adds the
+     * paid_at column has been run, so the code can go live before the migration without stopping payments.
+     */
+    protected function paidStamp(): array {
+        return Schema::hasColumn('cb_returns_summary', 'paid_at') ? ['paid_at' => now()] : [];
     }
 
     /**
