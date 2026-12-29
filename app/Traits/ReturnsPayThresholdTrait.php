@@ -17,7 +17,8 @@ trait ReturnsPayThresholdTrait
 {
     /**
      * Update pay_percentage, payable_status, and net_amount for rent lines.
-     * Non-payable tenants get net_amount = 0 (their rent is withheld).
+     * Non-payable tenants get net_amount = 0 (their rent is withheld). A payable line keeps the amount it was built with
+     * (the invoice, less what a later return already passed on), so run this once, right after the lines are inserted.
      *
      * @param string $returnPeriod YYYYMM format
      * @param string $monthStart First day of return month (YYYY-MM-DD)
@@ -82,7 +83,7 @@ trait ReturnsPayThresholdTrait
                 threshold_percentage = sub.pct_num,
                 payable_status_reason = CASE WHEN sub.override_direction IS NOT NULL THEN sub.override_reason ELSE rc.payable_status_reason END,
                 payable_status = sub.pay_status,
-                net_amount = CASE WHEN sub.pay_status IN (1, 2, 3) THEN rc.amount_payable_landlord ELSE 0 END,
+                net_amount = CASE WHEN sub.pay_status IN (1, 2, 3) THEN rc.net_amount ELSE 0 END,
                 commission_amount = CASE WHEN sub.pay_status IN (1, 2, 3) THEN rc.commission_amount ELSE 0 END,
                 vat_amount = CASE WHEN sub.pay_status IN (1, 2, 3) THEN rc.vat_amount ELSE 0 END
             FROM (
