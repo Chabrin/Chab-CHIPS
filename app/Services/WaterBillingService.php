@@ -10,6 +10,7 @@ use App\Models\Unit;
 use App\Traits\InvoiceCreationTrait;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use RuntimeException;
 
@@ -110,7 +111,7 @@ class WaterBillingService
             }
             if ($policy->mode === 'fixed') {
                 $rates = json_decode($policy->unit_amounts ?? '{}', true);
-                if (!isset($rates[$lease->unit_id])) throw new RuntimeException('Set a fixed water amount for unit '.$lease->unit_id.' before invoicing.');
+                if (!isset($rates[$lease->unit_id])) throw new RuntimeException('Set a fixed water amount for unit '.($lease->unit?->unit_code ?: $lease->unit_id).' before invoicing.');
                 $amount = (float)$rates[$lease->unit_id];
                 if ($amount === 0.0) return null; // Explicit zero means no charge.
             }
@@ -134,8 +135,10 @@ class WaterBillingService
             $policy = self::policy($property->id, $month);
             if ($policy?->mode !== 'fixed') continue;
             $leases = $this->leases($property->id, $month, true);
-            if ($leases->groupBy('unit_id')->contains(fn($group) => $group->count() > 1)) {
-                throw new RuntimeException('Multiple billable leases share a unit at '.$property->property_name.'. Resolve the occupancy before fixed water billing.');
+            $shared = $leases->groupBy('unit_id')->filter(fn($group) => $group->count() > 1);
+            if ($shared->isNotEmpty()) {
+                $units = $shared->map(fn($group) => $group->first()->unit?->unit_code ?: $group->first()->unit_id)->implode(', ');
+                throw new RuntimeException('Multiple billable leases share a unit at '.$property->property_name.' ('.$units.'). Resolve the occupancy before fixed water billing.');
             }
             foreach ($leases as $lease) {
                 if ($leaseId && (int)$lease->id !== $leaseId) continue;
@@ -143,5 +146,30 @@ class WaterBillingService
             }
         }
         return $count;
+    }
+
+    /**
+     * Bill fixed water for the monthly invoice run, one property at a time: a property with a faulty water setup is
+     * undone on its own and reported, so it cannot undo the invoices of every other property.
+     *
+     * @param string $month
+     * @param string $due
+     * @param string|null $batchNumber
+     */
+    public function generateFixedForRun(string $month, string $due, ?string $batchNumber = null): array {
+        $run = ['count' => 0, 'skipped' => []];
+        if (!self::installed()) return $run;
+        $ids = DB::table('property_water_billing_policies')->where('effective_month', '<=', $month)->distinct()->pluck('property_id');
+        foreach (Property::whereIn('id', $ids)->orderBy('id')->get() as $property) {
+            try {
+                $run['count'] += DB::transaction(fn() => $this->generateFixed($month, $due, (int)$property->id, null, $batchNumber));
+            } catch (\Throwable $e) {
+                ErrorDispatcher::dispatch($e);
+                $reason = $e instanceof \PDOException ? 'A database error stopped its water billing.' : $e->getMessage();
+                Log::warning('Fixed water not billed for property '.$property->id.': '.$e->getMessage());
+                $run['skipped'][] = trim($property->property_name.' ('.$property->reference_number.')').': '.$reason;
+            }
+        }
+        return $run;
     }
 }

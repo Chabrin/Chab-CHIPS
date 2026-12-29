@@ -35,9 +35,9 @@ class InvoicingController extends Controller
     use \App\Traits\PdfPageNumbers;
 
     /**
-     * Inject the service that posts invoices to the GL.
+     * Inject the services that post invoices to the GL and bill water.
      */
-    public function __construct(InvoiceJournalService $invoiceJournals) {
+    public function __construct(InvoiceJournalService $invoiceJournals, private \App\Services\WaterBillingService $water) {
         $this->invoiceJournals = $invoiceJournals;
     }
 
@@ -1926,14 +1926,16 @@ class InvoicingController extends Controller
                     ->where('batch_number', $batchNumber)
                     ->count();
 
-                // Fixed water uses the same transactional invoice and journal path.
-                $generatedCount += app(\App\Services\WaterBillingService::class)->generateFixed($billingDateFormatted, $billingDateFormatted, null, null, $batchNumber);
+                // Fixed water uses the same invoice and journal path; a property with a faulty setup is skipped, not the run.
+                $water = $this->water->generateFixedForRun($billingDateFormatted, $billingDateFormatted, $batchNumber);
+                $generatedCount += $water['count'];
+                $waterNote = $water['skipped'] ? ' Fixed water not billed: ' . implode(' | ', $water['skipped']) : '';
                 // Fill in the tracking row created above with the final outcome.
                 DB::table('sys_pm_generated_invoice_months')
                     ->where('id', $trackingId)
                     ->update([
                         'invoice_count' => $generatedCount,
-                        'notes' => "Generated {$generatedCount} invoices. {$heldLeases} lease(s) held for Tenant Exit Accounts review.",
+                        'notes' => "Generated {$generatedCount} invoices. {$heldLeases} lease(s) held for Tenant Exit Accounts review.{$waterNote}",
                     ]);
 
                 DB::commit();
@@ -1944,6 +1946,7 @@ class InvoicingController extends Controller
                         . ($heldLeases ? ". {$heldLeases} lease(s) held for Tenant Exit Accounts review." : ''),
                     'count' => $generatedCount,
                     'held_for_accounts' => $heldLeases,
+                    'water_skipped' => $water['skipped'],
                 ]);
             } catch (\PDOException $e) {
                 DB::rollBack();

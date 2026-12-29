@@ -225,6 +225,37 @@ class WaterBillingInvoicingTest extends TestCase
         $this->assertStringContainsString('No eligible tenancies were found for November 2026',session('errors')->first('file'));
     }
 
+    public function test_monthly_run_skips_only_the_property_with_a_faulty_water_setup(): void {
+        \Illuminate\Support\Facades\Queue::fake();
+        // Property 2: its first unit has a rate, its second does not. Property 3: two leases share one unit. Property 4 is fine.
+        DB::table('sys_pm_properties')->insert([['id'=>3,'property_name'=>'Shared','client_id'=>10],['id'=>4,'property_name'=>'Good','client_id'=>10]]);
+        foreach ([3=>[2,'P2-B'],4=>[3,'P3-A'],5=>[4,'P4-A']] as $unit=>[$property,$code]) {
+            DB::table('sys_pm_units')->insert(['id'=>$unit,'property_id'=>$property,'unit_code'=>$code,'rent_amount'=>10000,'vat_able'=>'No']);
+        }
+        foreach ([3=>[2,3],4=>[3,4],5=>[3,4],6=>[4,5]] as $lease=>[$property,$unit]) {
+            DB::table('sys_pm_lease_agreements')->insert(['id'=>$lease,'property_id'=>$property,'unit_id'=>$unit,'tenant_id'=>$lease,'client_id'=>10,'lease_status'=>'Active','current_status_id'=>5,'date_start'=>'2026-01-01']);
+        }
+        $this->policy(2,'fixed','advance','2026-12-01',[2=>750]);
+        $this->policy(3,'fixed','advance','2026-12-01',[4=>600]);
+        $this->policy(4,'fixed','advance','2026-12-01',[5=>900]);
+
+        $run=app(WaterBillingService::class)->generateFixedForRun('2026-12-01','2026-12-01');
+
+        $this->assertSame(1,$run['count']);
+        $this->assertEquals([4],DebtorInvoice::pluck('property_id')->all());
+        $this->assertSame(1,DB::table('sys_pm_tenants_accounts_trans')->count());
+        $this->assertCount(2,$run['skipped']);
+        $this->assertStringContainsString('Fixed',$run['skipped'][0]);
+        $this->assertStringContainsString('unit P2-B',$run['skipped'][0]);
+        $this->assertStringContainsString('Shared',$run['skipped'][1]);
+        $this->assertStringContainsString('P3-A',$run['skipped'][1]);
+
+        // Once the missing amount is saved, the property is billed from Water Billing without repeating anyone else
+        $this->policy(2,'fixed','advance','2026-12-01',[2=>750,3=>800]);
+        $this->assertSame(2,app(WaterBillingService::class)->generateFixed('2026-12-01','2026-12-01',2));
+        $this->assertSame(3,DebtorInvoice::count());
+    }
+
     public function test_missing_unit_rate_and_stale_policy_cannot_post(): void {
         $old=$this->policy(2,'fixed','advance');
         $new=$this->policy(2,'fixed','fully_collected');
