@@ -73,7 +73,8 @@ class PaymentMoveService
     }
 
     /**
-     * What the move page shows about a payment, or null when there is no such payment. Writes nothing.
+     * What the payment page shows about a payment and whether it can be moved, or null when there is no such payment.
+     * Writes nothing.
      *
      * @param int $paymentId
      */
@@ -88,6 +89,7 @@ class PaymentMoveService
             'reference' => $payment->reference,
             'date' => $payment->payment_date ? Carbon::parse($payment->payment_date)->format('d M Y') : '-',
             'amount' => (float) $payment->amount,
+            'allocated' => round((float) DB::table('sys_pm_tenants_payments_invoices')->where('payment_id', $paymentId)->sum('amount_allocated'), 2),
             'tenant' => DB::table('sys_pm_clients')->where('id', $payment->tenant_id)->value('names'),
             'unit' => DB::table('sys_pm_units')->where('id', $payment->unit_id)->value('unit_code'),
             'property' => DB::table('sys_pm_properties')->where('id', $payment->property_id)->value('property_name'),

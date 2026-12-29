@@ -107,6 +107,7 @@ class TenantPaymentsAllocatedReportTest extends TestCase
         $after = $controller->searchAllocatedPayments(Request::create('/ajax/payments/allocated/search', 'POST', $filters))->getData(true)['payments'];
         $this->assertSame(['500.00', '14,000.00', '0.00'], array_column($after, 'amount'));
         $this->assertSame(['-', '1,000.00', '4,000.00'], array_column($after, 'free'));
+        $this->assertSame('RCT-2026-00002 · BANK-2', $after[2]['trans_remarks']);
 
         Excel::fake();
         $controller->exportAllocatedPayments(Request::create('/ajax/payments/allocated/export', 'GET', $filters));
@@ -120,8 +121,8 @@ class TenantPaymentsAllocatedReportTest extends TestCase
         });
     }
 
-    /** The page offers a move on a payment with nothing on an invoice, and the record of one already made. */
-    public function test_a_free_payment_is_offered_a_move_and_a_moved_one_keeps_its_record(): void {
+    /** Which button each row carries to the payment page. */
+    public function test_a_free_payment_opens_the_payment_page_and_a_recallable_one_offers_recall(): void {
         DB::table('sys_pm_tenants_payments')->where('id', 2)->update(['property_id' => 1]);
         DB::table('sys_pm_tenants_payments_invoices')->where('payment_id', 2)->delete();
         // A global role, so the signed in user sees every property
@@ -136,9 +137,10 @@ class TenantPaymentsAllocatedReportTest extends TestCase
         $this->actingAs($user);
         $recalls = Mockery::mock(PaymentRecallService::class);
         $recalls->shouldReceive('refusals')->andReturn([]);
+        $recalls->shouldReceive('recalledPayments')->andReturn(collect([2]));
         $moves = Mockery::mock(PaymentMoveService::class);
         $moves->shouldReceive('installed')->andReturn(true);
-        $moves->shouldReceive('movedPayments')->andReturn(collect([1]));
+        $moves->shouldReceive('movedPayments')->andReturn(collect());
         // Only the payment with nothing on an invoice is asked about
         $moves->shouldReceive('refusals')->once()->with(2)->andReturn([]);
         $this->app->instance(PaymentRecallService::class, $recalls);
@@ -147,8 +149,51 @@ class TenantPaymentsAllocatedReportTest extends TestCase
         $filters = ['property_id' => 1, 'date_from' => '2026-11-01', 'date_to' => '2026-11-30'];
         $payments = app(TenantPaymentsController::class)->searchAllocatedPayments(Request::create('/ajax/payments/allocated/search', 'POST', $filters))->getData(true)['payments'];
 
-        $this->assertSame([null, null, route('tenant.payments.move', 2)], array_column($payments, 'move_url'));
-        $this->assertSame([null, route('tenant.payments.move', 1), null], array_column($payments, 'moved_url'));
+        // Every button leads to the one payment page; a row offered a recall needs no second one
         $this->assertSame([null, route('tenant.payments.recall', 1), null], array_column($payments, 'recall_url'));
+        $this->assertSame([null, null, route('tenant.payments.recall', 2)], array_column($payments, 'open_url'));
+        $this->assertSame([null, null, 'Allocate or move'], array_column($payments, 'open_label'));
+    }
+
+    /** A row that cannot be recalled still opens the page when there is free money or a past recall or move to see. */
+    public function test_the_button_on_a_row_that_cannot_be_recalled(): void {
+        $label = new \ReflectionMethod(TenantPaymentsController::class, 'openLabel');
+        $controller = app(TenantPaymentsController::class);
+
+        $this->assertSame('Allocate or move', $label->invoke($controller, 500.0, [], false));
+        $this->assertSame('Allocate', $label->invoke($controller, 500.0, ['A wrong code claim is open.'], false));
+        $this->assertSame('Allocate', $label->invoke($controller, 500.0, null, false));
+        $this->assertSame('History', $label->invoke($controller, 0.0, null, true));
+        $this->assertNull($label->invoke($controller, 0.0, null, false));
+    }
+
+    /** With no property chosen the page lists the latest payments of the properties the user may see, and names each. */
+    public function test_without_a_property_the_latest_payments_of_every_property_are_listed(): void {
+        DB::table('sys_pm_properties')->insert([['id' => 2, 'property_name' => 'Other Court', 'active' => 1], ['id' => 3, 'property_name' => 'Closed Court', 'active' => 0]]);
+        DB::table('sys_pm_tenants_payments_allocated')->insert(['id' => 50, 'property_id' => 3, 'tenant_id' => 5, 'payment_date' => '2026-11-20 09:00:00', 'current_status_id' => 1, 'amount' => 70, 'trans_amount' => 70]);
+        $controller = app(TenantPaymentsController::class);
+        $filters = ['date_from' => '2026-11-01', 'date_to' => '2026-11-30'];
+        $search = fn () => $controller->searchAllocatedPayments(Request::create('/ajax/payments/allocated/search', 'POST', $filters))->getData(true)['payments'];
+
+        $payments = $search();
+        $this->assertSame(['01-11-2026', '18-11-2026', '30-11-2026'], array_column($payments, 'payment_date'));
+        $this->assertSame(['500.00', '14,000.00', '4,000.00'], array_column($payments, 'amount'));
+        $this->assertSame(['Test Property', 'Test Property', 'Test Property'], array_column($payments, 'property_name'));
+        $this->assertSame([5, 5, 5], array_column($payments, 'tenant_id'));
+        // The part paid on the other property counts too, as no one property was asked for
+        $this->assertSame(14000.0, (float) $payments[1]['property_amount_raw']);
+
+        // Only the newest hundred are shown
+        foreach (range(100, 204) as $id) {
+            DB::table('sys_pm_tenants_payments_allocated')->insert(['id' => $id, 'property_id' => 2, 'tenant_id' => 5, 'payment_date' => '2026-11-29 09:00:00', 'current_status_id' => 1, 'amount' => 1, 'trans_amount' => 1]);
+        }
+        $latest = $search();
+        $this->assertCount(100, $latest);
+        $this->assertSame('30-11-2026', end($latest)['payment_date']);
+        $this->assertSame(['29-11-2026', '30-11-2026'], array_values(array_unique(array_column($latest, 'payment_date'))));
+
+        // The export is still of one property
+        $this->expectException(\Illuminate\Validation\ValidationException::class);
+        $controller->exportAllocatedPayments(Request::create('/ajax/payments/allocated/export', 'GET', $filters));
     }
 }

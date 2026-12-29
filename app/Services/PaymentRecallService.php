@@ -235,6 +235,16 @@ class PaymentRecallService
     }
 
     /**
+     * Which of these payments have been recalled at some time.
+     *
+     * @param array<int, int> $paymentIds
+     * @return Collection<int, int>
+     */
+    public function recalledPayments(array $paymentIds): Collection {
+        return DB::table('cb_payment_recalls')->whereIn('payment_id', $paymentIds)->pluck('payment_id')->map(fn ($id) => (int) $id)->unique()->values();
+    }
+
+    /**
      * The allocation rows of a payment: one for each invoice it is on.
      *
      * @param int $paymentId

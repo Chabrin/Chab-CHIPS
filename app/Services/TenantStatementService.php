@@ -30,15 +30,23 @@ class TenantStatementService
     /**
      * The narration a statement line shows, starting with what the line is: an invoice line starts INVOICE, a payment line
      * PAYMENT (PAID TO OWNER or RECOVERY when the tenant did not pay us, see the payment mode), followed by what it was for.
-     * A debit that is not an invoice (a refund or an adjustment) keeps its own wording.
+     * A payment taken back off an invoice says PAYMENT REVERSED and names that payment. A debit that is not an invoice (a
+     * refund or an adjustment) keeps its own wording.
      *
      * @param bool $isDebit
      * @param string|null $narration the ledger narration
      * @param string|null $invoiceNumber
      * @param string|null $paymentMode CA, PO, REC and so on
+     * @param bool $isReversal a debit that takes a payment back
      */
-    public static function narrationOf(bool $isDebit, ?string $narration, ?string $invoiceNumber, ?string $paymentMode): string {
+    public static function narrationOf(bool $isDebit, ?string $narration, ?string $invoiceNumber, ?string $paymentMode, bool $isReversal = false): string {
         $text = trim((string) $narration);
+
+        if ($isReversal) {
+            $reference = trim((string) preg_replace('/^(payment recalled:|wrong code reversal of)/i', '', $text));
+
+            return $reference === '' ? 'PAYMENT REVERSED' : 'PAYMENT REVERSED - ' . $reference;
+        }
 
         if ($isDebit) {
             if (!$invoiceNumber) {
@@ -98,16 +106,18 @@ class TenantStatementService
             $balance += $credit - $debit;
             $legacyReceipt = trim((string) $txn->receipt_number);
             $payment = !$isDebit && $legacyReceipt === '' ? $payments->get($txn->payment_id) : null;
+            // Invoices are billed without a payment, so a debit that names one is that payment taken back
+            $isReversal = $isDebit && (int) $txn->payment_id > 0;
 
             $entries[] = [
                 'date' => $txn->date_time,
                 'reference' => self::referenceOf($isDebit, $txn->invoice_number, $txn->receipt_number, $txn->entry_ref),
-                'narration' => self::narrationOf($isDebit, $txn->narration, $txn->invoice_number, $txn->payment_mode),
+                'narration' => self::narrationOf($isDebit, $txn->narration, $txn->invoice_number, $txn->payment_mode, $isReversal),
                 'payment_mode' => $isDebit ? null : (trim((string) $txn->payment_mode) ?: ($payment->payment_mode ?? null)),
                 'receipt_number' => $isDebit ? null : ($legacyReceipt !== '' ? $legacyReceipt : ($payment->receipt_number ?? null)),
                 'debit' => $debit,
                 'credit' => $credit,
-                'type' => $isDebit ? 'invoice' : 'payment',
+                'type' => $isReversal ? 'reversal' : ($isDebit ? 'invoice' : 'payment'),
                 'balance' => round($balance, 2),
                 'date_formatted' => $txn->date_time?->format('d-m-Y') ?? '-',
                 'debit_formatted' => $debit > 0 ? number_format($debit, 2) : '-',

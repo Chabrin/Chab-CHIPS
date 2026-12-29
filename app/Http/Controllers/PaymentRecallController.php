@@ -4,16 +4,19 @@ namespace App\Http\Controllers;
 
 use App\Exceptions\PaymentReversalException;
 use App\Http\Middleware\RequiresPermission;
+use App\Services\PaymentMoveService;
 use App\Services\PaymentRecallService;
 use App\Services\UnappliedPaymentService;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Recalling a payment from an invoice, and putting money that is free on a payment onto a chosen invoice.
+ * The page for one payment, where it is recalled from its invoices, allocated by hand or moved to another unit, and
+ * the allocation by hand of the Payment Allocations page.
  */
 class PaymentRecallController extends Controller implements HasMiddleware
 {
@@ -21,12 +24,15 @@ class PaymentRecallController extends Controller implements HasMiddleware
 
     private UnappliedPaymentService $unapplied;
 
+    private PaymentMoveService $moves;
+
     /**
-     * Inject the recall and the allocation by hand.
+     * Inject the recall, the allocation by hand and the move.
      */
-    public function __construct(PaymentRecallService $recalls, UnappliedPaymentService $unapplied) {
+    public function __construct(PaymentRecallService $recalls, UnappliedPaymentService $unapplied, PaymentMoveService $moves) {
         $this->recalls = $recalls;
         $this->unapplied = $unapplied;
+        $this->moves = $moves;
     }
 
     /**
@@ -34,23 +40,27 @@ class PaymentRecallController extends Controller implements HasMiddleware
      */
     public static function middleware(): array {
         return [
-            new Middleware(RequiresPermission::make(PaymentRecallService::PERMISSION), only: ['show', 'store']),
+            new Middleware(RequiresPermission::make(PaymentRecallService::PERMISSION), only: ['show', 'store', 'allocate']),
             new Middleware(RequiresPermission::make(['create_invoices', PaymentRecallService::PERMISSION]), only: ['payments', 'invoices', 'apply']),
         ];
     }
 
     /**
-     * The page reviewing the recall of a whole payment, or listing what was recalled once it is off every invoice.
+     * The page for one payment: recalling it while it is on invoices, allocating or moving what is free, and what has
+     * been done to it before.
      */
     public function show(int $payment) {
-        if ($preview = $this->recalls->previewPayment($payment)) {
-            return view('property.payments.recall', ['records' => null, 'preview' => $preview]);
-        }
+        $details = $this->moves->preview($payment);
+        abort_unless($details, 404, 'That payment does not exist.');
 
-        $records = $this->recalls->history($payment);
-        abort_if($records->isEmpty(), 404, 'That payment is not on any invoice.');
-
-        return view('property.payments.recall', ['records' => $records, 'preview' => null]);
+        return view('property.payments.recall', [
+            'payment' => $details,
+            'preview' => $this->recalls->previewPayment($payment),
+            'invoices' => $this->openInvoices($payment),
+            'recalls' => $this->recalls->history($payment),
+            'moves' => $this->moves->history($payment),
+            'mayMove' => !$details['on_invoices'] && $this->moves->installed(),
+        ]);
     }
 
     /**
@@ -70,6 +80,25 @@ class PaymentRecallController extends Controller implements HasMiddleware
         }
 
         return redirect()->route('tenant.payments.recall', $payment)->with('success', 'Payment recalled. Reference ' . $records->pluck('reference')->implode(', ') . '.');
+    }
+
+    /**
+     * Put what is free on the payment onto a chosen invoice, from the payment page.
+     */
+    public function allocate(Request $request, int $payment) {
+        $data = $request->validate(['invoice_id' => 'required|integer']);
+
+        try {
+            $amount = $this->unapplied->apply($payment, (int) $data['invoice_id']);
+        } catch (PaymentReversalException $e) {
+            return back()->with('error', $e->getMessage());
+        } catch (\Exception $e) {
+            Log::error('Allocation by hand failed', ['payment_id' => $payment, 'invoice_id' => $data['invoice_id'], 'error' => $e->getMessage()]);
+
+            return back()->with('error', 'The payment could not be allocated. Nothing was changed.');
+        }
+
+        return redirect()->route('tenant.payments.recall', $payment)->with('success', 'KES ' . number_format($amount, 2) . ' allocated to the invoice.');
     }
 
     /**
@@ -107,5 +136,16 @@ class PaymentRecallController extends Controller implements HasMiddleware
         }
 
         return response()->json(['message' => 'KES ' . number_format($amount, 2) . ' allocated to the invoice.']);
+    }
+
+    /**
+     * The invoices the payment's free money can go on by hand, or null when it has none to put anywhere.
+     */
+    private function openInvoices(int $payment): ?Collection {
+        try {
+            return $this->unapplied->invoices($payment);
+        } catch (PaymentReversalException) {
+            return null;
+        }
     }
 }

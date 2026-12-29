@@ -1295,7 +1295,7 @@ Route::middleware('throttle:5,1')->group(function () {
     Route::get('/tenant/payments/{encryptedId}/details', [App\Http\Controllers\TenantPaymentsController::class, 'showPaymentDetails'])->name('tenant.payments.details');
     Route::get('/tenant/payments/recall/{payment}', [App\Http\Controllers\PaymentRecallController::class, 'show'])->name('tenant.payments.recall')->whereNumber('payment');
     Route::post('/tenant/payments/recall/{payment}', [App\Http\Controllers\PaymentRecallController::class, 'store'])->name('tenant.payments.recall.store')->whereNumber('payment');
-    Route::get('/tenant/payments/move/{payment}', [App\Http\Controllers\PaymentMoveController::class, 'show'])->name('tenant.payments.move')->whereNumber('payment');
+    Route::post('/tenant/payments/recall/{payment}/allocate', [App\Http\Controllers\PaymentRecallController::class, 'allocate'])->name('tenant.payments.recall.allocate')->whereNumber('payment');
     Route::post('/tenant/payments/move/{payment}', [App\Http\Controllers\PaymentMoveController::class, 'store'])->name('tenant.payments.move.store')->whereNumber('payment');
     Route::get('/ajax/tenant/payments/move/clients', [App\Http\Controllers\PaymentMoveController::class, 'clients'])->name('ajax.tenant.payments.move.clients');
     Route::get('/ajax/tenant/payments/move/properties', [App\Http\Controllers\PaymentMoveController::class, 'properties'])->name('ajax.tenant.payments.move.properties');

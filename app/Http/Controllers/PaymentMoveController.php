@@ -14,8 +14,8 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Moving a payment that was paid in to the wrong unit. The landlord, property and unit lookups are the ones used to match
- * a bank statement line by hand.
+ * Moving a payment that was paid in to the wrong unit, from the payment page. The landlord, property and unit lookups are
+ * the ones used to match a bank statement line by hand.
  */
 class PaymentMoveController extends Controller implements HasMiddleware
 {
@@ -39,17 +39,6 @@ class PaymentMoveController extends Controller implements HasMiddleware
     }
 
     /**
-     * The page for moving one payment, with the moves already made of it.
-     */
-    public function show(int $payment) {
-        abort_unless($this->moves->installed(), 404);
-        $preview = $this->moves->preview($payment);
-        abort_unless($preview, 404, 'That payment does not exist.');
-
-        return view('property.payments.move', ['preview' => $preview, 'history' => $this->moves->history($payment)]);
-    }
-
-    /**
      * Move the payment to the chosen unit and tenant.
      */
     public function store(Request $request, int $payment) {
@@ -70,7 +59,7 @@ class PaymentMoveController extends Controller implements HasMiddleware
 
         $message = 'Payment moved to ' . $move->to_unit . '. Reference ' . $move->reference . '. KES ' . number_format($move->allocated, 2) . ' put on invoices, KES ' . number_format($move->amount - $move->allocated, 2) . ' free.';
 
-        return redirect()->route('tenant.payments.move', $payment)->with('success', $message);
+        return redirect()->route('tenant.payments.recall', $payment)->with('success', $message);
     }
 
     /**
