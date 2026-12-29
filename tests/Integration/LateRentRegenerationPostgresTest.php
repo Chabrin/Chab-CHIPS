@@ -216,4 +216,81 @@ class LateRentRegenerationPostgresTest extends TestCase
         $this->assertSame(0, DB::table('cb_returns_clients')->where('invoice_id', self::JAN)->where('return_period', 202702)->count());
         $this->assertSame(10000.0, (float) $this->line(self::FEB, '202702')->net_amount);
     }
+
+    /**
+     * The invoice the 85% rule looks at is the month before, whatever its due date: December due late in January still
+     * counts, and January due before the month starts is not its own previous month.
+     */
+    public function test_the_previous_month_is_the_month_billed_not_the_due_date(): void
+    {
+        $this->seedRent();
+        DB::table('sys_pm_debtors_invoices')->where('id', self::DEC)->update(['date_due' => '2027-01-10']);
+        $this->generate('202701');
+        $this->assertSame(0.0, $this->paidOut(self::JAN), 'December is unpaid, though it was due after January began');
+
+        $this->pay(self::DEC, 10000);
+        DB::table('sys_pm_debtors_invoices')->where('id', self::JAN)->update(['date_due' => '2026-12-28']);
+        $this->generate('202701');
+        $this->assertSame(10000.0, $this->paidOut(self::JAN), 'December is cleared; January itself, due in December, is not looked at');
+    }
+
+    public function test_a_month_billed_at_nothing_is_passed_over(): void
+    {
+        $this->seedRent();
+        DB::table('sys_pm_debtors_invoices')->where('id', self::DEC)->update(['total_amount' => 0, 'current_balance' => 0, 'current_status_id' => 9]);
+        $this->generate('202701');
+        $this->assertSame(10000.0, $this->paidOut(self::JAN), 'November, the last month charged, is paid');
+
+        DB::table('sys_pm_debtors_invoices')->where('id', self::NOV)->update(['current_balance' => 10000, 'current_status_id' => 1]);
+        $this->generate('202701');
+        $this->assertSame(0.0, $this->paidOut(self::JAN), 'November, the last month charged, is unpaid');
+    }
+
+    public function test_just_under_85_percent_is_not_rounded_up(): void
+    {
+        $this->seedRent();
+        $this->pay(self::DEC, 8499.60);
+        $this->generate('202701');
+        $january = $this->line(self::JAN, '202701');
+        $this->assertSame(0.0, (float) $january->net_amount);
+        $this->assertSame('84.99', $january->pay_percentage);
+
+        $this->pay(self::DEC, 0.40);
+        $this->generate('202701');
+        $january = $this->line(self::JAN, '202701');
+        $this->assertSame(10000.0, (float) $january->net_amount);
+        $this->assertSame(85.0, (float) $january->pay_percentage);
+    }
+
+    /**
+     * December's rent raised only after December's return was approved is on no return, so the next one takes it, once.
+     */
+    public function test_rent_that_missed_its_approved_return_goes_on_the_next_one_once(): void
+    {
+        $this->seedRent();
+        $this->pay(self::DEC, 10000);
+        $this->generate('202701');
+        $this->assertSame(0.0, $this->paidOut(self::DEC), 'December has no approved return: its own return is made instead');
+
+        DB::table('cb_returns_summary')->insert(['return_code' => 'R1202612LAN-OLDP2', 'property_code' => 'P2', 'return_period' => '202612',
+            'return_type' => 'MAINRETURN', 'approved_status' => 1, 'paid_status' => 0]);
+        $this->generate('202701');
+        $december = $this->line(self::DEC, '202701');
+        $this->assertSame(['RENT ARREARS', 10000.0, 1000.0], [$december->entry_type, (float) $december->net_amount, (float) $december->commission_amount]);
+
+        $this->generate('202702');
+        $this->assertSame(10000.0, $this->paidOut(self::DEC));
+    }
+
+    public function test_rent_already_returned_under_another_invoice_is_not_sent_again(): void
+    {
+        $this->seedRent();
+        $this->pay(self::DEC, 10000);
+        DB::table('cb_returns_summary')->insert(['return_code' => 'R1202612LAN-OLDP2', 'property_code' => 'P2', 'return_period' => '202612',
+            'return_type' => 'MAINRETURN', 'approved_status' => 1, 'paid_status' => 1]);
+        DB::table('cb_returns_clients')->insert(['invoice_id' => 99, 'return_code' => 'R1202612LAN-OLDP2', 'property_id' => 2, 'client_id' => 1, 'unit_id' => 2,
+            'tenant_id' => 10, 'return_period' => 202612, 'dr_cr' => 'CR', 'entry_type' => 'RENT CURRENT', 'entry_description' => 'RENT', 'net_amount' => 10000]);
+        $this->generate('202701');
+        $this->assertSame(0.0, $this->paidOut(self::DEC));
+    }
 }

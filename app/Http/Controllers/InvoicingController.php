@@ -1566,13 +1566,11 @@ class InvoicingController extends Controller
                         ' in Unit Change Approvals before generating this month. Check the effective date and scheduler.'],422);
                 }
                 // A legacy unit code alone is insufficient evidence of a rent-free occupancy.
-                $unitBilling = " AND NOT EXISTS (SELECT 1 FROM unit_changes uc WHERE uc.unit_id = src.unit_id
-                    AND uc.kind = 'status' AND uc.state = 'completed'
-                    AND uc.effective_on <= DATE '{$billingDateFormatted}'
-                    AND CAST(uc.details->>'type' AS integer) IN (2,3)
-                    AND NOT EXISTS (SELECT 1 FROM unit_changes newer WHERE newer.kind = 'status' AND newer.state = 'completed'
-                      AND newer.unit_id = uc.unit_id AND newer.id > uc.id AND newer.effective_on <= DATE '{$billingDateFormatted}'))";
+                $unitBilling = ' AND ' . \App\Services\InvoiceBillingService::unitPaysRentSql('src.unit_id', $billingDateFormatted);
             }
+
+            // A lease that has not started yet is not billed
+            $started = \App\Services\InvoiceBillingService::leaseStartedSql('l', $billingDateFormatted);
 
             // PostgreSQL invoice generation query
             $sql = "
@@ -1750,6 +1748,7 @@ class InvoicingController extends Controller
                         i.billing_code = '0024'
                         AND l.lease_status = 'Active'
                         AND (l.current_status_id IS NULL OR l.current_status_id <> {$rejectedLease})
+                        AND {$started}
                         AND u.rent_amount > 0
 
                     UNION ALL
@@ -1783,6 +1782,7 @@ class InvoicingController extends Controller
                         i.billing_code = '2001'
                         AND l.lease_status = 'Active'
                         AND (l.current_status_id IS NULL OR l.current_status_id <> {$rejectedLease})
+                        AND {$started}
                         AND (
                             (l.service_charges_amount IS NOT NULL AND l.service_charges_amount > 0)
                             OR (

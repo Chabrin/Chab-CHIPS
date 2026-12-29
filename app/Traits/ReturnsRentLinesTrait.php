@@ -25,8 +25,9 @@ use Illuminate\Support\Facades\Log;
  * for rent of an earlier month it is a RENT ARREARS line, paid as collected with commission and VAT at the SLA rate on
  * the amount, except that once the tenant has paid 85% or more of that month's rent the whole month is paid (the rest
  * is not paid again when it comes in). This applies only to invoices raised in this app (created_by is
- * set) that already appeared in an earlier return, or explicitly marked historical rent created after its billing
- * month (including a property newly acquired after that month). The migrated legacy invoices have no created_by: the old system
+ * set) that already appeared in an earlier return, rent that is on no return although its month's main return is
+ * already approved (it was raised or restored too late for it), or explicitly marked historical rent created after its
+ * billing month (including a property newly acquired after that month). The migrated legacy invoices have no created_by: the old system
  * returned their late money in lines that do not point back at the invoice (79% of the legacy invoices that look
  * unreturned have such a RENT ARREARS line for the same tenant, unit and month), so paying them again would double pay.
  *
@@ -49,6 +50,21 @@ trait ReturnsRentLinesTrait
         if (!\Illuminate\Support\Facades\Schema::hasColumn('sys_pm_debtors_invoices', 'is_arrear_id')) return 'FALSE';
         return "({$isRent} AND i.created_by IS NOT NULL AND COALESCE(i.is_arrear_id::text, '') = 'Yes'
             AND COALESCE(i.returns_period::date < date_trunc('month', i.date_time::timestamp)::date, FALSE))";
+    }
+
+    /**
+     * Rent on no return although its month's main return is approved or paid, so no run of that month can take it. Not
+     * when the landlord was already sent rent for that unit and month: a second invoice for the same rent must not pay twice.
+     */
+    private function missedApprovedReturnSql(string $isRent): string
+    {
+        $invoiceMonth = "TO_CHAR(i.returns_period::date, 'YYYYMM')";
+
+        return "({$isRent} AND prev.lines = 0
+            AND EXISTS (SELECT 1 FROM cb_returns_summary ms WHERE ms.property_code = p.reference_number
+                AND ms.return_period::text = {$invoiceMonth} AND ms.return_code LIKE 'R1%' AND (ms.approved_status = 1 OR ms.paid_status = 1))
+            AND NOT EXISTS (SELECT 1 FROM cb_returns_clients ml WHERE ml.unit_id = i.unit_id AND ml.tenant_id = i.tenant_id
+                AND ml.return_period::text = {$invoiceMonth} AND ml.dr_cr = 'CR' AND UPPER(TRIM(COALESCE(ml.entry_description, ''))) = 'RENT'))";
     }
 
     /** A later receipt must not leak into an earlier return when processing a historical invoice. */
@@ -143,7 +159,8 @@ trait ReturnsRentLinesTrait
         // in this app, already appeared in an earlier return and have been paid further since. A mini return takes only
         // that late money, from the return month and before. An unlinked old invoice is left alone unless staff
         // explicitly created it as historical rent; an imported legacy invoice must never be swept twice.
-        $sweep = ($isMini ? "i.returns_period::date <= {$month}" : "i.returns_period::date < {$month}") . " AND i.created_by IS NOT NULL AND (prev.lines > 0 OR {$historicalRent}) AND (NOT {$historicalRent} OR {$createdByMonthEnd}) AND {$payable} > 0";
+        $missedRent = $this->missedApprovedReturnSql($isRent);
+        $sweep = ($isMini ? "i.returns_period::date <= {$month}" : "i.returns_period::date < {$month}") . " AND i.created_by IS NOT NULL AND (prev.lines > 0 OR {$historicalRent} OR {$missedRent}) AND (NOT {$historicalRent} OR {$createdByMonthEnd}) AND {$payable} > 0";
         // Managed water may become fully payable several months later, even with no earlier return line.
         $waterSweep = "({$managedWater} AND " . ($isMini ? "i.returns_period::date <= {$month}" : "i.returns_period::date < {$month}") . " AND {$payable} > 0)";
         $sweep = "(({$sweep}) OR {$waterSweep})";

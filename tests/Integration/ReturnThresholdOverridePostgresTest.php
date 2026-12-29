@@ -111,7 +111,7 @@ class ReturnThresholdOverridePostgresTest extends TestCase
                 'pay_percentage' => $pct, 'amount_payable_landlord' => 9000, 'net_amount' => $status === 0 ? 0 : 9000,
                 'commission_amount' => $status === 0 ? 0 : 900, 'vat_amount' => $status === 0 ? 0 : 144]);
             DB::table('sys_pm_debtors_invoices')->insert(['id' => $invoice, 'tenant_id' => $tenant, 'created_by' => $creator, 'total_amount' => 10000,
-                'current_balance' => 0, 'current_status_id' => 9, 'debtor_type_id' => '2', 'item_type_id' => 10, 'date_due' => '2026-11-05']);
+                'current_balance' => 0, 'current_status_id' => 9, 'debtor_type_id' => '2', 'item_type_id' => 10, 'date_due' => '2026-11-05', 'returns_period' => '2026-11-01']);
         }
     }
 
@@ -325,7 +325,7 @@ class ReturnThresholdOverridePostgresTest extends TestCase
         // Tenant 1 paid 76% of last month's rent invoice, tenant 2 paid all of it
         foreach ([[601, 1, 2400, 8], [602, 2, 0, 9]] as [$id, $tenant, $balance, $status]) {
             DB::table('sys_pm_debtors_invoices')->insert(['id' => $id, 'tenant_id' => $tenant, 'created_by' => 9, 'total_amount' => 10000, 'current_balance' => $balance,
-                'current_status_id' => $status, 'debtor_type_id' => '2', 'item_type_id' => 10, 'date_due' => '2026-10-05']);
+                'current_status_id' => $status, 'debtor_type_id' => '2', 'item_type_id' => 10, 'date_due' => '2026-10-05', 'returns_period' => '2026-10-01']);
         }
         DB::table('cb_returns_clients')->whereIn('id', [3, 4])->delete();
         $generate = new class {

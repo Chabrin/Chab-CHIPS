@@ -46,6 +46,42 @@ class InvoiceBillingService
     }
 
     /**
+     * SQL that keeps a lease out of the months before it starts. A tenant already billed rent for an earlier month is
+     * kept whatever the start date says: the date is moved when a continuing tenancy is renewed or corrected. A deposit
+     * billed ahead of the move-in, or a cancelled rent invoice, is not such a sign.
+     *
+     * @param string $lease the lease table alias
+     * @param string $month any date in the month being billed
+     */
+    public static function leaseStartedSql(string $lease, string $month): string {
+        $first = self::firstOfMonth($month);
+        $next = date('Y-m-d', strtotime($first . ' +1 month'));
+
+        return "({$lease}.date_start IS NULL OR {$lease}.date_start < '{$next}' OR EXISTS (SELECT 1 FROM sys_pm_debtors_invoices billed
+            WHERE billed.lease_id = {$lease}.id AND billed.tenant_id = {$lease}.tenant_id AND billed.debtor_type_id = '2'
+              AND billed.returns_period < '{$first}' AND billed.current_status_id IN (" . self::RETURNABLE_STATUSES . ")
+              AND (billed.item_type_id IN (SELECT id FROM sys_set_invoiceable_items WHERE billing_code = '" . self::RENT_CODE . "')
+                OR (billed.item_type_id IS NULL AND (billed.return_type_id = 'RENT' OR UPPER(billed.narration) LIKE 'RENT FOR %')))))";
+    }
+
+    /**
+     * SQL that leaves out a unit whose completed status change made it rent free (caretaker and the like) by that month.
+     * Only call it when unit changes are installed.
+     *
+     * @param string $unit the unit id column
+     * @param string $month any date in the month being billed
+     */
+    public static function unitPaysRentSql(string $unit, string $month): string {
+        $date = self::firstOfMonth($month);
+
+        return "NOT EXISTS (SELECT 1 FROM unit_changes uc WHERE uc.unit_id = {$unit}
+            AND uc.kind = 'status' AND uc.state = 'completed' AND uc.effective_on <= '{$date}'
+            AND CAST(uc.details->>'type' AS integer) IN (2,3)
+            AND NOT EXISTS (SELECT 1 FROM unit_changes newer WHERE newer.kind = 'status' AND newer.state = 'completed'
+                AND newer.unit_id = uc.unit_id AND newer.id > uc.id AND newer.effective_on <= '{$date}'))";
+    }
+
+    /**
      * SQL for the name of an invoice's item. Invoices raised by this app point at the item through item_type_id;
      * migrated legacy invoices name it in return_type_id or, when that is blank, before " FOR " in the narration.
      *

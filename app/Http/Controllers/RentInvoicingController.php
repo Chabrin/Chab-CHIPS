@@ -81,6 +81,9 @@ class RentInvoicingController extends Controller
                 ->where('sys_pm_lease_agreements.property_id', $property->id)
                 ->billable()
                 ->where('sys_pm_units.rent_amount', '>', 0)
+                // Who is billed is the same as in the monthly run: not before the lease starts, not a rent-free unit
+                ->whereRaw(\App\Services\InvoiceBillingService::leaseStartedSql('sys_pm_lease_agreements', $returnsPeriod))
+                ->when(\App\Models\UnitChange::installed(), fn ($q) => $q->whereRaw(\App\Services\InvoiceBillingService::unitPaysRentSql('sys_pm_lease_agreements.unit_id', $returnsPeriod)))
                 ->select('sys_pm_lease_agreements.*', 'sys_pm_units.rent_amount as unit_rent_amount', 'sys_pm_units.unit_code as unit_code_col');
 
             if ($validated['scope'] === 'selected') {

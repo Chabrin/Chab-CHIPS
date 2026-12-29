@@ -9,7 +9,9 @@ use Illuminate\Support\Facades\Log;
  * Handles updating pay percentage and payable status for rent lines.
  * 
  * The 85% threshold logic:
- * - If tenant paid >= 85% of their latest earlier rent invoice (open, partly paid or cleared), they are payable (status 1)
+ * - "Earlier" is by the month billed (not the due date), and an invoice that charged nothing is passed over
+ * - If tenant paid >= 85% of their latest earlier rent invoice (open, partly paid or cleared), they are payable (status 1);
+ *   the figure is not rounded up, so 84.995% is below
  * - If no previous invoice exists (new tenant), they are payable (status 2)
  * - If previous invoice paid < 85%, they are NOT payable (status 0) and net_amount = 0
  */
@@ -42,6 +44,10 @@ trait ReturnsPayThresholdTrait
         $rentItemId = "(SELECT id FROM sys_set_invoiceable_items WHERE billing_code = '0024')";
         $rentOlder = \App\Services\InvoiceBillingService::sameItemCondition('older', $rentItemId, "'RENT'");
         $rentPrev = \App\Services\InvoiceBillingService::sameItemCondition('pi2', $rentItemId, "'RENT'");
+        $paid = "(pi.total_amount - pi.current_balance)";
+        $enough = "{$paid} >= pi.total_amount * 0.85";
+        // Shown as 84.99 at most when short of 85%, so the figure on a withheld line never reads 85
+        $percent = "CASE WHEN {$enough} THEN ROUND({$paid} / pi.total_amount * 100, 2) WHEN NOT ({$enough}) THEN LEAST(ROUND({$paid} / pi.total_amount * 100, 2), 84.99) END";
 
         $bindings = [
             $monthStart,
@@ -96,13 +102,14 @@ trait ReturnsPayThresholdTrait
                             CASE
                                 WHEN pi.total_amount > 0 AND pi.current_balance <= 0 THEN 100.00
                                 WHEN pi.total_amount > 0 AND pi.current_balance >= pi.total_amount THEN 0.00
-                                WHEN pi.total_amount > 0 THEN ROUND(((pi.total_amount - pi.current_balance) / pi.total_amount) * 100, 2)
+                                WHEN pi.total_amount > 0 THEN {$percent}
                                 ELSE 0.00
                             END
                         WHEN NOT EXISTS (
                             SELECT 1 FROM sys_pm_debtors_invoices older
                             WHERE older.tenant_id = rc2.tenant_id
-                              AND older.date_due < ?::date
+                              AND older.returns_period::date < ?::date
+                              AND older.total_amount > 0
                               AND older.current_status_id IN ({$liveStatuses})
                               AND older.debtor_type_id = '2'
                               AND {$rentOlder}
@@ -114,13 +121,14 @@ trait ReturnsPayThresholdTrait
                             CASE
                                 WHEN pi.total_amount > 0 AND pi.current_balance <= 0 THEN '100'
                                 WHEN pi.total_amount > 0 AND pi.current_balance >= pi.total_amount THEN '0'
-                                WHEN pi.total_amount > 0 THEN ROUND(((pi.total_amount - pi.current_balance) / pi.total_amount) * 100, 2)::text
+                                WHEN pi.total_amount > 0 THEN ({$percent})::text
                                 ELSE '0'
                             END
                         WHEN NOT EXISTS (
                             SELECT 1 FROM sys_pm_debtors_invoices older
                             WHERE older.tenant_id = rc2.tenant_id
-                              AND older.date_due < ?::date
+                              AND older.returns_period::date < ?::date
+                              AND older.total_amount > 0
                               AND older.current_status_id IN ({$liveStatuses})
                               AND older.debtor_type_id = '2'
                               AND {$rentOlder}
@@ -133,12 +141,13 @@ trait ReturnsPayThresholdTrait
                         {$overridePay}
                         WHEN pi.id IS NOT NULL AND (
                             (pi.total_amount > 0 AND pi.current_balance <= 0)
-                            OR (pi.total_amount > 0 AND ROUND(((pi.total_amount - pi.current_balance) / pi.total_amount) * 100, 2) >= 85)
+                            OR (pi.total_amount > 0 AND {$enough})
                         ) THEN 1
                         WHEN pi.id IS NULL AND NOT EXISTS (
                             SELECT 1 FROM sys_pm_debtors_invoices older
                             WHERE older.tenant_id = rc2.tenant_id
-                              AND older.date_due < ?::date
+                              AND older.returns_period::date < ?::date
+                              AND older.total_amount > 0
                               AND older.current_status_id IN ({$liveStatuses})
                               AND older.debtor_type_id = '2'
                               AND {$rentOlder}
@@ -150,11 +159,12 @@ trait ReturnsPayThresholdTrait
                     SELECT pi2.id, pi2.current_balance, pi2.total_amount
                     FROM sys_pm_debtors_invoices pi2
                     WHERE pi2.tenant_id = rc2.tenant_id
-                      AND pi2.date_due < ?::date
+                      AND pi2.returns_period::date < ?::date
+                      AND pi2.total_amount > 0
                       AND pi2.current_status_id IN ({$liveStatuses})
                       AND pi2.debtor_type_id = '2'
                       AND {$rentPrev}
-                    ORDER BY pi2.date_due DESC, pi2.id DESC LIMIT 1
+                    ORDER BY pi2.returns_period::date DESC, pi2.date_due DESC, pi2.id DESC LIMIT 1
                 ) pi ON true
                 {$overrideJoin}
                 WHERE rc2.return_period = ?
