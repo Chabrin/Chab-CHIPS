@@ -54,7 +54,7 @@
                     <div class="invalid-feedback">{{ $message }}</div>
                 @enderror
                 <button type="submit" class="btn btn-danger mt-3">Confirm recall</button>
-                <p class="text-muted small mt-2 mb-0">To move this payment to another unit, recall it first.</p>
+                <p class="text-muted small mt-2 mb-0">To move this payment to another unit, recall it first, then move it on Payment Allocations.</p>
             </form>
         @endif
     </div>

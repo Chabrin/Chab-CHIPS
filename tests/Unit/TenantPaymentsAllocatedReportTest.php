@@ -121,8 +121,8 @@ class TenantPaymentsAllocatedReportTest extends TestCase
         });
     }
 
-    /** Which button each row carries to the payment page. */
-    public function test_a_free_payment_opens_the_payment_page_and_a_recallable_one_offers_recall(): void {
+    /** Which button each row carries to the payment page. Allocating and moving are not offered here. */
+    public function test_a_row_offers_recall_or_the_record_of_an_earlier_one(): void {
         DB::table('sys_pm_tenants_payments')->where('id', 2)->update(['property_id' => 1]);
         DB::table('sys_pm_tenants_payments_invoices')->where('payment_id', 2)->delete();
         // A global role, so the signed in user sees every property
@@ -139,10 +139,8 @@ class TenantPaymentsAllocatedReportTest extends TestCase
         $recalls->shouldReceive('refusals')->andReturn([]);
         $recalls->shouldReceive('recalledPayments')->andReturn(collect([2]));
         $moves = Mockery::mock(PaymentMoveService::class);
-        $moves->shouldReceive('installed')->andReturn(true);
         $moves->shouldReceive('movedPayments')->andReturn(collect());
-        // Only the payment with nothing on an invoice is asked about
-        $moves->shouldReceive('refusals')->once()->with(2)->andReturn([]);
+        $moves->shouldNotReceive('refusals');
         $this->app->instance(PaymentRecallService::class, $recalls);
         $this->app->instance(PaymentMoveService::class, $moves);
 
@@ -151,20 +149,8 @@ class TenantPaymentsAllocatedReportTest extends TestCase
 
         // Every button leads to the one payment page; a row offered a recall needs no second one
         $this->assertSame([null, route('tenant.payments.recall', 1), null], array_column($payments, 'recall_url'));
-        $this->assertSame([null, null, route('tenant.payments.recall', 2)], array_column($payments, 'open_url'));
-        $this->assertSame([null, null, 'Allocate or move'], array_column($payments, 'open_label'));
-    }
-
-    /** A row that cannot be recalled still opens the page when there is free money or a past recall or move to see. */
-    public function test_the_button_on_a_row_that_cannot_be_recalled(): void {
-        $label = new \ReflectionMethod(TenantPaymentsController::class, 'openLabel');
-        $controller = app(TenantPaymentsController::class);
-
-        $this->assertSame('Allocate or move', $label->invoke($controller, 500.0, [], false));
-        $this->assertSame('Allocate', $label->invoke($controller, 500.0, ['A wrong code claim is open.'], false));
-        $this->assertSame('Allocate', $label->invoke($controller, 500.0, null, false));
-        $this->assertSame('History', $label->invoke($controller, 0.0, null, true));
-        $this->assertNull($label->invoke($controller, 0.0, null, false));
+        $this->assertSame([null, null, route('tenant.payments.recall', 2)], array_column($payments, 'history_url'));
+        $this->assertArrayNotHasKey('open_label', $payments[0]);
     }
 
     /** With no property chosen the page lists the latest payments of the properties the user may see, and names each. */

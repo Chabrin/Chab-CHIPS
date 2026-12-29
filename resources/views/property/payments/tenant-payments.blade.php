@@ -213,10 +213,10 @@
                     searchable: false,
                     render: (url, type, row) => {
                         const link = (href, label, style) => $('<a class="btn btn-sm me-1"></a>').addClass(style).attr('href', href).text(label).prop('outerHTML');
-                        const note = row.recall_note || row.move_note;
+                        const note = row.recall_note;
 
                         return (url ? link(url, 'Recall', 'btn-outline-danger') : '')
-                            + (row.open_url ? link(row.open_url, row.open_label, 'btn-outline-primary') : '')
+                            + (row.history_url ? link(row.history_url, 'History', 'btn-outline-primary') : '')
                             + (note ? $('<span class="small text-muted d-inline-block" style="min-width:10rem;max-width:14rem;white-space:normal;">').text(note).prop('outerHTML') : '');
                     }
                 }

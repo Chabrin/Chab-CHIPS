@@ -602,28 +602,23 @@ class TenantPaymentsController extends Controller
             $propertyNames = DB::table('sys_pm_properties')->whereIn('id', $payments->pluck('property_id')->filter()->unique()->values()->all())->pluck('property_name', 'id');
             // Only a bank statement payment that is on invoices can be recalled: the link, or else why not
             $mayRecall = (bool) Auth::user()?->isAbleTo(PaymentRecallService::PERMISSION);
-            // A payment on no invoice can be moved to another unit, by the same people
-            $mayMove = $mayRecall && $this->moveService->installed();
             // Payments already recalled or moved keep a way to the record of it
             $ids = $payments->pluck('bank_payment_id')->filter()->map(fn ($id) => (int) $id)->unique()->values()->all();
             $withHistory = $mayRecall ? $this->moveService->movedPayments($ids)->merge($this->recallService->recalledPayments($ids)) : collect();
 
             return response()->json([
                 'success' => true,
-                'payments' => $payments->map(function ($p) use ($mayRecall, $mayMove, $withHistory, $propertyNames) {
+                'payments' => $payments->map(function ($p) use ($mayRecall, $withHistory, $propertyNames) {
                     $refusals = $mayRecall && $p->bank_payment_id && $p->amount > 0 ? $this->recallService->refusals((int) $p->bank_payment_id) : null;
-                    $moveRefusals = $mayMove && $p->bank_payment_id && $p->amount == 0 ? $this->moveService->refusals((int) $p->bank_payment_id) : null;
-                    // A row that cannot be recalled still opens the payment page when there is something to do or see there
-                    $openLabel = $mayRecall && $p->bank_payment_id && $refusals !== [] ? $this->openLabel((float) $p->free, $moveRefusals, $withHistory->contains((int) $p->bank_payment_id)) : null;
+                    // A row that cannot be recalled still opens the record of an earlier recall or move
+                    $hasHistory = $refusals !== [] && $p->bank_payment_id && $withHistory->contains((int) $p->bank_payment_id);
 
                     return [
                         'id' => $p->id,
                         'invoice_ref' => $p->invoice_ref ?? '-',
                         'recall_url' => $refusals === [] ? route('tenant.payments.recall', $p->bank_payment_id) : null,
                         'recall_note' => $refusals[0] ?? null,
-                        'open_url' => $openLabel ? route('tenant.payments.recall', $p->bank_payment_id) : null,
-                        'open_label' => $openLabel,
-                        'move_note' => $moveRefusals[0] ?? null,
+                        'history_url' => $hasHistory ? route('tenant.payments.recall', $p->bank_payment_id) : null,
                         'free' => $p->bank_payment_id ? number_format($p->free, 2) : '-',
                         'free_raw' => $p->free ?? 0,
                         'property_amount_raw' => $p->property_amount ?? $p->amount,
@@ -653,21 +648,6 @@ class TenantPaymentsController extends Controller
             Log::error('Error searching allocated payments: ' . $e->getMessage());
             return response()->json(['success' => false, 'message' => 'Failed to search payments'], 500);
         }
-    }
-
-    /**
-     * What the button to the payment page says on a row that is not offered a recall: free money to allocate or move, or
-     * the record of an earlier recall or move. Null when there is neither.
-     */
-    private function openLabel(float $free, ?array $moveRefusals, bool $hasHistory): ?string {
-        if ($moveRefusals === []) {
-            return 'Allocate or move';
-        }
-        if ($free > 0) {
-            return 'Allocate';
-        }
-
-        return $hasHistory ? 'History' : null;
     }
 
     /**

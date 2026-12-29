@@ -82,7 +82,8 @@
                 <div class="card" id="unapplied-card">
                     <div class="card-header"><h5 class="mb-0">Allocate by hand</h5></div>
                     <div class="card-body">
-                        <p>Payments that still have money on them. Choose one to put it on an invoice of your choice.</p>
+                        <p>Payments that still have money on them. Choose one to put it on an invoice of your choice.
+                            @permission('recall_tenant_payments') A payment that is on no invoice can also be moved to another unit. @endpermission</p>
                         <div class="table-responsive">
                             <table class="display w-100" id="unapplied-table">
                                 <thead>
@@ -125,6 +126,10 @@
                         </div>
                     </div>
                 </div>
+
+                @permission('recall_tenant_payments')
+                    @include('property.payments.partials.move')
+                @endpermission
                 @endpermission
             </div>
         </div>
@@ -134,6 +139,9 @@
 
 @section('scripts')
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+@permission('recall_tenant_payments')
+    @include('property.payments.partials.move-script')
+@endpermission
 @permission('create_invoices|recall_tenant_payments')
 <script>
     $(function() {
@@ -144,7 +152,10 @@
         const amount = (value, type) => type === 'display' ? money(value) : Number(value);
         const day = value => (value || '').slice(0, 10);
         const problem = xhr => (xhr.responseJSON && xhr.responseJSON.message) || 'Something went wrong. Please try again.';
-        // The recall page links here with the payment it has just freed
+        const mayMove = @permission('recall_tenant_payments') true @else false @endpermission;
+        // Only the answer for the payment chosen last is shown, so the move form can never be for another one
+        let asked = 0;
+        // The payment page links here with the payment it has just freed, and a refused move comes back to it
         let wanted = Number(new URLSearchParams(window.location.search).get('payment')) || null;
 
         const table = $('#unapplied-table').DataTable({
@@ -156,7 +167,13 @@
                 { data: 'unit', defaultContent: '', render: text },
                 { data: 'amount', className: 'text-end', render: amount },
                 { data: 'unallocated', className: 'text-end', render: amount },
-                { data: null, orderable: false, searchable: false, defaultContent: '<button type="button" class="btn btn-primary btn-sm choose-payment">Allocate</button>' }
+                {
+                    data: null,
+                    orderable: false,
+                    searchable: false,
+                    // Only a payment on no invoice can be moved
+                    render: (value, type, row) => '<button type="button" class="btn btn-primary btn-sm text-nowrap choose-payment">' + (mayMove && Number(row.unallocated) === Number(row.amount) ? 'Allocate or move' : 'Allocate') + '</button>'
+                }
             ],
             order: [[0, 'desc']],
             language: { emptyTable: 'Every payment is fully allocated.' }
@@ -180,9 +197,15 @@
 
         function showInvoices(payment) {
             const body = $('#invoices-body').empty();
+            const ticket = ++asked;
+            history.replaceState(null, '', window.location.pathname + '?payment=' + payment.id);
+            window.moveCard?.hide();
             $('#invoices-title').text('Allocate KES ' + money(payment.unallocated) + ' from ' + (payment.receipt_number || payment.reference) + ' (' + (payment.tenant || '') + ')');
 
             $.getJSON(baseUrl + '/' + payment.id + '/invoices').done(function(response) {
+                if (ticket !== asked) return;
+
+                body.empty();
                 response.invoices.forEach(function(invoice) {
                     const row = $('<tr>').appendTo(body);
                     cell(row, invoice.reference_number);
@@ -201,6 +224,7 @@
                     }
                 });
                 $('#invoices-empty').prop('hidden', response.invoices.length > 0);
+                window.moveCard?.show(payment, response.move);
                 $('#invoices-card').prop('hidden', false)[0].scrollIntoView({ behavior: 'smooth' });
             }).fail(xhr => toastr.error(problem(xhr)));
         }
@@ -214,6 +238,7 @@
                 .done(function(response) {
                     toastr.success(response.message);
                     $('#invoices-card').prop('hidden', true);
+                    window.moveCard?.hide();
                     loadPayments();
                 })
                 .fail(function(xhr) {

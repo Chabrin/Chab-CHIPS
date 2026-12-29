@@ -14,6 +14,9 @@ class UnappliedPaymentService
 {
     use PaymentAllocationTrait;
 
+    // Summed per payment through its index: only a few payments have money left, the allocation table has over a million rows
+    private const UNALLOCATED = 'p.amount - COALESCE((SELECT SUM(a.amount_allocated) FROM sys_pm_tenants_payments_invoices a WHERE a.payment_id = p.id), 0)';
+
     private PaymentAllocationService $allocation;
 
     /**
@@ -30,15 +33,20 @@ class UnappliedPaymentService
      * left out.
      */
     public function payments(): Collection {
-        // Summed per payment through its index: only a few payments have money left, the allocation table has over a million rows
-        $unallocated = 'p.amount - COALESCE((SELECT SUM(a.amount_allocated) FROM sys_pm_tenants_payments_invoices a WHERE a.payment_id = p.id), 0)';
-
-        return $this->unappliedQuery()
+        return $this->withMoneyLeftQuery()
             ->leftJoin('sys_pm_clients as c', 'c.id', '=', 'p.tenant_id')
             ->leftJoin('sys_pm_units as u', 'u.id', '=', 'p.unit_id')
-            ->whereRaw($unallocated . ' > 0')
             ->orderByDesc('p.payment_date')->orderByDesc('p.id')
-            ->get(['p.id', 'p.payment_date', 'p.receipt_number', 'p.reference', 'p.amount', 'c.names as tenant', 'u.unit_code as unit', DB::raw($unallocated . ' as unallocated')]);
+            ->get(['p.id', 'p.payment_date', 'p.receipt_number', 'p.reference', 'p.amount', 'c.names as tenant', 'u.unit_code as unit', DB::raw(self::UNALLOCATED . ' as unallocated')]);
+    }
+
+    /**
+     * Whether the payment is one of those, so there is something to do with it on the Payment Allocations page.
+     *
+     * @param int $paymentId
+     */
+    public function awaits(int $paymentId): bool {
+        return $this->withMoneyLeftQuery()->where('p.id', $paymentId)->exists();
     }
 
     /**
@@ -89,6 +97,13 @@ class UnappliedPaymentService
         }
 
         return (float) $result['result']['amount'];
+    }
+
+    /**
+     * The unallocated or partly allocated payments that really have money left.
+     */
+    private function withMoneyLeftQuery(): \Illuminate\Database\Query\Builder {
+        return $this->unappliedQuery()->whereRaw(self::UNALLOCATED . ' > 0');
     }
 
     /**

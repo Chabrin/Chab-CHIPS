@@ -73,8 +73,7 @@ class PaymentMoveService
     }
 
     /**
-     * What the payment page shows about a payment and whether it can be moved, or null when there is no such payment.
-     * Writes nothing.
+     * What the payment page shows about a payment, or null when there is no such payment. Writes nothing.
      *
      * @param int $paymentId
      */
@@ -95,7 +94,6 @@ class PaymentMoveService
             'property' => DB::table('sys_pm_properties')->where('id', $payment->property_id)->value('property_name'),
             'receipt_status' => $this->recalls->receiptStatus($payment),
             'on_invoices' => $this->onInvoices($paymentId),
-            'blockers' => $this->blockers($payment),
         ];
     }
 
@@ -126,7 +124,7 @@ class PaymentMoveService
                 throw new PaymentReversalException('That tenant is not on the unit you chose. Choose the tenant again.');
             }
             if ((int) $payment->lease_id === $leaseId) {
-                throw new PaymentReversalException('The payment is already with that unit and tenant. Use Allocate now to put it on an invoice.');
+                throw new PaymentReversalException('The payment is already with that unit and tenant. Put it on one of the invoices under Allocate by hand.');
             }
 
             $context = $this->payments->context($leaseId);
@@ -224,7 +222,7 @@ class PaymentMoveService
             $blockers[] = 'This is a recovery, such as Paid Owner, not money the tenant paid in. It cannot be moved.';
         }
         if ($this->onInvoices((int) $payment->id)) {
-            $blockers[] = 'This payment is on invoices. Recall it first.';
+            $blockers[] = 'This payment is on invoices. Recall it first, from Tenant Payments.';
         } elseif ($this->reversal->ledgerCredit((int) $payment->id, null, (int) $payment->tenant_id) != 0.0) {
             $blockers[] = 'The tenant ledger does not agree with this payment. Ask Accounts to reconcile it first.';
         }

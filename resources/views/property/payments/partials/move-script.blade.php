@@ -1,6 +1,8 @@
 <script>
     $(function() {
-        const amount = @json(number_format($payment['amount'], 2));
+        const moveUrl = '{{ url('/tenant/payments/move') }}';
+        let amount = '';
+        let shown = null;
         const urls = {
             client: '{{ route('ajax.tenant.payments.move.clients') }}',
             property: '{{ route('ajax.tenant.payments.move.properties') }}',
@@ -108,5 +110,35 @@
         $('#move-form').on('submit', function() {
             confirmButton.prop('disabled', true);
         });
+
+        // The page shows this form for whichever payment is chosen under Allocate by hand
+        window.moveCard = {
+            hide: () => $('#move-card').prop('hidden', true),
+            show: (payment, move) => {
+                if (!move) return;
+
+                if (shown !== payment.id) {
+                    // The reason typed, and why a move was refused, belong to the payment they were about
+                    if (shown !== null) {
+                        $('#move-reason').val('');
+                        $('#move-errors').remove();
+                    }
+                    shown = payment.id;
+                    picked.client = picked.property = picked.lease = null;
+                    ended.prop('checked', false);
+                    reset(client, false);
+                    reset(property, true);
+                    reset(lease, true);
+                }
+
+                amount = Number(payment.amount).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                $('#move-title').text('Move KES ' + amount + ' to another unit');
+                $('#move-refusals').empty().append(move.refusals.map(reason => $('<li>').text(reason)));
+                $('#move-refused').prop('hidden', !move.refusals.length);
+                $('#move-form').prop('hidden', move.refusals.length > 0).attr('action', moveUrl + '/' + payment.id);
+                refresh();
+                $('#move-card').prop('hidden', false);
+            }
+        };
     });
 </script>

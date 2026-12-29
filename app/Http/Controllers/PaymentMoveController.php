@@ -7,6 +7,7 @@ use App\Http\Middleware\RequiresPermission;
 use App\Services\BankStatement\BankStatementManualMatchService;
 use App\Services\PaymentMoveService;
 use App\Services\PaymentRecallService;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
@@ -14,7 +15,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Moving a payment that was paid in to the wrong unit, from the payment page. The landlord, property and unit lookups are
+ * Moving a payment that was paid in to the wrong unit, from the Payment Allocations page. The landlord, property and unit lookups are
  * the ones used to match a bank statement line by hand.
  */
 class PaymentMoveController extends Controller implements HasMiddleware
@@ -50,16 +51,16 @@ class PaymentMoveController extends Controller implements HasMiddleware
         try {
             $move = $this->moves->move($payment, (int) $data['unit_id'], (int) $data['lease_id'], $data['reason'], (int) Auth::id());
         } catch (PaymentReversalException $e) {
-            return back()->withInput()->with('error', $e->getMessage());
+            return $this->backToPayment($payment)->withInput()->with('error', $e->getMessage());
         } catch (\Exception $e) {
             Log::error('Payment move failed', ['payment_id' => $payment, 'lease_id' => $data['lease_id'], 'error' => $e->getMessage()]);
 
-            return back()->withInput()->with('error', 'The payment could not be moved. Nothing was changed.');
+            return $this->backToPayment($payment)->withInput()->with('error', 'The payment could not be moved. Nothing was changed.');
         }
 
         $message = 'Payment moved to ' . $move->to_unit . '. Reference ' . $move->reference . '. KES ' . number_format($move->allocated, 2) . ' put on invoices, KES ' . number_format($move->amount - $move->allocated, 2) . ' free.';
 
-        return redirect()->route('tenant.payments.recall', $payment)->with('success', $message);
+        return $this->backToPayment($payment)->with('success', $message);
     }
 
     /**
@@ -81,6 +82,13 @@ class PaymentMoveController extends Controller implements HasMiddleware
      */
     public function leases(Request $request) {
         return response()->json($this->picker->leases((int) $request->input('property_id'), $this->term($request), $request->boolean('include_ended')));
+    }
+
+    /**
+     * Back to the Payment Allocations page with this payment chosen.
+     */
+    private function backToPayment(int $payment): RedirectResponse {
+        return redirect()->route('payment.allocations.page', ['payment' => $payment]);
     }
 
     /**

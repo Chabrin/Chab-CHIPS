@@ -38,13 +38,18 @@
         </section>
 
         @includeWhen($preview, 'property.payments.partials.recall')
-        @includeWhen($invoices !== null, 'property.payments.partials.allocate')
-        @includeWhen($mayMove, 'property.payments.partials.move')
+
+        @if($awaitsAllocation)
+            <section class="card">
+                <div class="card-header"><h5 class="mb-0">KES {{ number_format($free, 2) }} is not on any invoice</h5></div>
+                <div class="card-body">
+                    <p>{{ $payment['on_invoices'] ? 'Put it on an invoice on Payment Allocations.' : 'Put it on an invoice, or move it to another unit, on Payment Allocations.' }}</p>
+                    <a class="btn btn-primary" href="{{ route('payment.allocations.page', ['payment' => $payment['payment_id']]) }}">{{ $payment['on_invoices'] ? 'Allocate the rest' : 'Allocate or move this payment' }}</a>
+                </div>
+            </section>
+        @endif
+
         @includeWhen($recalls->isNotEmpty() || $moves->isNotEmpty(), 'property.payments.partials.history')
     </div>
 </div>
-@endsection
-
-@section('scripts')
-@includeWhen($mayMove && !$payment['blockers'], 'property.payments.partials.move-script')
 @endsection

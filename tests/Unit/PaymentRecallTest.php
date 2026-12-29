@@ -425,11 +425,12 @@ class PaymentRecallTest extends TestCase
 
         DB::table('cb_returns_clients')->delete();
         $this->recalls->recall($allocation, 'Wrong invoice', self::ACTOR);
-        // Off every invoice: the record of the recall, and on the same page the money can be allocated or moved
+        // Off every invoice: the record of the recall, and the way to Payment Allocations with this payment chosen
         $page = $render();
         $this->assertStringContainsString('RCL-000001', $page);
-        $this->assertStringContainsString('Allocate the free KES 12,000.00', $page);
-        $this->assertStringContainsString('Confirm move', $page);
+        $this->assertStringContainsString('KES 12,000.00 is not on any invoice', $page);
+        $this->assertStringContainsString(route('payment.allocations.page', ['payment' => self::PAYMENT]), $page);
+        $this->assertStringNotContainsString('Confirm move', $page);
         $this->assertStringNotContainsString('Confirm recall', $page);
     }
 
@@ -494,6 +495,7 @@ class PaymentRecallTest extends TestCase
             $this->assertStringContainsString("data: 'invoice_ref'", $payments);
             $this->assertSame($allowed, str_contains($allocations, 'id="unapplied-table"'));
             $this->assertSame($allowed, str_contains($allocations, 'ajax/payment/allocations/payments'));
+            $this->assertSame($allowed, str_contains($allocations, 'id="move-form"'));
         }
     }
 
@@ -508,7 +510,6 @@ class PaymentRecallTest extends TestCase
 
         $this->get(route('tenant.payments.recall', self::PAYMENT))->assertRedirect('/dashboard');
         $this->post(route('tenant.payments.recall.store', self::PAYMENT), ['reason' => 'No'])->assertRedirect('/dashboard');
-        $this->post(route('tenant.payments.recall.allocate', self::PAYMENT), ['invoice_id' => 2])->assertRedirect('/dashboard');
         $this->getJson(route('ajax.payment.allocations.payments'))->assertForbidden();
         $this->getJson(route('ajax.payment.allocations.invoices', self::PAYMENT))->assertForbidden();
         $this->postJson(route('ajax.payment.allocations.apply', self::PAYMENT), ['invoice_id' => 2])->assertForbidden();
@@ -537,12 +538,32 @@ class PaymentRecallTest extends TestCase
         $this->post(route('tenant.payments.recall.store', self::PAYMENT), ['reason' => ''])->assertSessionHasErrors('reason');
         $this->post(route('tenant.payments.recall.store', self::PAYMENT), ['reason' => 'Wrong invoice'])
             ->assertRedirect(route('tenant.payments.recall', self::PAYMENT))->assertSessionHas('success');
-        $this->get(route('tenant.payments.recall', self::PAYMENT))->assertOk()->assertSee('Allocate the free KES 12,000.00')->assertSee('INV-2');
+        $this->get(route('tenant.payments.recall', self::PAYMENT))->assertOk()->assertSee('Allocate or move this payment');
 
         $this->getJson(route('ajax.payment.allocations.payments'))->assertOk()->assertJsonPath('payments.0.id', self::PAYMENT);
-        $this->getJson(route('ajax.payment.allocations.invoices', self::PAYMENT))->assertOk()->assertJsonCount(2, 'invoices');
+        $this->getJson(route('ajax.payment.allocations.invoices', self::PAYMENT))->assertOk()->assertJsonCount(2, 'invoices')->assertJsonPath('move.refusals', []);
         $this->postJson(route('ajax.payment.allocations.apply', self::PAYMENT), ['invoice_id' => 2])->assertOk()->assertJsonPath('message', 'KES 5,000.00 allocated to the invoice.');
         $this->assertEquals(0, DB::table('sys_pm_debtors_invoices')->find(2)->current_balance);
+
+        // Part on an invoice and part free: the payment page offers both the recall and the rest, and no move
+        $this->get(route('tenant.payments.recall', self::PAYMENT))->assertOk()->assertSee('Confirm recall')->assertSee('KES 7,000.00 is not on any invoice')->assertSee('Allocate the rest');
+        $this->getJson(route('ajax.payment.allocations.invoices', self::PAYMENT))->assertJsonPath('move.refusals', ['This payment is on invoices. Recall it first, from Tenant Payments.']);
+    }
+
+    /** Those who may match payments but not recall them allocate by hand and are offered no move. */
+    public function test_the_move_is_offered_only_to_those_who_may_recall(): void {
+        $user = Mockery::mock(User::class)->makePartial();
+        $user->shouldReceive('isAbleTo')->andReturnUsing(fn ($permission) => $permission === 'create_invoices');
+        $user->id = self::ACTOR;
+        $this->app->instance('laratrust', Mockery::mock()->shouldReceive('hasPermission')->andReturnUsing(fn ($permission) => $permission !== 'recall_tenant_payments')->getMock());
+        $this->withoutMiddleware([OneLogin::class, AccessChecker::class]);
+        $this->actingAs($user);
+
+        $this->getJson(route('ajax.payment.allocations.invoices', self::PAYMENT))->assertOk()->assertJsonPath('move', null);
+        $page = view('property.payments.payment-allocations')->render();
+        $this->assertStringContainsString('id="unapplied-table"', $page);
+        $this->assertStringNotContainsString('id="move-form"', $page);
+        $this->assertStringNotContainsString('window.moveCard = {', $page);
     }
 
     /** The money leaves the old tenant and pays the new one, with the ledger, GL and bank line following. */
@@ -625,7 +646,7 @@ class PaymentRecallTest extends TestCase
         $this->assertSame(0, DB::table('cb_payment_moves')->count());
     }
 
-    /** The move page from a recall through to the record it leaves. */
+    /** A recalled payment is moved from the Payment Allocations page, and the payment page keeps the record. */
     public function test_the_screens_move_a_recalled_payment_end_to_end(): void {
         $user = Mockery::mock(User::class)->makePartial();
         $user->shouldReceive('isAbleTo')->andReturn(true);
@@ -637,32 +658,16 @@ class PaymentRecallTest extends TestCase
         $this->recalls->recall($this->pay(1), 'Wrong unit', self::ACTOR);
         $choice = ['unit_id' => 30, 'lease_id' => 20, 'reason' => 'Posted to the wrong unit'];
 
-        $this->get(route('tenant.payments.recall', self::PAYMENT))->assertOk()->assertSee('Confirm move')->assertSee('A receipt was already emailed');
+        $this->get(route('tenant.payments.recall', self::PAYMENT))->assertOk()->assertSee('Allocate or move this payment')->assertDontSee('Confirm move')->assertSee('A receipt was already emailed');
+        $this->get(route('payment.allocations.page', ['payment' => self::PAYMENT]))->assertOk()->assertSee('Confirm move');
         $this->post(route('tenant.payments.move.store', self::PAYMENT), ['reason' => 'No unit'])->assertSessionHasErrors(['unit_id', 'lease_id']);
         $this->post(route('tenant.payments.move.store', self::PAYMENT), $choice)
-            ->assertRedirect(route('tenant.payments.recall', self::PAYMENT))
+            ->assertRedirect(route('payment.allocations.page', ['payment' => self::PAYMENT]))
             ->assertSessionHas('success', 'Payment moved to TEST-B2. Reference PMV-000001. KES 7,000.00 put on invoices, KES 5,000.00 free.');
-        $this->get(route('tenant.payments.recall', self::PAYMENT))->assertOk()->assertSee('PMV-000001')->assertSee('RCL-000001')->assertSee('Confirm recall')->assertDontSee('Confirm move');
-        $this->post(route('tenant.payments.move.store', self::PAYMENT), $choice)->assertSessionHas('error', 'This payment is on invoices. Recall it first.');
-    }
-
-    /** Free money goes on a chosen invoice without leaving the payment page. */
-    public function test_the_payment_page_allocates_the_free_money_to_a_chosen_invoice(): void {
-        $user = Mockery::mock(User::class)->makePartial();
-        $user->shouldReceive('isAbleTo')->andReturn(true);
-        $user->id = self::ACTOR;
-        $this->app->instance('laratrust', Mockery::mock()->shouldReceive('hasPermission')->andReturn(true)->getMock());
-        $this->withoutMiddleware([OneLogin::class, AccessChecker::class]);
-        $this->actingAs($user);
-        $page = route('tenant.payments.recall', self::PAYMENT);
-        $allocate = route('tenant.payments.recall.allocate', self::PAYMENT);
-
-        $this->post($allocate, ['invoice_id' => 2])->assertRedirect($page)->assertSessionHas('success', 'KES 5,000.00 allocated to the invoice.');
-        $this->assertEquals(0, DB::table('sys_pm_debtors_invoices')->find(2)->current_balance);
-
-        $this->from($page)->post($allocate, ['invoice_id' => 99])->assertRedirect($page)->assertSessionHas('error');
-        // Part on an invoice and part free: the page offers both the recall and the rest
-        $this->get($page)->assertOk()->assertSee('Confirm recall')->assertSee('Allocate the free KES 7,000.00')->assertDontSee('Confirm move');
+        $this->get(route('tenant.payments.recall', self::PAYMENT))->assertOk()->assertSee('PMV-000001')->assertSee('RCL-000001')->assertSee('Confirm recall');
+        $this->post(route('tenant.payments.move.store', self::PAYMENT), $choice)
+            ->assertRedirect(route('payment.allocations.page', ['payment' => self::PAYMENT]))
+            ->assertSessionHas('error', 'This payment is on invoices. Recall it first, from Tenant Payments.');
     }
 
     /** A move is refused with this reason and leaves everything as it was. */
