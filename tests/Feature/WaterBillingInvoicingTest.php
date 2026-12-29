@@ -100,12 +100,12 @@ class WaterBillingInvoicingTest extends TestCase
         $this->assertEquals(1500,$invoice->current_balance);
         $this->assertEquals(0,$invoice->comm_ammount);
         $this->assertEquals(0,$invoice->vat_ammount);
-        $this->assertSame('fully_collected',$invoice->water_payment_rule);
+        $this->assertSame('collected',$invoice->water_payment_rule);
         $ledger=DB::table('sys_pm_tenants_accounts_trans')->where('invoice_id',$invoice->id)->sole();
         $this->assertEquals(1500,$ledger->debit_amount);
         $this->assertSame('Water Bill',$ledger->pay_for);
         $this->policy(1,'current','advance','2027-01-01');
-        $this->assertSame('fully_collected',$invoice->fresh()->water_payment_rule);
+        $this->assertSame('collected',$invoice->fresh()->water_payment_rule);
         $this->assertSame('current',WaterBillingService::policy(1,'2027-01-01')->mode);
     }
 
@@ -225,16 +225,68 @@ class WaterBillingInvoicingTest extends TestCase
         $this->assertStringContainsString('No eligible tenancies were found for November 2026',session('errors')->first('file'));
     }
 
-    public function test_missing_unit_rate_and_stale_policy_cannot_post(): void {
+    public function test_fixed_blank_rate_skips_unit_and_stale_policy_cannot_post(): void {
         $old=$this->policy(2,'fixed','advance');
         $new=$this->policy(2,'fixed','fully_collected');
         $service=app(WaterBillingService::class);
-        foreach([$old=>'settings changed',$new=>'fixed water amount'] as $id=>$message) {
-            try {
-                $service->post(Property::findOrFail(2),2,'2026-12-01','2026-12-10',null,$id);
-                $this->fail('Posting should be blocked.');
-            } catch(\RuntimeException $e) { $this->assertStringContainsString($message,$e->getMessage()); }
-        }
+        try {
+            $service->post(Property::findOrFail(2),2,'2026-12-01','2026-12-10',null,$old);
+            $this->fail('Stale policy must be rejected.');
+        } catch(\RuntimeException $e) { $this->assertStringContainsString('settings changed',$e->getMessage()); }
+        $this->assertNull($service->post(Property::findOrFail(2),2,'2026-12-01','2026-12-10',null,$new));
+        $this->assertSame(0,$service->generateFixed('2026-12-01','2026-12-01',2));
         $this->assertSame(0,DebtorInvoice::count());
+    }
+
+    public function test_previous_month_advance_and_disabled_policy(): void {
+        $id=$this->policy(1,'current','advance');
+        $invoice=app(WaterBillingService::class)->post(Property::findOrFail(1),1,'2026-12-01','2026-12-10',1600,$id);
+        $this->assertSame('2026-11-01',$invoice->water_bill_period);
+        $this->assertSame('advance',$invoice->water_payment_rule);
+        $this->policy(2,'disabled','advance');
+        $this->assertSame(0,app(WaterBillingService::class)->generateFixed('2026-12-01','2026-12-01',2));
+        $this->expectExceptionMessage('Configure an enabled water billing policy');
+        app(WaterBillingService::class)->post(Property::findOrFail(2),2,'2026-12-01','2026-12-10',500);
+    }
+
+    public function test_fixed_template_upload_saves_rates_only_then_recurs_and_blank_units_are_skipped(): void {
+        DB::table('sys_pm_clients')->insert(['id'=>10,'names'=>'Example Landlord']);
+        DB::table('sys_pm_units')->insert(['id'=>3,'property_id'=>2,'unit_code'=>'P2-B','unit_number'=>'02','rent_amount'=>17000]);
+        DB::table('sys_pm_lease_agreements')->insert(['id'=>3,'property_id'=>2,'unit_id'=>3,'tenant_id'=>3,'client_id'=>10,'lease_status'=>'Active','current_status_id'=>5,'date_start'=>'2026-01-01']);
+        $controller=app(\App\Http\Controllers\WaterBillingController::class);
+        $actor=new class {public int $id=7; public function isAbleTo($permission){return true;}};
+        $request=\Illuminate\Http\Request::create('/','GET',['month'=>'2026-12','kind'=>'fixed']);
+        $request->setUserResolver(fn()=>$actor);
+        $response=$controller->template($request,2);
+        ob_start(); $response->sendContent(); $xlsx=ob_get_clean();
+        $path=tempnam(sys_get_temp_dir(),'fixedwater');
+        try {
+            file_put_contents($path,$xlsx);
+            $book=\PhpOffice\PhpSpreadsheet\IOFactory::createReader('Xlsx')->load($path);
+            $sheet=$book->getActiveSheet();
+            $this->assertSame('fixed-water-v1',$sheet->getCell('D1')->getValue());
+            $this->assertSame('Example Landlord',$sheet->getCell('B4')->getValue());
+            $this->assertSame('P2-A',$sheet->getCell('A9')->getValue());
+            $this->assertEquals(2,$sheet->getCell('D9')->getValue());
+            $this->assertNull($sheet->getCell('C10')->getValue());
+            $sheet->setCellValue('C9',750);
+            (new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($book))->save($path);
+            $upload=new \Illuminate\Http\UploadedFile($path,'fixed.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',null,true);
+            $request=\Illuminate\Http\Request::create('/','POST',['month'=>'2026-12','kind'=>'fixed'],[],['file'=>$upload]);
+            $request->setUserResolver(fn()=>$actor);
+            $controller->preview($request,2);
+            $this->assertEquals([2=>750],session('preview_rates'));
+            $this->assertSame(0,DebtorInvoice::count());
+            $request=\Illuminate\Http\Request::create('/','POST',['mode'=>'fixed','effective_month'=>'2026-12','rates_json'=>'{"2":"750"}']);
+            $request->setUserResolver(fn()=>$actor);
+            $controller->settings($request,2);
+            $this->assertSame(0,DebtorInvoice::count());
+            $service=app(WaterBillingService::class);
+            $this->assertSame(1,$service->generateFixed('2026-12-01','2026-12-01',2));
+            $this->assertSame(1,$service->generateFixed('2027-01-01','2027-01-01',2));
+            $this->assertSame(0,$service->generateFixed('2027-01-01','2027-01-01',2));
+            $this->assertEquals(1500,DebtorInvoice::sum('total_amount'));
+            $this->assertSame(['advance'],DebtorInvoice::distinct()->pluck('water_payment_rule')->all());
+        } finally { @unlink($path); }
     }
 }

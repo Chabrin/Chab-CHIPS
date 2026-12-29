@@ -282,11 +282,10 @@ trait ReturnThresholdTrait
             }
 
             if (!empty($invoice->water_payment_rule)) {
-                if ((int)$return->payable_status_id === 17) return true; // Already processed.
-                $total = (float)$invoice->total_amount;
-                $balance = (float)$invoice->current_balance;
-                $threshold = $total > 0 ? round(max(0, min(100, ($total - $balance) / $total * 100)), 2) : 0;
-                $payableStatusId = ($invoice->water_payment_rule === 'advance' || ($total > 0 && $balance <= 0)) ? 1 : 0;
+                // Managed water is accounted for by ReturnsRentLinesTrait using dated allocations,
+                // net of prior returns. The legacy binary threshold would release the entire
+                // invoice credit on a partial payment, so do not release that legacy ledger row.
+                return true;
             } else {
                 // Keep legacy threshold rules unchanged.
                 $threshold = $this->calculateThreshold($invoice->commisionable_amount, $invoice->current_balance);

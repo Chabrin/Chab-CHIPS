@@ -41,7 +41,9 @@
     @if(session('success'))<div class="alert alert-success">{{ session('success') }}</div>@endif
     @if($errors->any())<div class="alert alert-danger"><ul class="mb-0">@foreach($errors->all() as $error)<li>{{ $error }}</li>@endforeach</ul></div>@endif
     @php
-        $modeLabels=['previous'=>'Actual bill — previous month','current'=>'Actual bill — same month','fixed'=>'Fixed monthly amount per unit','disabled'=>'Water not billed through CHIPS'];
+        $modeLabels=['previous'=>'Pay landlord what tenants have paid','current'=>"Pay landlord last month's water bill in full",'fixed'=>'Same water charge every month','disabled'=>'Water not billed through CHIPS'];
+        $selectedMode=old('mode',session()->has('preview_rates')?'fixed':($policy->mode??null));
+        $displayRates=array_replace($rates,session('preview_rates',[]),old('rates',[])??[]);
         $monthLabel=date('F Y',strtotime($month.'-01'));
         $startMonth=old('effective_month',$hasPolicies?max($month,now()->format('Y-m')):$month);
     @endphp
@@ -56,7 +58,7 @@
             <div>
                 <div class="wb-muted mb-1">Billing method for {{ $monthLabel }}</div>
                 <div class="fw-semibold">{{ $modeLabels[$policy->mode ?? ''] ?? 'Not configured' }}</div>
-                @if($policy && $policy->mode!=='disabled')<div class="small text-muted">{{ $policy->mode==='fixed'?'Automatic with monthly invoicing':'Manual amounts or bulk Excel upload' }}</div>@endif
+                @if($policy && $policy->mode!=='disabled')<div class="small text-muted">{{ $policy->mode==='fixed'?'Set each unit amount once; invoices repeat monthly':'Manual amounts or bulk Excel upload' }}</div>@endif
                 @if($policy)<div class="small text-muted">Saved property setting · continues until changed</div>@endif
             </div>
             <div>
@@ -69,21 +71,22 @@
     @if(!$policy && isset($nextPolicy))
         <div class="wb-notice mb-3">This property has a billing method scheduled from <a href="{{ route('water-billing.show',['id'=>$property->id,'month'=>substr($nextPolicy->effective_month,0,7)]) }}">{{ date('F Y',strtotime($nextPolicy->effective_month)) }}</a>. No method applies to {{ $monthLabel }}.</div>
     @endif
-    <details class="wb-panel" @if(!$hasPolicies || $errors->has('effective_month') || $errors->has('mode') || $errors->has('rates') || $errors->has('payment_rule')) open @endif>
+    <details class="wb-panel" @if(!$hasPolicies || $errors->has('effective_month') || $errors->has('mode') || $errors->has('rates') || $errors->has('payment_rule') || session()->has('preview_rates')) open @endif>
         <summary class="wb-head"><div><h5 class="wb-title">{{ $hasPolicies?'Property billing settings':'Set up water billing' }}</h5><span class="wb-muted">{{ $hasPolicies?'Change only when the landlord’s arrangement changes':'One-time setup for this property' }}</span></div><div class="d-flex align-items-center gap-2"><span class="wb-status {{ $policy?'wb-status-ready':'' }}">{{ $policy?'Configured':(isset($nextPolicy)?'Scheduled':'Setup needed') }}</span><i class="fa fa-chevron-down wb-chevron" aria-hidden="true"></i></div></summary>
         <div class="wb-body">
-            <p class="wb-muted mb-3">@if(!$policy && !isset($nextPolicy)) Choose and save a billing method before creating water invoices. @endif It applies every month until authorized staff change it. @if($policy) Current method applies from {{ date('F Y',strtotime($policy->effective_month)) }}. Previously posted invoices keep their original rules. @endif</p>
+            <p class="wb-muted mb-3">@if(!$policy && !isset($nextPolicy)) Choose and save a billing method before creating water invoices. @endif It applies every month until authorized staff change it. @if($policy) Current method applies from {{ date('F Y',strtotime($policy->effective_month)) }}. Previously posted invoice amounts and water periods remain unchanged. @endif</p>
             @if(isset($nextPolicy))<div class="small text-primary mb-3">Next scheduled method: {{ $modeLabels[$nextPolicy->mode] ?? $nextPolicy->mode }} from {{ date('F Y',strtotime($nextPolicy->effective_month)) }}.</div>@endif
             @if(auth()->user()->isAbleTo('update_properties'))
+            <form id="water-fixed-upload" method="post" enctype="multipart/form-data" action="{{ route('water-billing.preview',$property->id) }}">@csrf<input type="hidden" name="kind" value="fixed"><input type="hidden" name="month" value="{{ $month }}"></form>
             <form method="post" action="{{ route('water-billing.settings',$property->id) }}" id="water-settings">
                 @csrf
                 <div class="wb-settings-layout">
                     <fieldset class="m-0 p-0 border-0" style="min-width:0">
-                        <legend class="wb-label">How is water charged at this property?</legend>
-                        @php($methodDescriptions=['previous'=>'Enter last month’s actual bill. Pay landlord after full collection.','current'=>'Enter this month’s actual bill. Pay landlord whether collected or not.','fixed'=>'Set each unit’s amount once. Generate with monthly rent invoices.','disabled'=>'Do not generate new water bills for this property.'])
+                        <legend class="wb-label">How is water billed at this property?</legend>
+                        @php($methodDescriptions=['previous'=>"Usually covers water from two months back, including payments for recent or older bills. Partial payments count; unpaid balances carry forward.",'current'=>"Pay last month's water bill in full, even if tenants have not paid yet.",'fixed'=>"Set the monthly amount for each unit once. Pay the landlord that amount every month, whether tenants have paid or not.",'disabled'=>'Water billing is handled outside the system. CHIPS does not create new water invoices.'])
                         <div class="wb-methods">
                             @foreach($modeLabels as $value=>$label)
-                                <label class="wb-method"><input type="radio" name="mode" value="{{ $value }}" required @checked(old('mode',$policy->mode??null)===$value)><span><span class="wb-method-name">{{ $label }}</span><span class="wb-method-desc">{{ $methodDescriptions[$value] }}</span></span></label>
+                                <label class="wb-method"><input type="radio" name="mode" value="{{ $value }}" required @checked($selectedMode===$value)><span><span class="wb-method-name">{{ $label }}</span><span class="wb-method-desc">{{ $methodDescriptions[$value] }}</span></span></label>
                             @endforeach
                         </div>
                     </fieldset>
@@ -92,13 +95,18 @@
                         <input type="month" name="effective_month" id="water-start-month" class="form-control" required @if($hasPolicies) min="{{ now()->format('Y-m') }}" @endif value="{{ $startMonth }}">
                         <div class="wb-muted mt-2">Set this once; saving settings does not create invoices. @if($hasPolicies && now()->format('Y-m') > $month) Past configured months cannot be changed. @endif</div>
                         <div class="wb-notice mt-3" id="water-method-help" aria-live="polite">Choose a billing method to see how it works.</div>
-                        <div class="mt-3" id="water-rule-wrap" @if(old('mode',$policy->mode??null)!=='fixed') hidden @endif><label class="wb-label" for="water-payment-rule">When is the landlord paid?</label><select id="water-payment-rule" name="payment_rule" class="form-select"><option value="fully_collected" @selected(old('payment_rule',$policy->payment_rule??'')==='fully_collected')>Only after tenant pays in full</option><option value="advance" @selected(old('payment_rule',$policy->payment_rule??'')==='advance')>In the same month, whether paid or not</option></select></div>
+
                     </div>
                 </div>
-                <div id="water-fixed-rates" class="mt-3 table-responsive" @if(old('mode',$policy->mode??null)!=='fixed') hidden @endif>
-                    <p class="text-muted mb-2">Set the fixed monthly water amount for each unit. Enter zero explicitly for a unit with no water charge. Blank rates must be configured before automatic billing.</p>
+                <div id="water-fixed-rates" class="mt-3 table-responsive" @if($selectedMode!=='fixed') hidden @endif>
+                    <p class="text-muted mb-2">Enter fixed monthly rates once, or upload the prefilled unit template. Blank means no new charge or keep an existing rate; enter zero to stop charging a unit.</p>
+                    <div class="d-flex flex-wrap align-items-end gap-3 border rounded p-3 mb-3">
+                        <a class="btn btn-outline-primary" href="{{ route('water-billing.template',['id'=>$property->id,'month'=>$month,'kind'=>'fixed']) }}">Download fixed-rate Excel template</a>
+                        <div><label class="form-label" for="fixed-water-file">Upload fixed-rate template (.xlsx)</label><input id="fixed-water-file" form="water-fixed-upload" class="form-control" type="file" name="file" required accept=".xlsx"></div>
+                        <button class="btn btn-outline-primary" form="water-fixed-upload" type="submit">Review fixed rates</button>
+                    </div>
                     <table class="table table-sm align-middle"><thead><tr><th>Unit</th><th>Reference</th><th>Monthly water charge (KES)</th></tr></thead><tbody>
-                    @foreach($units as $unit)<tr><td>{{ $unit->unit_number }}</td><td>{{ $unit->unit_code }}</td><td><input class="form-control form-control-sm" type="number" min="0" step=".01" name="rates[{{ $unit->id }}]" value="{{ $rates[$unit->id]??'' }}"></td></tr>@endforeach
+                    @foreach($units as $unit)<tr><td>{{ $unit->unit_number }}</td><td>{{ $unit->unit_code }}</td><td><input class="form-control form-control-sm" type="number" min="0" step=".01" name="rates[{{ $unit->id }}]" value="{{ $displayRates[$unit->id]??'' }}"></td></tr>@endforeach
                     </tbody></table>
                 </div>
                 <div class="wb-actions"><button class="btn btn-primary">Save billing method</button></div>
@@ -121,7 +129,7 @@
                 <form class="d-flex flex-wrap align-items-end gap-2" method="post" enctype="multipart/form-data" action="{{ route('water-billing.preview',$property->id) }}">@csrf<input type="hidden" name="month" value="{{ $month }}"><div><label class="form-label">Upload completed template (.xlsx)</label><input class="form-control" type="file" name="file" required accept=".xlsx"></div><button class="btn btn-outline-primary">Review upload</button></form>
             </div>
             @else
-            <div class="wb-notice mb-3">Fixed water invoices are generated when monthly rent invoices are posted. If that already happened, use the button below to generate any missing water invoices. Existing invoices will be skipped.</div>
+            <div class="wb-notice mb-3">Fixed unit rates are saved once. A separate water invoice is created during monthly recurring invoicing. You can also generate missing water invoices here. Blank or zero rates are skipped, and existing invoices are not duplicated.</div>
             @endif
             <form method="post" action="{{ route('water-billing.post',$property->id) }}" id="water-post">
                 @csrf
@@ -130,7 +138,7 @@
                 <div class="table-responsive"><table class="table table-hover align-middle"><thead><tr><th>Unit</th><th>Tenant</th><th>Lease</th><th>Amount (KES)</th></tr></thead><tbody>
                     @forelse($leases as $lease)<tr class="water-tenant-row" data-search="{{ $lease->unit?->unit_code }} {{ $lease->tenant?->names }} {{ $lease->id }}"><td>{{ $lease->unit?->unit_code }}</td><td>{{ $lease->tenant?->names }}</td><td>{{ $lease->id }} · {{ $lease->lease_status }}</td><td>
                     @if(isset($existing[$lease->id]))<span class="badge bg-success">Already invoiced</span>
-                    @elseif($policy->mode==='fixed'){{ isset($rates[$lease->unit_id])?number_format($rates[$lease->unit_id],2):'Rate not configured' }}
+                    @elseif($policy->mode==='fixed'){{ isset($rates[$lease->unit_id])?number_format($rates[$lease->unit_id],2):'No charge' }}
                     @else<input class="form-control form-control-sm water-amount" type="number" min=".01" step=".01" name="amounts[{{ $lease->id }}]" value="{{ old('amounts.'.$lease->id,session('preview_amounts',[])[$lease->id]??'') }}" placeholder="Leave blank to skip">@endif
                     </td></tr>@empty<tr><td colspan="4" class="text-muted">No qualifying leases for this billing period.</td></tr>@endforelse
                 </tbody></table></div>
@@ -146,8 +154,8 @@
         <div class="wb-empty">No water invoices posted for {{ $monthLabel }}.</div>
     @else
     <div class="wb-body table-responsive">
-        <table class="table table-sm align-middle"><thead><tr><th>Unit</th><th>Tenant</th><th>Invoice</th><th>Water period</th><th>Amount</th><th>Outstanding</th><th>Payment rule</th></tr></thead><tbody>
-            @forelse($invoices as $invoice)<tr><td>{{ $invoice->unit?->unit_code }}</td><td>{{ $invoice->tenant?->names }}</td><td>{{ $invoice->reference_number }}</td><td>{{ $invoice->water_bill_period ? date('M Y',strtotime($invoice->water_bill_period)) : 'Legacy / unverified' }}</td><td>{{ number_format($invoice->total_amount,2) }}</td><td>{{ number_format($invoice->current_balance,2) }}</td><td>{{ $invoice->water_payment_rule ? ($invoice->water_payment_rule==='advance'?'Advance':'Full collection') : 'Legacy / review' }}</td></tr>
+        <table class="table table-sm align-middle"><thead><tr><th>Unit</th><th>Tenant</th><th>Invoice</th><th>Water period</th><th>Amount</th><th>Outstanding</th><th>How landlord is paid</th></tr></thead><tbody>
+            @forelse($invoices as $invoice)<tr><td>{{ $invoice->unit?->unit_code }}</td><td>{{ $invoice->tenant?->names }}</td><td>{{ $invoice->reference_number }}</td><td>{{ $invoice->water_bill_period ? date('M Y',strtotime($invoice->water_bill_period)) : 'Legacy / unverified' }}</td><td>{{ number_format($invoice->total_amount,2) }}</td><td>{{ number_format($invoice->current_balance,2) }}</td><td>{{ ($invoice->effective_water_payment_rule ?? \App\Services\WaterBillingService::invoicePaymentRule($invoice->water_payment_rule)) ? (($invoice->effective_water_payment_rule ?? \App\Services\WaterBillingService::invoicePaymentRule($invoice->water_payment_rule))==='advance'?'Full bill, even if unpaid':'Amount paid by tenant') : 'Older invoice - check payment rule' }}</td></tr>
             @empty<tr><td colspan="7" class="text-muted">No water invoices posted for the selected invoice month.</td></tr>@endforelse
         </tbody></table>
     </div>
@@ -163,13 +171,12 @@ document.addEventListener('DOMContentLoaded',()=>{
             const mode=modes.find(input=>input.checked)?.value || '';
             const fixed=mode==='fixed';
             document.getElementById('water-fixed-rates').hidden=!fixed;
-            document.getElementById('water-rule-wrap').hidden=!fixed;
             const [y,m]=(start.value||'{{ $month }}').split('-').map(Number);
             const invoice=format(new Date(y,m-1,1)), previous=format(new Date(y,m-2,1));
             const descriptions={
-                previous:`In ${invoice}, staff enter or upload the actual water bill for ${previous}. The landlord receives it only after the tenant has paid the entire bill.`,
-                current:`In ${invoice}, staff enter or upload the actual water bill for ${invoice}. The landlord receives it in that month's return, whether or not the tenant has paid.`,
-                fixed:`Set each unit's monthly water amount once. Starting in ${invoice}, water is generated when monthly rent invoices are posted. Choose when the landlord is paid below.`,
+                previous:`Water bills are issued at month-end or early the following month, allowing time for payment. If a tenant owes KES 1,000 and pays KES 600, include KES 600 in the return. The remaining KES 400 stays unpaid. Do not include the same payment twice.`,
+                current:`In ${invoice}, enter the water bills for ${previous}. Include the full bill in the ${invoice} return, even if the tenant has paid nothing.`,
+                fixed:`Enter or upload each unit's monthly water amount once. From ${invoice}, CHIPS creates water invoices every month. The landlord receives the full monthly amount even if the tenant has not paid.`,
                 disabled:'CHIPS will not create new water bills under this method. Existing invoices are not cancelled.'
             };
             document.getElementById('water-method-help').textContent=descriptions[mode]||'Choose a billing method to see how it works.';

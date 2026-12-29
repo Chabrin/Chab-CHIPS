@@ -19,7 +19,7 @@ class WaterBillingService
 
     public const CODE = '0003';
     public const MODES = ['previous', 'current', 'fixed', 'disabled'];
-    public const RULES = ['fully_collected', 'advance'];
+    public const RULES = ['collected', 'advance'];
 
     public function __construct(InvoiceJournalService $journals) {
         $this->invoiceJournals = $journals;
@@ -35,23 +35,33 @@ class WaterBillingService
 
     public static function policy(int $propertyId, string $month): ?object {
         if (!self::installed()) return null;
-        return DB::table('property_water_billing_policies')->where('property_id', $propertyId)
+        $policy = DB::table('property_water_billing_policies')->where('property_id', $propertyId)
             ->where('effective_month', '<=', InvoiceBillingService::firstOfMonth($month))
             ->orderByDesc('effective_month')->orderByDesc('id')->first();
+        // Interpret old saved settings under the corrected rules without rewriting their history.
+        if ($policy) $policy->payment_rule = self::paymentRule($policy->mode, $policy->payment_rule);
+        return $policy;
     }
 
     public static function billPeriod(string $mode, string $month): string {
         $date = CarbonImmutable::parse($month)->startOfMonth();
-        return ($mode === 'previous' ? $date->subMonth() : $date)->toDateString();
+        return (in_array($mode, ['previous', 'current'], true) ? $date->subMonth() : $date)->toDateString();
     }
 
     public static function paymentRule(string $mode, string $rule): string {
         return match ($mode) {
-            'previous' => 'fully_collected',
-            'current' => 'advance',
-            'fixed', 'disabled' => $rule,
+            'previous' => 'collected',
+            'current', 'fixed' => 'advance',
+            'disabled' => 'collected',
             default => throw new RuntimeException('Invalid water billing mode.'),
         };
+    }
+
+    /** Legacy full-collection snapshots were saved before the corrected rules. The linked policy
+     * distinguishes old fixed charges (advance) from actual collection-based bills. */
+    public static function invoicePaymentRule(?string $rule, ?string $mode = null): ?string {
+        if ($rule === null) return null;
+        return $rule === 'advance' || $mode === 'fixed' ? 'advance' : 'collected';
     }
 
     // Include occupants of the consumption period, even if they have since vacated.
@@ -110,9 +120,9 @@ class WaterBillingService
             }
             if ($policy->mode === 'fixed') {
                 $rates = json_decode($policy->unit_amounts ?? '{}', true);
-                if (!isset($rates[$lease->unit_id])) throw new RuntimeException('Set a fixed water amount for unit '.$lease->unit_id.' before invoicing.');
-                $amount = (float)$rates[$lease->unit_id];
-                if ($amount === 0.0) return null; // Explicit zero means no charge.
+                // Unconfigured/blank units are not charged; zero explicitly removes a recurring charge.
+                $amount = (float)($rates[$lease->unit_id] ?? 0);
+                if ($amount === 0.0) return null;
             }
             if ($amount === null || !is_finite($amount) || $amount <= 0 || $amount > 9999999999.99) throw new RuntimeException('Enter a positive water amount for lease '.$leaseId.'.');
             return $this->createSingleDebtorInvoice([
@@ -134,6 +144,9 @@ class WaterBillingService
             $policy = self::policy($property->id, $month);
             if ($policy?->mode !== 'fixed') continue;
             $leases = $this->leases($property->id, $month, true);
+
+            $rates = json_decode($policy->unit_amounts ?? '{}', true);
+            $leases = $leases->filter(fn($lease) => (float)($rates[$lease->unit_id] ?? 0) > 0);
             if ($leases->groupBy('unit_id')->contains(fn($group) => $group->count() > 1)) {
                 throw new RuntimeException('Multiple billable leases share a unit at '.$property->property_name.'. Resolve the occupancy before fixed water billing.');
             }

@@ -29,6 +29,30 @@ class ReturnStatementServiceTest extends TestCase
         $this->assertSame(1500.0, $data['totals']['water_arrears']);
     }
 
+    public function test_water_arrears_details_are_separate_from_rent_arrears_amounts(): void
+    {
+        $service=app(ReturnStatementService::class);
+        $lines=collect([
+            $this->line(1,'Water Bill',500),
+            $this->line(2,'WATER BILL ARREARS',750,['narration'=>'Water Bill Arrears for October 2026 (invoiced November 2026)','transaction_date'=>'01-Dec-2026']),
+            $this->line(3,'RENT ARREARS',2000,['narration'=>'Rent for November 2026','transaction_date'=>'01-Dec-2026']),
+            $this->line(4,'Water Bill Prepayment',100),
+        ]);
+        $data=$service->build($lines);
+        $this->assertSame(1350.0,$data['totals']['water_bill']);
+        $this->assertSame(2000.0,$data['totals']['rent_arrears']);
+        $return=(new ReturnSummary)->forceFill(['return_code'=>'R1202612TEST','prepared_date'=>'2026-12-01']);
+        $details=$service->arrearsDetails($return,$lines);
+        $this->assertCount(2,$details);
+        $water=collect($details)->firstWhere('amount',750.0);
+        $this->assertStringContainsString('October 2026 (invoiced November 2026)',$water['details']);
+        $this->assertStringContainsString('Anne',$water['details']);
+        $utility=$service->statement($return,$lines,collect(),ReturnStatementService::PART_UTILITY);
+        $this->assertCount(1,$utility['arrears']);
+        $this->assertSame(750.0,$utility['arrears'][0]['amount']);
+        $this->assertSame(1350.0,$utility['totals']['water_bill']);
+    }
+
     public function test_signed_balances_and_totals_survive_pivoting_without_mixing_properties(): void
     {
         $data = app(ReturnStatementService::class)->build(collect([

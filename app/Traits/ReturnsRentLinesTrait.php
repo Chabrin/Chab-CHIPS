@@ -53,6 +53,21 @@ trait ReturnsRentLinesTrait
             WHERE a.invoice_id = i.id AND COALESCE(a.trans_date_time, a.date_time)::date >= ({$month} + INTERVAL '1 month')::date), 0), 0)";
     }
 
+    /** Dated water allocations, capped to the invoice; fixed and advance policies are due in full. */
+    private function managedWaterOwedSql(string $month): string
+    {
+        $waterCollected = "LEAST(i.total_amount, GREATEST(COALESCE((SELECT SUM(a.amount_allocated)
+            FROM sys_pm_tenants_payments_invoices a WHERE a.invoice_id = i.id
+            AND COALESCE(a.trans_date_time, a.date_time)::date < ({$month} + INTERVAL '1 month')::date), 0), 0))";
+        // Old fixed invoices may have a full-collection snapshot. Apply the corrected advance rule without rewriting history.
+        $waterAdvance = "(i.water_payment_rule = 'advance')";
+        if (\Illuminate\Support\Facades\Schema::hasTable('property_water_billing_policies')) {
+            $waterAdvance = "({$waterAdvance} OR EXISTS (SELECT 1 FROM property_water_billing_policies wp
+                WHERE wp.id = i.water_policy_id AND wp.mode = 'fixed'))";
+        }
+        return "CASE WHEN {$waterAdvance} THEN i.total_amount ELSE {$waterCollected} END";
+    }
+
     /**
      * Insert rent lines from approved invoices into cb_returns_clients.
      *
@@ -125,10 +140,10 @@ trait ReturnsRentLinesTrait
         }
         // Advance payable means the full invoice is due to the landlord before collection.
         $managedWater = $hasWaterPolicy ? "(i.water_payment_rule IS NOT NULL AND {$isRent} = FALSE)" : "FALSE";
-        $waterPaid = $hasWaterPolicy ? "(i.current_balance IS NOT NULL AND i.current_balance <= 0 AND COALESCE((SELECT SUM(a.amount_allocated) FROM sys_pm_tenants_payments_invoices a WHERE a.invoice_id = i.id AND COALESCE(a.trans_date_time, a.date_time)::date < ({$month} + INTERVAL '1 month')::date), 0) >= i.total_amount)" : "FALSE";
+        $waterOwed = $hasWaterPolicy ? $this->managedWaterOwedSql($month) : '0';
         $advance = "((NOT {$isRent} AND i.created_by IS NOT NULL AND COALESCE(it.advance_payable, 'No') = 'Yes') OR {$legacyAdvance})";
         $owed = $hasWaterPolicy
-            ? "CASE WHEN {$managedWater} THEN CASE WHEN i.water_payment_rule = 'advance' OR (i.water_payment_rule = 'fully_collected' AND {$waterPaid}) THEN i.total_amount ELSE 0 END WHEN {$advance} THEN i.total_amount ELSE {$collected} END"
+            ? "CASE WHEN {$managedWater} THEN {$waterOwed} WHEN {$advance} THEN i.total_amount ELSE {$collected} END"
             : "CASE WHEN {$advance} THEN i.total_amount ELSE {$collected} END";
         $payable = "GREATEST({$owed} - CASE WHEN {$legacyAdvance} THEN legacy_prev.returned ELSE prev.returned END, 0)";
 
@@ -137,7 +152,7 @@ trait ReturnsRentLinesTrait
         // that late money, from the return month and before. An unlinked old invoice is left alone unless staff
         // explicitly created it as historical rent; an imported legacy invoice must never be swept twice.
         $sweep = ($isMini ? "i.returns_period::date <= {$month}" : "i.returns_period::date < {$month}") . " AND i.created_by IS NOT NULL AND (prev.lines > 0 OR {$historicalRent}) AND (NOT {$historicalRent} OR {$createdByMonthEnd}) AND {$payable} > 0";
-        // Managed water may become fully payable several months later, even with no earlier return line.
+        // Managed water collections may be passed on in any later return, including partial payments and minis.
         $waterSweep = "({$managedWater} AND " . ($isMini ? "i.returns_period::date <= {$month}" : "i.returns_period::date < {$month}") . " AND {$payable} > 0)";
         $sweep = "(({$sweep}) OR {$waterSweep})";
         $wanted = $isMini ? "({$sweep})" : "((i.returns_period::date = {$month} AND NOT {$historicalRent}) OR ({$sweep}))";
@@ -159,6 +174,7 @@ trait ReturnsRentLinesTrait
             AND NOT EXISTS (SELECT 1 FROM sys_pm_deposits dep WHERE dep.invoice_id = i.id::text AND dep.held_by = 'Company')
             AND {$prefilter}
             AND {$wanted}
+            AND (NOT {$managedWater} OR {$payable} > 0)
             AND {$eligiblePeriod}
             {$propertyFilter}
         ";
@@ -248,8 +264,10 @@ trait ReturnsRentLinesTrait
         }
         $bindings[] = $returnPeriod;
 
+        // A mini return is late money by definition, including collections for the current invoice month.
+        $waterArrears = $isMini ? $managedWater : "({$managedWater} AND i.returns_period::date < {$month})";
         $waterNarration = $hasWaterPolicy
-            ? "WHEN {$managedWater} THEN 'Water Bill' || CASE WHEN i.returns_period::date < {$month} THEN ' Arrears' ELSE '' END || ' for ' || TRIM(TO_CHAR(i.water_bill_period::date, 'FMMonth YYYY'))"
+            ? "WHEN {$managedWater} THEN 'Water Bill' || CASE WHEN {$waterArrears} THEN ' Arrears' ELSE '' END || ' for ' || TRIM(TO_CHAR(COALESCE(i.water_bill_period, i.returns_period)::date, 'FMMonth YYYY')) || ' (invoiced ' || TRIM(TO_CHAR(i.returns_period::date, 'FMMonth YYYY')) || ')'"
             : '';
         $rentInserted = DB::affectingStatement("
             INSERT INTO cb_returns_clients (
@@ -270,13 +288,13 @@ trait ReturnsRentLinesTrait
                 '',
                 ?,
                 CASE WHEN {$isRent} THEN 'RENT' ELSE {$itemName} END,
-                CASE WHEN {$rentCurrent} THEN 'RENT CURRENT' WHEN {$rentArrears} THEN 'RENT ARREARS' WHEN {$managedWater} AND i.returns_period::date < {$month} THEN 'WATER BILL ARREARS' ELSE {$itemName} END,
+                CASE WHEN {$rentCurrent} THEN 'RENT CURRENT' WHEN {$rentArrears} THEN 'RENT ARREARS' WHEN {$waterArrears} THEN 'WATER BILL ARREARS' ELSE {$itemName} END,
                 'CR',
                 p.reference_number,
                 u.unit_code,
                 t.names,
                 CASE WHEN {$rentCurrent} THEN i.total_amount ELSE {$payable} END,
-                i.total_amount,
+                CASE WHEN {$managedWater} THEN {$payable} ELSE i.total_amount END,
                 CASE WHEN {$isRent} THEN ROUND(({$commission}) * COALESCE(s.vat_per, 16) / 100, 2) ELSE 0 END,
                 CASE WHEN {$isRent} THEN {$commission} ELSE 0 END,
                 i.property_id,
@@ -337,6 +355,14 @@ trait ReturnsRentLinesTrait
         }
 
         $itemName = "COALESCE(it.item_name, NULLIF(i.return_type_id, ''), split_part(i.narration, ' FOR ', 1))";
+        $hasWaterPolicy = \Illuminate\Support\Facades\Schema::hasColumn('sys_pm_debtors_invoices', 'water_payment_rule');
+        if ($hasWaterPolicy) $itemName = "(CASE WHEN i.water_payment_rule IS NOT NULL THEN 'Water Bill' ELSE {$itemName} END)";
+        // An older water invoice with new collections can be the property's only eligible invoice.
+        $waterEligible = $hasWaterPolicy ? " OR (i.water_payment_rule IS NOT NULL AND i.returns_period::date < {$month}
+            AND ({$this->managedWaterOwedSql($month)}) > COALESCE((SELECT SUM(pl.net_amount) FROM cb_returns_clients pl
+                WHERE pl.invoice_id = i.id AND pl.dr_cr = 'CR'
+                AND (pl.return_period <> TO_CHAR({$month}, 'YYYYMM')::integer
+                    OR (pl.return_code NOT LIKE 'R1%' AND pl.return_code NOT LIKE 'RU1%'))), 0))" : '';
         $eligiblePeriod = ReturnTenantExitSnapshotService::eligiblePeriodSql($itemName);
         $historicalRent = $this->historicalRentSql("UPPER({$itemName}) = 'RENT'");
         $historicalCollected = $historicalRent !== 'FALSE'
@@ -351,7 +377,7 @@ trait ReturnsRentLinesTrait
         return DB::selectOne("
             SELECT COUNT(*) as cnt FROM sys_pm_debtors_invoices i
             LEFT JOIN sys_set_invoiceable_items it ON it.id = i.item_type_id
-            WHERE ((i.returns_period::date = ?::date AND NOT {$historicalRent}){$historicalEligible})
+            WHERE ((i.returns_period::date = ?::date AND NOT {$historicalRent}){$historicalEligible}{$waterEligible})
               AND {$eligiblePeriod}
               AND i.current_status_id IN (" . InvoiceBillingService::RETURNABLE_STATUSES . ")
               AND i.debtor_type_id = '2'
