@@ -279,7 +279,7 @@
                     <div class="ac-advance-amount" id="stat-advance"><span class="ac-skeleton ac-skeleton-wide"></span></div>
                     <div class="ac-advance-label">Returns Advance (Unrecovered)</div>
                 </div>
-                <div class="ac-advance-note">entry_type_code = 0009, not recovered</div>
+                <div class="ac-advance-note">Advances not yet recovered</div>
             </div>
 
             {{-- Cheque Books --}}
