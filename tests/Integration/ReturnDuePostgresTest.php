@@ -548,6 +548,87 @@ class ReturnDuePostgresTest extends TestCase
     }
 
     /** A fresh measures object, so a figure is never read from what an earlier call in the same test remembered. */
+    /** Runs the morning alert on a date and gives the bell messages: user id => notification. */
+    private function alertOn(string $date, array $options = []): array
+    {
+        if (!Schema::hasTable('notifications')) {
+            (require database_path('migrations/2026_01_23_115917_create_notifications_table.php'))->up();
+        }
+        Carbon::setTestNow(Carbon::parse($date . ' 08:00:00', 'Africa/Nairobi'));
+        $this->artisan('returns:alert-overdue', $options)->assertSuccessful();
+
+        return DB::table('notifications')->where('type', 'ReturnsOverdueSummary')->orderBy('id')->get()->keyBy('notifiable_id')->all();
+    }
+
+    public function test_the_morning_alert_tells_the_holder_and_gives_hr_and_directors_the_total(): void
+    {
+        // R-9 was due on 6 July and waits for the zone manager; R-3 (approved) waits for Accounts; M-1 waits for R-1, a draft with the field officer
+        $bell = $this->alertOn('2026-07-07');
+
+        $this->assertEqualsCanonicalizing([1, 2, 3, 4, 5], array_keys($bell), 'nobody else holds an overdue return');
+        $this->assertSame('1 landlord return is overdue and waiting on you.', $bell[4]->message);
+        $this->assertSame('/returns/list?year=2026&month=6', $bell[4]->action_url);
+        $this->assertSame('3 landlord returns are overdue and not paid. 1 was due yesterday.', $bell[1]->message);
+        $this->assertSame($bell[1]->message, $bell[2]->message);
+        $this->assertSame('1 landlord return is overdue and waiting on you.', $bell[3]->message);
+        $this->assertSame('1 landlord return is overdue and waiting on you. It was due yesterday.', $bell[5]->message);
+        $this->assertSame('/dashboard/returns-due?month=2026-06', $bell[1]->action_url);
+        $this->assertSame('/returns/list?year=2026&month=7', $bell[5]->action_url);
+        $this->assertSame(3, $this->due->summary($this->user(1))['overdue'], 'the same number as the card');
+    }
+
+    public function test_the_morning_alert_leaves_out_a_return_due_today_and_a_blocked_login(): void
+    {
+        DB::table('josya_users')->where('id', 2)->update(['block' => 1]);
+        $bell = $this->alertOn('2026-07-06');
+
+        $this->assertEqualsCanonicalizing([1, 3, 4], array_keys($bell));
+        $this->assertSame('2 landlord returns are overdue and not paid.', $bell[1]->message);
+    }
+
+    public function test_the_morning_alert_is_not_repeated_the_same_day_comes_back_the_next_and_clears_once_paid(): void
+    {
+        $this->alertOn('2026-07-07');
+        $this->alertOn('2026-07-07');
+        $count = fn () => DB::table('notifications')->where('notifiable_id', 5)->count();
+        $this->assertSame(1, $count());
+
+        DB::table('notifications')->update(['read_at' => now()]);
+        $this->alertOn('2026-07-07');
+        $this->assertSame(1, $count(), 'read today: not again today');
+        $this->assertSame('1 landlord return is overdue and waiting on you.', $this->alertOn('2026-07-08')[5]->message);
+        $this->assertSame(2, $count());
+
+        DB::table('cb_returns_summary')->where('id', 9)->update(['paid_status' => 1]);
+        $cleared = $this->alertOn('2026-07-09')[5];
+        $this->assertNotNull($cleared->read_at);
+        $this->assertSame('No overdue landlord returns are waiting on you now.', $cleared->message);
+    }
+
+    public function test_the_morning_alert_follows_a_property_return_inside_a_merged_return_to_its_approver_and_stops_once_it_is_approved(): void
+    {
+        // R-1 moves to level 3, held by a reviewer who has no zone, so the merged return is not in their own list
+        DB::table('cb_returns_summary')->where('id', 1)->update(['return_workflow_version_id' => 1]);
+        DB::table('cb_approval_items')->insert(['id' => 10, 'item_type' => 'return_summary', 'item_id' => 1, 'item_reference' => 'R-1', 'status' => 'InProgress', 'current_level' => 3, 'total_levels' => 3]);
+        // A second waiting property return with the same person does not count the merged return twice
+        DB::table('cb_returns_summary')->where('id', 2)->update(['paid_status' => 0, 'approved_status' => 0, 'return_workflow_version_id' => 1]);
+        DB::table('cb_approval_items')->insert(['id' => 20, 'item_type' => 'return_summary', 'item_id' => 2, 'item_reference' => 'R-2', 'status' => 'InProgress', 'current_level' => 3, 'total_levels' => 3]);
+        $bell = $this->alertOn('2026-07-07');
+        $this->assertSame('1 landlord return is overdue and waiting on you.', $bell[10]->message);
+        $this->assertArrayNotHasKey(4, $bell, 'it left the field officer');
+        $this->assertSame('3 landlord returns are overdue and not paid. 1 was due yesterday.', $bell[1]->message, 'the total is unchanged');
+
+        DB::table('cb_returns_summary')->whereIn('id', [1, 2])->update(['approved_status' => 1]);
+        $bell = $this->alertOn('2026-07-08');
+        $this->assertNotNull($bell[10]->read_at, 'cleared');
+        $this->assertSame('1 landlord return is overdue and waiting on you.', $bell[3]->message, 'Accounts is not told about the property returns inside');
+    }
+
+    public function test_the_morning_alert_preview_saves_nothing(): void
+    {
+        $this->assertSame([], $this->alertOn('2026-07-07', ['--dry-run' => true]));
+    }
+
     private function measures(): ReturnDueMeasures
     {
         return new ReturnDueMeasures($this->due);

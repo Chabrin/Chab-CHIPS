@@ -117,6 +117,79 @@ class ReturnDueService
     }
 
     /**
+     * The overdue returns for a user's morning alert: how many of their scope are past the due date, how many of those they hold
+     * themselves, how many of each were due yesterday, and the page to open. Counted from the same month as the card, so the totals agree.
+     * A merged return waiting for its property returns also counts as held by whoever holds one of those, once per merged return.
+     *
+     * @param User $user
+     * @param array $delayed what delayedMergedReturns() gives
+     * @param Carbon|null $today
+     */
+    public function overdueAlert(User $user, array $delayed, ?Carbon $today = null): array {
+        $viewer = $this->viewer($user);
+        $alert = ['visible' => $viewer['visible'], 'granular' => $viewer['granular'], 'overdue' => 0, 'overdue_mine' => 0, 'yesterday' => 0, 'yesterday_mine' => 0, 'url' => self::LIST_URL];
+        if (!$viewer['visible']) {
+            return $alert;
+        }
+
+        $yesterday = ($today ?? Carbon::today())->copy()->startOfDay()->subDay();
+        $rows = $this->pendingRows($viewer, $this->startMonth($yesterday->copy()->addDay()), $yesterday);
+        $context = $this->context($rows, false);
+        $delayed = array_filter($delayed, fn ($merged) => (bool) array_filter($merged['holders'], fn ($holder) => $this->heldBy($holder, $viewer)));
+        // An approver outside the zone holds the property return without the merged one being in their list, so it is added here
+        $seen = array_flip(array_map(fn ($row) => (int) $row->id, $rows));
+        $rows = array_merge($rows, array_column(array_diff_key($delayed, $seen), 'row'));
+        $earliest = null;
+        foreach ($rows as $row) {
+            $mine = isset($delayed[(int) $row->id]) || $this->heldBy($context[(int) $row->id]['holder'] ?? null, $viewer);
+            $new = $row->due->isSameDay($yesterday);
+            $alert['overdue']++;
+            $alert['overdue_mine'] += $mine ? 1 : 0;
+            $alert['yesterday'] += $new ? 1 : 0;
+            $alert['yesterday_mine'] += $mine && $new ? 1 : 0;
+            // The link opens the oldest month the alert is about: any overdue return for HR and Directors, their own for everyone else
+            if (($viewer['granular'] || $mine) && ($earliest === null || $row->due->lessThan($earliest))) {
+                $earliest = $row->due;
+            }
+        }
+        if ($earliest) {
+            $alert['url'] = $viewer['granular'] ? route('returns.due.page', ['month' => $earliest->format('Y-m')], false) : self::LIST_URL . '?year=' . $earliest->year . '&month=' . $earliest->month;
+        }
+
+        return $alert;
+    }
+
+    /**
+     * The overdue merged returns that wait for the approval of their property returns, with who holds each of those that is not
+     * approved: merged return id => its row and the holders. The same for every user, so the morning alert works it out once.
+     *
+     * @param Carbon|null $today
+     */
+    public function delayedMergedReturns(?Carbon $today = null): array {
+        $today = ($today ?? Carbon::today())->copy()->startOfDay();
+        $masters = $this->withDue($this->universe()->where('rs.return_type', 'MASTERRETURN')->whereRaw('COALESCE(rs.paid_status, 0) <> 1')
+            ->whereBetween('rs.due_date', [$this->startMonth($today)->toDateString(), $today->copy()->subDay()->toDateString()])->get());
+        $context = $this->context($masters, false);
+        $masters = array_filter($masters, fn ($row) => $context[(int) $row->id]['stage'] === 'Awaiting property approvals');
+        if (!$masters) {
+            return [];
+        }
+
+        $inside = $this->universe(true)->where('rs.return_type', 'MAINRETURN')->whereIn('rs.landlord_code', array_values(array_unique(array_map(fn ($row) => $row->landlord_code, $masters))))
+            ->whereRaw('COALESCE(rs.paid_status, 0) <> 1')->whereRaw('COALESCE(rs.approved_status, 0) <> 1')->get();
+        $holders = $this->context($inside->all(), false);
+        $out = [];
+        foreach ($masters as $master) {
+            $listed = array_filter(explode(',', str_replace(' ', '', (string) $master->transaction_ref)));
+            $held = $inside->filter(fn ($row) => $row->landlord_code === $master->landlord_code && (int) $row->year === (int) $master->year && (int) $row->month === (int) $master->month
+                && ($row->parent_return_code === $master->return_code || ($listed ? in_array($row->return_code, $listed, true) : !str_starts_with((string) $master->return_code, 'RU'))));
+            $out[(int) $master->id] = ['row' => $master, 'holders' => $held->map(fn ($row) => $holders[(int) $row->id]['holder'])->values()->all()];
+        }
+
+        return $out;
+    }
+
+    /**
      * The unpaid returns of a scope that fall due between two dates, each with its due date as a Carbon in ->due.
      *
      * @param array $viewer

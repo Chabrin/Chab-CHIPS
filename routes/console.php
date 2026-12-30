@@ -47,6 +47,10 @@ Schedule::command('discipline:escalate-stalled')
 Schedule::command('risk:check-metrics')
     ->dailyAt('07:30')->timezone('Africa/Nairobi')->withoutOverlapping();
 
+// Landlord returns past their due date and not paid: whoever holds them, and the total for HR Managers and Directors (bell only)
+Schedule::command('returns:alert-overdue')
+    ->dailyAt('08:00')->timezone('Africa/Nairobi')->withoutOverlapping();
+
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');

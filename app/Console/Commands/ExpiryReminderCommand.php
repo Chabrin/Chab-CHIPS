@@ -46,6 +46,14 @@ abstract class ExpiryReminderCommand extends Command
         return route('staff.index');
     }
 
+    /**
+     * What one person is told: the summary kept with the reminder, its message (null for nothing to say) and where it leads. Everybody
+     * is told the same unless a command says otherwise.
+     */
+    protected function reminderFor(User $user, array $summary, ?string $message): array {
+        return [$summary, $message, $this->actionUrl()];
+    }
+
     public function handle(): int
     {
         $summary = $this->summary();
@@ -61,7 +69,7 @@ abstract class ExpiryReminderCommand extends Command
 
         $totals = ['created' => 0, 'updated' => 0, 'resolved' => 0, 'skipped' => 0];
         foreach ($recipients as $user) {
-            $result = $this->option('dry-run') ? 'skipped' : DB::transaction(fn () => $this->deliver($user, $summary, $message));
+            $result = $this->option('dry-run') ? 'skipped' : DB::transaction(fn () => $this->deliver($user, ...$this->reminderFor($user, $summary, $message)));
             $totals[$result]++;
         }
         $this->info(($this->option('dry-run') ? 'Preview, nothing saved. ' : '') . "Notifications: created {$totals['created']}, updated {$totals['updated']}, resolved {$totals['resolved']}, unchanged {$totals['skipped']}.");
@@ -69,7 +77,7 @@ abstract class ExpiryReminderCommand extends Command
         return self::SUCCESS;
     }
 
-    private function deliver(User $user, array $summary, ?string $message): string
+    private function deliver(User $user, array $summary, ?string $message, string $actionUrl): string
     {
         User::whereKey($user->id)->lockForUpdate()->firstOrFail();
         $notifications = Notification::where('type', $this->notificationType())->where('notifiable_type', $user->getMorphClass())->where('notifiable_id', $user->id);
@@ -97,7 +105,7 @@ abstract class ExpiryReminderCommand extends Command
             'data' => $summary,
             'title' => $this->notificationTitle(),
             'message' => $message,
-            'action_url' => $this->actionUrl(),
+            'action_url' => $actionUrl,
         ];
         if ($unread) {
             $unread->update($attributes);
